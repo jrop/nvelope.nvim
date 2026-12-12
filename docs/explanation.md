@@ -594,10 +594,10 @@ without a hash of the content. Two things keep that name honest:
    lock different versions of `canvas` keep both.
 
 Files are shared, so `remove` cannot delete a dependency's files by name.
-Instead, every command that changes `vendor/` compares the lock before and
-after: a file that some entry recorded before and no entry records now is
-deleted. Registry files share `vendor/` with shims and with any hand-written
-module, so the lock, not a folder, says which files nvelope owns.
+Instead, every command that changes `vendor/` deletes each file there that no
+lock entry records. `vendor/` belongs to nvelope, so a file the lock does not
+name is a leftover, whether an older lock wrote it or someone put it there by
+hand.
 
 A registry file keeps the module's code on its source lines by fitting the
 loader on line 1, before the module's first line: `return __load(<key>,

@@ -81,10 +81,9 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
   percent-encoded), plus a shim at `vendor/<alias>.lua`, with each file's
   sha256 under `files` in the lock. Its own manifest is authoritative: its
   runtime dependencies are built from source at their locked commits, also
-  as `fs`, and its vendored files are excluded. Every command that changes
-  `vendor/` deletes the `fs` files the lock recorded when it started and no
-  longer records, and the folders that leaves empty; a file install did not
-  write is never deleted.
+  as `fs`, and its vendored files are excluded. `vendor/` belongs to nvelope:
+  every command that changes it deletes each file the lock does not record,
+  and the folders that leaves empty, and `install --frozen` reports them.
 - **`lua/nvelope/registry.lua`** - `fs` storage's file formats: a
   dependency's folder (`folder`), each module's path and require name
   (`module_path`, `name`, which follows the module id, so `dep/init.lua` is
@@ -262,7 +261,7 @@ successful `require` must have been statically linked into the bundle.
 - Generated bundles are build artifacts and live under `dist/`, which is
   git-ignored.
 - The release task builds `lua/` with `--bin` into the extensionless
-  `dist/nvl` asset, with `--define` setting the version it reports. The
+  `dist/nvl` asset, and packs it into `dist/nvl.tar.gz` for mise, with `--define` setting the version it reports. The
   self-bundle inlines the vendored parser, keeps the `require 'nvelope'`
   return shape, and carries its own shebang and modeline. The source keeps its
   `.lua` extension so `stylua`, `emmylua_check`, and `require 'nvelope'`

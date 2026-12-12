@@ -504,11 +504,30 @@ describe('install without arguments', function()
     local vendor_dir = project .. '/lua/myplug/vendor/'
     assert.is_nil(vim.uv.fs_stat(vendor_dir .. 'drop.lua'))
     assert.ok(vim.uv.fs_stat(vendor_dir .. 'keep.lua'))
-    assert.ok(vim.uv.fs_stat(vendor_dir .. 'handwritten.lua'))
+    assert.is_nil(vim.uv.fs_stat(vendor_dir .. 'handwritten.lua'))
     assert.deep_equal(
       vim.tbl_keys(read_json(project .. '/nvelope.lock.json').dependencies),
       { 'keep' }
     )
+  end)
+
+  it('fails under --frozen while vendor/ holds a file that install did not write', function()
+    local dep = remote()
+    dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
+    local project = bundle_project()
+    install(project, { dep.url .. '@v1.0.0' })
+    local stray = project .. '/lua/myplug/vendor/old/dep.lua'
+    vim.fn.mkdir(vim.fs.dirname(stray), 'p')
+    local f = assert(io.open(stray, 'wb'))
+    f:write 'return "old"\n'
+    f:close()
+
+    run_fail({ '-C', project, 'install', '--frozen' }, 'would delete lua/myplug/vendor/old/dep.lua')
+    assert.ok(vim.uv.fs_stat(stray))
+
+    install(project, {})
+    assert.is_nil(vim.uv.fs_stat(vim.fs.dirname(stray)))
+    assert.ok(vim.uv.fs_stat(project .. '/lua/myplug/vendor/dep.lua'))
   end)
 end)
 
@@ -630,7 +649,8 @@ describe('migrate', function()
   --- @return string project, string commit, table dep
   local function nvim_bundle_project(files)
     local dep = remote()
-    local commit = dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
+    local commit =
+      dep.commit({ ['lua/dep/init.lua'] = '-- Tested with nvim-bundle.\nreturn "dep"\n' }, 'v1.0.0')
     local project = bundle_project(files)
     install(project, { dep.url .. '@v1.0.0' })
     assert(os.rename(project .. '/nvelope.json', project .. '/nvim-bundle.json'))
@@ -701,6 +721,7 @@ describe('migrate', function()
       stdout,
       'still mentions nvim-bundle: mise.toml:5:run = "nvim-bundle -C ../dep build dep"\n'
     )
+    assert.equal(stdout:find('lua/myplug/vendor/', 1, true), nil)
     local tracked = vim.system({ 'git', 'ls-files' }, { cwd = project }):wait().stdout or ''
     assert.contains(tracked, 'nvelope.json\n')
     assert.equal(tracked:find('nvim-bundle.json', 1, true), nil)

@@ -244,9 +244,13 @@ gets one of these outcomes:
 | The lock is missing, or records another repo, ref, or setting  | **resolve**: build the entry again.                            |
 | The lock has an entry the manifest no longer has               | **remove**: delete the vendored file.                          |
 
-`--frozen` reports the planned outcomes as an error and changes nothing, so CI
-fails on a stale `vendor/` directory. Only files recorded in the lock are ever
-removed.
+`vendor/` belongs to nvelope, so after those outcomes `install` deletes every
+file there that the lock does not record, and each folder this leaves empty.
+An example is a folder left behind by an older lock, or a module put there by
+hand: both are deleted.
+
+`--frozen` reports the planned outcomes and the files it would delete as an
+error, and changes nothing, so CI fails on a stale `vendor/` directory.
 
 ### `remove`
 
@@ -301,7 +305,9 @@ other command refuses such a project with
 3. Replaces a `"github:jrop/nvim-bundle" = "<version>"` pin in `mise.toml`
    with `"github:jrop/nvelope.nvim" = "<this version>"`.
 4. Prints each line of a tracked file that still names nvim-bundle, such as a
-   task that runs it, for you to rewrite.
+   task that runs it, for you to rewrite. Files in `vendor/` are skipped,
+   because nvelope generates them and a mention there comes from a
+   dependency's own source.
 
 A dependency's checkout is read under either name, because a tag made before
 the rename keeps the old names forever.
@@ -462,10 +468,8 @@ dependency's `require '<its name>.vendor.inner'` links to them.
 The lock records the sha256 of every file that each `fs` dependency writes,
 its shim included. `install` with no spec checks those hashes, and restores a
 dependency whose files were edited or deleted. Every command that changes
-`vendor/` deletes the `fs` files that the lock recorded when the command
-started and no longer records, and the folders that this leaves empty. A file
-that `install` did not write, such as a hand-written module in `vendor/`, is
-never deleted.
+`vendor/` deletes each file there that the lock does not record, and the
+folders that this leaves empty.
 
 A shim is a file named after its alias, and every registry file lives in a
 folder named after its repository, so the two share `vendor/` without

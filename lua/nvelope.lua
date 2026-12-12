@@ -320,7 +320,8 @@ Moves a project from nvim-bundle, nvelope's former name. Renames
 nvim-bundle.json and nvim-bundle.lock.json to nvelope.json and
 nvelope.lock.json, rebuilds every locked dependency at its locked commit,
 and pins nvelope in place of nvim-bundle in mise.toml. Then lists each line of
-a tracked file that still names nvim-bundle, such as a task that runs it.
+a tracked file outside vendor/ that still names nvim-bundle, such as a task
+that runs it.
 
 Options:
   -h, --help         Show this help

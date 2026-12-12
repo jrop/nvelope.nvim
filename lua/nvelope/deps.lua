@@ -274,7 +274,6 @@ end
 --- @field name? string inferred on first use, so commands that fail early never need it
 --- @field manifest nvelope.dto.Manifest
 --- @field lock nvelope.dto.Lock
---- @field written table<string, true> the `fs` files the lock recorded when the command started
 --- @field conflicted boolean the lock file holds both sides of an unresolved merge
 
 --- A missing lock is valid, as a missing manifest is.
@@ -315,10 +314,7 @@ local function load_project()
   local manifest, content = read_manifest(), files.read(project_file(nil, LOCK))
   local sides = content and conflict_sides(content) or {}
   local lock, theirs = check_lock(sides[1], LOCK), sides[2] and check_lock(sides[2], LOCK) or nil
-  local written = locked_files(lock, vim.tbl_keys(lock.dependencies))
   if theirs then
-    written =
-      vim.tbl_extend('keep', written, locked_files(theirs, vim.tbl_keys(theirs.dependencies)))
     -- The manifest was merged by hand, so it decides which side still
     -- describes each dependency; one that neither side describes is resolved.
     local deps = dependencies(manifest)
@@ -333,7 +329,6 @@ local function load_project()
     name = manifest.name,
     manifest = manifest,
     lock = lock,
-    written = written,
     conflicted = theirs ~= nil,
   }
 end
@@ -625,21 +620,39 @@ local function fs_intact(locked)
   return true
 end
 
---- Delete every `fs` file that the lock recorded when the command started
---- and no longer records, then each folder that this leaves empty. Only files
---- that install wrote are considered, so a hand-written module in `vendor/`
---- is never deleted.
+--- `vendor/` belongs to nvelope, so every file there that the lock does not
+--- record is a leftover: from an older lock, or put there by hand.
+--- @param project nvelope.deps.Project
+--- @return string[]
+local function strays(project)
+  local name = project_name(project)
+  local vendor_dir = registry_of(name)
+  local kept = locked_files(project.lock, vim.tbl_keys(project.lock.dependencies))
+  for alias in pairs(project.lock.dependencies) do
+    kept[vendored_path(name, alias)] = true
+  end
+  local found = {}
+  for rel, type in
+    vim.fs.dir(vendor_dir, {
+      depth = math.huge --[[@as integer]],
+    })
+  do
+    local path = vendor_dir .. '/' .. rel
+    if type ~= 'directory' and not kept[path] then found[#found + 1] = path end
+  end
+  table.sort(found)
+  return found
+end
+
+--- Delete every stray file, then each folder that this leaves empty.
 --- @param project nvelope.deps.Project
 local function collect_garbage(project)
-  local kept = locked_files(project.lock, vim.tbl_keys(project.lock.dependencies))
   local vendor_dir = registry_of(project_name(project))
-  for _, path in ipairs(sorted_keys(project.written)) do
-    if not kept[path] then
-      os.remove(path)
-      local folder = vim.fs.dirname(path)
-      while folder ~= vendor_dir and vim.uv.fs_rmdir(folder) do
-        folder = vim.fs.dirname(folder)
-      end
+  for _, path in ipairs(strays(project)) do
+    os.remove(path)
+    local folder = vim.fs.dirname(path)
+    while folder ~= vendor_dir and vim.uv.fs_rmdir(folder) do
+      folder = vim.fs.dirname(folder)
     end
   end
 end
@@ -781,7 +794,7 @@ function M.migrate()
     changes[#changes + 1] = ('pinned nvelope %s in mise.toml'):format(version)
   end
 
-  for _, line in ipairs(git.grep 'nvim-bundle') do
+  for _, line in ipairs(git.grep('nvim-bundle', registry_of(project_name(project)))) do
     changes[#changes + 1] = 'still mentions nvim-bundle: ' .. line
   end
   return changes
@@ -946,8 +959,6 @@ local function plan_sync(project, deps)
     end
   end
 
-  -- Only files the lock knows were vendored by install, so a hand-written
-  -- module that happens to live in `vendor/` is never deleted.
   for _, alias in ipairs(sorted_keys(project.lock.dependencies)) do
     if not deps[alias] then plan[#plan + 1] = { action = 'remove', alias = alias } end
   end
@@ -966,15 +977,18 @@ function M.sync(opts)
   local project = load_project()
   local deps = dependencies(project.manifest)
   local plan = plan_sync(project, deps)
-  if opts and opts.frozen and (#plan > 0 or project.conflicted) then
+  if opts and opts.frozen then
     local would = vim.tbl_map(
       function(step) return ('would %s %s'):format(step.action, step.alias) end,
       plan
     )
+    for _, path in ipairs(strays(project)) do
+      would[#would + 1] = 'would delete ' .. path
+    end
     if project.conflicted then
       table.insert(would, 1, ('would rewrite %s, which has merge conflicts'):format(LOCK))
     end
-    die('install --frozen: ' .. table.concat(would, ', '))
+    if #would > 0 then die('install --frozen: ' .. table.concat(would, ', ')) end
   end
 
   local done = { resolve = 'resolved', restore = 'restored', remove = 'removed' }

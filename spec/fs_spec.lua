@@ -232,7 +232,7 @@ describe('fs storage', function()
     end
   end)
 
-  it('deletes only the files that install wrote', function()
+  it('deletes every file in vendor/ that install did not write', function()
     local dep = remote()
     dep.commit(package_files 'dep', 'v1.0.0')
     local project = fixture {
@@ -244,7 +244,7 @@ describe('fs storage', function()
     local proc = cli { '-C', project, 'remove', 'dep' }
 
     assert.equal(proc.code, 0, proc.stderr)
-    assert.deep_equal(registry_files(project), { 'mine/util.lua' })
+    assert.deep_equal(registry_files(project), {})
   end)
 
   it('replaces the registry files of an fs dependency that update moves', function()

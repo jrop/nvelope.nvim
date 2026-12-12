@@ -52,7 +52,7 @@ To pin a version per project instead, use [mise](https://mise.jdx.dev), which
 downloads the release, verifies its checksum, and puts `nvl` on `PATH`:
 
 ```sh
-mise use 'github:jrop/nvelope.nvim@0.6.0'
+mise use 'github:jrop/nvelope.nvim@0.6.1'
 ```
 
 To run from a checkout or vendor the bundler itself, see

@@ -25,24 +25,26 @@ nvl self-update
 ### With mise
 
 ```sh
-mise use -g 'github:jrop/nvelope.nvim@0.6.0'
+mise use -g 'github:jrop/nvelope.nvim@0.6.1'
 ```
 
 Or pin it in `mise.toml`, as `nvl init` does:
 
 ```toml
 [tools]
-"github:jrop/nvelope.nvim" = "0.6.0"
+"github:jrop/nvelope.nvim" = "0.6.1"
 ```
 
-mise verifies the asset and puts `nvl` on `PATH`.
+mise downloads the release's `nvl.tar.gz`, verifies it against
+`nvl.tar.gz.sha256`, and puts `nvl` on `PATH`. Releases before 0.6.1 lack
+the tarball, so mise cannot install them.
 
 ### From a GitHub release, with its checksum
 
 Download the executable and its checksum, verify the checksum, and install it:
 
 ```sh
-version=v0.6.0
+version=v0.6.1
 base="https://github.com/jrop/nvelope.nvim/releases/download/$version"
 curl -fsSLo nvl "$base/nvl"
 curl -fsSLo nvl.sha256 "$base/nvl.sha256"
@@ -341,7 +343,7 @@ Run the new release's `migrate` in the project, through mise so nothing else
 needs installing:
 
 ```sh
-mise exec 'github:jrop/nvelope.nvim@0.6.0' -- nvl migrate
+mise exec 'github:jrop/nvelope.nvim@0.6.1' -- nvl migrate
 ```
 
 It renames the manifest and lock, rebuilds the vendored files, and repins
@@ -397,7 +399,10 @@ asset's `--version` names the release, while a checkout reports the fallback in
 `lua/nvelope/version.lua`. The self-bundle inlines the vendored argument
 parser, so the extensionless `nvl` asset stays a single file while also
 being executable.
-The task writes `nvl.sha256` and creates the GitHub release. It refuses
+The task packs `nvl` into `nvl.tar.gz` as well, because mise installs a
+release file only when its name carries a platform, an archive format, or the
+repository's name, and `nvl` carries none of them. It writes a checksum for
+each file and creates the GitHub release. It refuses
 to publish when `HEAD` is not tagged, the tree is dirty, or the remote tag does
 not exist.
 

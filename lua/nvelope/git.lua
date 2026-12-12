@@ -111,12 +111,14 @@ function M.move(from, to)
   if not ok then die(('cannot move %s: %s'):format(from, err)) end
 end
 
---- Each line of a tracked file that contains `text`, as `path:line:content`.
---- Outside a repository nothing is tracked, so nothing is found.
+--- Each line of a tracked file outside `skip` that contains `text`, as
+--- `path:line:content`. Outside a repository nothing is tracked, so nothing is
+--- found.
 --- @param text string
+--- @param skip string a directory
 --- @return string[]
-function M.grep(text)
-  local proc = vim.system({ 'git', 'grep', '-n', '-I', '-F', text }):wait()
+function M.grep(text, skip)
+  local proc = vim.system({ 'git', 'grep', '-n', '-I', '-F', text, '--', '.', ':!' .. skip }):wait()
   return vim.split(vim.trim(proc.stdout or ''), '\n', { trimempty = true })
 end
 
