@@ -4,16 +4,16 @@
 
 A vendored dependency is a bundle with its own dependencies already linked in,
 so a module that two bundles share is emitted once per bundle. An example of
-this is args.nvim in nvim-bundle's own release:
+this is args.nvim in nvelope's own release:
 
-1. nvim-bundle vendors args.nvim as `nvim-bundle.vendor.args`.
-2. nvim-bundle also vendors guard, whose bundle links its own copy of
+1. nvelope vendors args.nvim as `nvelope.vendor.args`.
+2. nvelope also vendors guard, whose bundle links its own copy of
    args.nvim as `guard._vendor.args`.
 3. So the release executable carries two copies of the same parser, and each
    copy keeps its own module cache.
 
 The duplication is harmless today, because neither copy holds state that the
-other must see. Deduplicating would require nvim-bundle to recognize that two
+other must see. Deduplicating would require nvelope to recognize that two
 inlined modules are the same source at the same version, and to link both
 module ids to one function. Any design must keep each bundle loadable on its
 own, because a vendored file is placed and required independently.

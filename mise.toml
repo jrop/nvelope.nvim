@@ -61,9 +61,9 @@ fmt = "stylua ."
 # runs and cannot be compared by content:
 [tasks.generate]
 description = "Generate LuaCATS types from the guard schemas"
-sources = ["lua/nvim-bundle/dto.lua", "lua/nvim-bundle/vendor/guard.lua"]
-outputs = ["lua/nvim-bundle/dto.types.lua"]
-run = "nvim --clean -l lua/nvim-bundle/vendor/guard.lua --module nvim-bundle.vendor.guard lua/nvim-bundle/dto.lua"
+sources = ["lua/nvelope/dto.lua", "lua/nvelope/vendor/guard.lua"]
+outputs = ["lua/nvelope/dto.types.lua"]
+run = "nvim --clean -l lua/nvelope/vendor/guard.lua --module nvelope.vendor.guard lua/nvelope/dto.lua"
 
 [tasks.lint]
 depends = ["generate"]
@@ -83,7 +83,7 @@ tool="aqua:neovim/neovim@$usage_version"
 mise install "$tool"
 # The nightly tag moves, so refresh it when its checksum changed.
 [ "$usage_version" = nightly ] && { mise upgrade "$tool" >/dev/null 2>&1 || true; }
-mise exec "$tool" -- nvim --clean -l lua/nvim-bundle/vendor/test.lua ${usage_coverage:+--coverage} --isolate=case
+mise exec "$tool" -- nvim --clean -l lua/nvelope/vendor/test.lua ${usage_coverage:+--coverage} --isolate=case
 '''
 
 [tasks.test]
@@ -129,20 +129,20 @@ mise run ci
 # and the executable bit, and inlines the vendored parser. The output name has
 # no .lua extension because it is published as a command. The generated types
 # are annotations only, so they stay out of the bundle. --define replaces the
-# version that lua/nvim-bundle/version.lua reads, so the asset names this tag.
-nvim --clean -l lua/nvim-bundle.lua \
-  build --bin --root lua --out dist/nvim-bundle --exclude '**/*.types.lua' \
-  --define "vim.g.nvim_bundle_version='${tag#v}'" nvim-bundle
+# version that lua/nvelope/version.lua reads, so the asset names this tag.
+nvim --clean -l lua/nvelope.lua \
+  build --bin --root lua --out dist/nvl --exclude '**/*.types.lua' \
+  --define "vim.g.nvelope_version='${tag#v}'" nvelope
 
 # Only the bundle has the shebang and the inlined parser, so check those.
-./dist/nvim-bundle --version | grep -q "^nvim-bundle ${tag#v} (Neovim "
+./dist/nvl --version | grep -q "^nvelope ${tag#v} (Neovim "
 
-# Hash from inside dist so the checksum names `nvim-bundle`.
-(cd dist && shasum -a 256 nvim-bundle > nvim-bundle.sha256)
+# Hash from inside dist so the checksum names `nvl`.
+(cd dist && shasum -a 256 nvl > nvl.sha256)
 
 gh release create "$tag" \
-  dist/nvim-bundle \
-  dist/nvim-bundle.sha256 \
+  dist/nvl \
+  dist/nvl.sha256 \
   --generate-notes \
   --verify-tag
 '''

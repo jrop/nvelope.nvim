@@ -1,20 +1,25 @@
-# nvim-bundle - Agent Development Guide
+# nvelope - Agent Development Guide
 
 ## Project
 
-`lua/nvim-bundle.lua` is a standalone Lua bundler, not a Neovim plugin. It scans a
-source root, maps each file to a module id, and emits one Lua file whose
-resolvable `require` calls are linked directly to the bundled module functions.
-Calls that cannot be resolved statically remain host `require` calls.
+nvelope is a package manager and bundler for Neovim plugin developers, not a
+plugin manager for end users. Its command, `nvl`, scaffolds a plugin (`init`),
+vendors its dependencies under the plugin's own module name with a lock
+(`install`, `update`, `remove`), and builds it (`build`).
+
+`lua/nvelope.lua` is the CLI, not a Neovim plugin. The bundler scans a source
+root, maps each file to a module id, and emits one Lua file whose resolvable
+`require` calls are linked directly to the bundled module functions. Calls that
+cannot be resolved statically remain host `require` calls.
 
 The CLI parses arguments with the vendored args.nvim copy at
-`lua/nvim-bundle/vendor/args.lua`. The release task bundles nvim-bundle with
+`lua/nvelope/vendor/args.lua`. The release task bundles nvelope with
 itself using `--bin`, so that require is also exercised during releases.
 
 The file is also its own CLI entry point, so an example run is:
 
 ```sh
-nvim --clean -l lua/nvim-bundle.lua build morph --exclude '**/_test/**'
+nvim --clean -l lua/nvelope.lua build morph --exclude '**/_test/**'
 ```
 
 ## Commands
@@ -23,7 +28,7 @@ All tasks use `mise`:
 
 - `mise run fmt` - format with stylua
 - `mise run fmt:check` - check formatting
-- `mise run generate` - generate `lua/nvim-bundle/dto.types.lua` from the guard
+- `mise run generate` - generate `lua/nvelope/dto.types.lua` from the guard
   schemas; skipped while the output is newer than its sources
 - `mise run lint` - `generate`, then type-check with `emmylua_check` (warnings
   are errors)
@@ -43,21 +48,21 @@ or busted install. Run one spec file, or narrow by case name, by invoking the
 vendored file directly:
 
 ```sh
-nvim --clean -l lua/nvim-bundle/vendor/test.lua spec/define_spec.lua
-nvim --clean -l lua/nvim-bundle/vendor/test.lua --filter 'dev dependencies'
+nvim --clean -l lua/nvelope/vendor/test.lua spec/define_spec.lua
+nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
 ```
 
 ## Architecture
 
-- **`lua/nvim-bundle.lua`** - the CLI: one `COMMANDS` entry per subcommand
+- **`lua/nvelope.lua`** - the CLI: one `COMMANDS` entry per subcommand
   owns its options, usage text, and `run`. It also exposes the public `build`
   API.
-- **`lua/nvim-bundle/build.lua`** - module-id resolution, file discovery,
+- **`lua/nvelope/build.lua`** - module-id resolution, file discovery,
   and static bundle assembly. It is separate
   from the CLI so `install` can build dependencies without requiring the CLI
   module while it is still loading.
-- **`lua/nvim-bundle/deps.lua`** - `install`, `remove`, `update`,
-  `outdated`, and `ls`. `ls` reads only the lock: each lock entry records what
+- **`lua/nvelope/deps.lua`** - `install`, `remove`, `update`,
+  `outdated`, `ls`, and `migrate`. `ls` reads only the lock: each lock entry records what
   the dependency vendors itself under `dependencies`, keyed by alias path
   (`inner/leaf`), because guard has no recursive schema. Every dependency is a git repository built from source: it parses
   each manifest entry once into a dependency value and owns the manifest and
@@ -80,7 +85,7 @@ nvim --clean -l lua/nvim-bundle/vendor/test.lua --filter 'dev dependencies'
   `vendor/` deletes the `fs` files the lock recorded when it started and no
   longer records, and the folders that leaves empty; a file install did not
   write is never deleted.
-- **`lua/nvim-bundle/registry.lua`** - `fs` storage's file formats: a
+- **`lua/nvelope/registry.lua`** - `fs` storage's file formats: a
   dependency's folder (`folder`), each module's path and require name
   (`module_path`, `name`, which follows the module id, so `dep/init.lua` is
   `…dep`), the registry file (`render`), a table of loaders for a
@@ -90,41 +95,45 @@ nvim --clean -l lua/nvim-bundle/vendor/test.lua --filter 'dev dependencies'
   the module's type when the body is a local, and opens
   `return __load(<key>, function(arg, ...) <source line 1>`; the file ends
   with `end, ...)` and `---@diagnostic disable`. It is cached under
-  `nvim-bundle/2:<url>@<commit>:<path>`, and only the script receives
+  `nvelope/2:<url>@<commit>:<path>`, and only the script receives
   `arg`.
-- **`lua/nvim-bundle/git.lua`** - the git commands every dependency goes
+- **`lua/nvelope/git.lua`** - the git commands every dependency goes
   through: `latest_tag`, `branch_head`, `ref_kind`, and `checkout`, plus
   `init_repository`, which `init` runs.
-- **`lua/nvim-bundle/dto.lua`** - guard schemas for every value that enters
+- **`lua/nvelope/dto.lua`** - guard schemas for every value that enters
   from outside: the manifest, the lock, and `build` options. `check` validates
   against one and raises a message naming each problem. The LuaCATS classes
-  (`nvim-bundle.dto.*`) are generated into the git-ignored `dto.types.lua`, so
+  (`nvelope.dto.*`) are generated into the git-ignored `dto.types.lua`, so
   never hand-write a class for a DTO; edit the schema and run `generate`. The
   module requires only guard, because the generator loads it on its own.
-- **`lua/nvim-bundle/transform.lua`** - the pipeline every module source
+- **`lua/nvelope/transform.lua`** - the pipeline every module source
   passes through, and the `Tree` class that passes use: `matches` runs a
   query (Neovim caches each parsed query), `text` reads a node, `literal`
   evaluates a number or string literal, and `replace` swaps node texts and
   returns the re-parsed tree. Tree-sitter trees are read-only, so a pass
   changes text and the tree is parsed again. `replace` keeps every pass's line
   numbers (see Static linking).
-- **`lua/nvim-bundle/transform/*.lua`** - one pass per file, each a function
+- **`lua/nvelope/transform/*.lua`** - one pass per file, each a function
   from tree to tree. A pass reads what the build knows from `tree.build` and owns its
   queries as string constants. `PASSES` in `transform.lua` fixes their order:
   `define`, `dead_code`, then `require`: dead-code removal reads the literals
   that define inserts, and a require in a removed branch is never linked.
-- **`lua/nvim-bundle/scaffold.lua`** - `init`: the scaffold's file templates,
+- **`lua/nvelope/scaffold.lua`** - `init`: the scaffold's file templates,
   and the test.nvim tag every scaffold pins (`TEST_REF`). The manifest is
   written with the dev dependency before anything is cloned, so `install`
   alone recovers from a failed clone.
-- **`lua/nvim-bundle/files.lua`** - file and JSON I/O for building and
+- **`lua/nvelope/self_update.lua`** - `self-update`: downloads the latest
+  release with curl, checks it against `nvl.sha256`, and renames it over the
+  running file. A copy under mise's installs is refused, because mise owns its
+  version; `NVL_RELEASES_URL` points the specs at a `file://` release.
+- **`lua/nvelope/files.lua`** - file and JSON I/O for building and
   vendoring. JSON is written with sorted keys so manifests diff cleanly.
-- **`lua/nvim-bundle/version.lua`** - `VERSION`, read from
-  `vim.g.nvim_bundle_version`, which the release task sets with `--define`.
-- **`lua/nvim-bundle/vendor/args.lua`** - vendored args.nvim v0.1.0 parser.
+- **`lua/nvelope/version.lua`** - `VERSION`, read from
+  `vim.g.nvelope_version`, which the release task sets with `--define`.
+- **`lua/nvelope/vendor/args.lua`** - vendored args.nvim v0.1.0 parser.
   Treat it as third-party code: update it from the upstream release rather than
   editing it in place.
-- **`lua/nvim-bundle/vendor/guard.lua`** - vendored guard v0.1.0, the schema
+- **`lua/nvelope/vendor/guard.lua`** - vendored guard v0.1.0, the schema
   library behind `dto.lua`. It is also the type generator `generate` runs.
   Treat it as third-party code, like args.
 - **`spec/*_spec.lua`** - black-box tests, one file per area: `cli`,
@@ -143,9 +152,9 @@ nvim --clean -l lua/nvim-bundle/vendor/test.lua --filter 'dev dependencies'
   `--coverage`, `cli` records the lines each CLI child runs and merges them
   into test.nvim's hit table, because test.nvim only reaches the children it
   starts itself.
-- **`lua/nvim-bundle/vendor/test.lua`** - test.nvim (spec API, assertions,
+- **`lua/nvelope/vendor/test.lua`** - test.nvim (spec API, assertions,
   runner, and coverage), vendored as a dev dependency, so no build of
-  nvim-bundle includes it. Specs import the spec API from it, i.e.,
+  nvelope includes it. Specs import the spec API from it, i.e.,
   `describe`, `it`, and `assert` are locals, not busted globals. Its
   `assert.equal` and `assert.deep_equal` take `(got, want)`.
 
@@ -169,7 +178,7 @@ explanation instead.
   a sha256) covers the package salt, the role (entry or library), and the
   linked text, which names the modules it calls by their own hashes. That
   text is canonical: a linked require is hashed as
-  `require '__nvim_bundle_registry__.<hash>'`, so the id passed in the call
+  `require '__nvelope_registry__.<hash>'`, so the id passed in the call
   is not hashed. The
   module id is not part of it, so identical modules of one package share one
   function and one instance. The salt is the `salt` build option: the
@@ -200,9 +209,9 @@ explanation instead.
   `require` of the bundle look nil-able. A module that returns nothing is
   cached as `true`, as `require` does. Wrappers are never reassigned, so
   `pcall` inference still has a stable function to look at.
-- Each module is cached in `package.loaded` under `nvim-bundle/1:<hash>`,
+- Each module is cached in `package.loaded` under `nvelope/1:<hash>`,
   with the hash from its name, and the loading
-  marker is `package.loaded['nvim-bundle/1']`. So two bundles that hold the
+  marker is `package.loaded['nvelope/1']`. So two bundles that hold the
   same code load it once, a file executed twice (`nvim -l`, then a spec's
   `require` of the same file) builds each library module once, and a nested
   bundle's different `util` stays apart. The `/1` versions this protocol.
@@ -247,21 +256,21 @@ successful `require` must have been statically linked into the bundle.
 
 - LuaJIT; do **not** use goto.
 - Hand-written types are namespaced by module path, as the generated ones are:
-  `nvim-bundle.deps.Dependency` lives in `lua/nvim-bundle/deps.lua`.
+  `nvelope.deps.Dependency` lives in `lua/nvelope/deps.lua`.
 - Stylua: single quotes, no call parentheses for simple statements, 2-space
   indent, 100-column width, sorted requires.
 - Generated bundles are build artifacts and live under `dist/`, which is
   git-ignored.
 - The release task builds `lua/` with `--bin` into the extensionless
-  `dist/nvim-bundle` asset, with `--define` setting the version it reports. The
-  self-bundle inlines the vendored parser, keeps the `require 'nvim-bundle'`
+  `dist/nvl` asset, with `--define` setting the version it reports. The
+  self-bundle inlines the vendored parser, keeps the `require 'nvelope'`
   return shape, and carries its own shebang and modeline. The source keeps its
-  `.lua` extension so `stylua`, `emmylua_check`, and `require 'nvim-bundle'`
+  `.lua` extension so `stylua`, `emmylua_check`, and `require 'nvelope'`
   keep working during development.
 - Module ids follow Neovim's lookup order: `lua/foo.lua` shadows
   `lua/foo/init.lua`, so the init file is addressable as `foo.init`.
-- `VERSION` in `lua/nvim-bundle/version.lua` falls back to the version a
-  checkout reports. The release task defines `vim.g.nvim_bundle_version` as
+- `VERSION` in `lua/nvelope/version.lua` falls back to the version a
+  checkout reports. The release task defines `vim.g.nvelope_version` as
   the tag, so the published `--version` always matches its release.
 - Do not reintroduce `--source-strings`: sources are always emitted as code so
   language-server annotations remain visible.

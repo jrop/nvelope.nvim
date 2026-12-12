@@ -6,7 +6,7 @@ dependency files, and the programmatic API.
 ## CLI
 
 ```text
-Usage: nvim-bundle <command> [options]
+Usage: nvl <command> [options]
 
 Commands:
   init [<name>]      Scaffold a project in the current directory
@@ -16,22 +16,24 @@ Commands:
   update [<alias>]   Move dependencies to newer tags or branch heads
   outdated           List dependencies that update would move
   ls                 Print the tree of vendored dependencies
+  migrate            Move a project from nvim-bundle to nvelope
+  self-update        Replace this nvl with the latest release
 
 Options:
   -C <dir>           Run as if started in <dir>
   -h, --help         Show this help
-  -V, --version      Print the nvim-bundle and Neovim versions
+  -V, --version      Print the nvelope and Neovim versions
 ```
 
-Every action is a subcommand, so the first word after `nvim-bundle` must name
-one. An example is `nvim-bundle myplugin`: `myplugin` is not a command, so the
+Every action is a subcommand, so the first word after `nvl` must name
+one. An example is `nvl myplugin`: `myplugin` is not a command, so the
 CLI exits with `unknown command: myplugin`.
 
-`nvim-bundle --version` and `nvim-bundle -V` print the nvim-bundle version and
+`nvl --version` and `nvl -V` print the nvelope version and
 the Neovim version that is running it, for example:
 
 ```text
-nvim-bundle 0.1.0 (Neovim 0.12.6)
+nvelope 0.1.0 (Neovim 0.12.6)
 ```
 
 The command exits with status 0 on success and status 1 on failure. Errors are
@@ -40,7 +42,7 @@ written to stderr. `--help` prints usage and exits successfully.
 ### `init`
 
 ```text
-Usage: nvim-bundle init [<name>]
+Usage: nvl init [<name>]
 ```
 
 `init` scaffolds a project in the current directory. The project name is
@@ -51,7 +53,7 @@ It writes these files:
 
 | File                           | Contents                                                     |
 | ------------------------------ | ------------------------------------------------------------ |
-| `nvim-bundle.json`             | The name, and `jrop/test.nvim` as the dev dependency `test`. |
+| `nvelope.json`             | The name, and `jrop/test.nvim` as the dev dependency `test`. |
 | `lua/<name>.lua`               | A module with one function.                                  |
 | `spec/<name>_spec.lua`         | One case for that function, run by the vendored test.nvim.   |
 | `mise.toml`                    | The tools and tasks described below.                         |
@@ -63,12 +65,12 @@ When `git` is installed, `init` also runs `git init`, unless the directory is
 already inside a git work tree: a project in a monorepo stays tracked by that
 repository rather than by a nested one.
 
-`init` then installs the dev dependency, as `nvim-bundle install` would, into
-`lua/<name>/vendor/test.lua`. The test.nvim tag is fixed per nvim-bundle
+`init` then installs the dev dependency, as `nvl install` would, into
+`lua/<name>/vendor/test.lua`. The test.nvim tag is fixed per nvelope
 release, so every scaffold made by one release runs the same test runner.
 
-`mise.toml` pins Neovim, stylua, emmylua, and the `nvim-bundle` that ran `init`
-(`"github:jrop/nvim-bundle" = "<version>"`). It defines these tasks:
+`mise.toml` pins Neovim, stylua, emmylua, and the `nvelope` that ran `init`
+(`"github:jrop/nvelope.nvim" = "<version>"`). It defines these tasks:
 
 | Task                                    | Runs                                                         |
 | --------------------------------------- | ------------------------------------------------------------ |
@@ -82,10 +84,10 @@ release, so every scaffold made by one release runs the same test runner.
 
 The versions the specs run against are set once, in `[vars]`.
 
-`init` fails, and writes nothing, when `nvim-bundle.json` already exists. Any
+`init` fails, and writes nothing, when `nvelope.json` already exists. Any
 other file that already exists is kept as it is, and the output names it, for
 example `kept .gitignore`. When the install fails, the scaffold stays, and
-`nvim-bundle install` finishes it, because the manifest already lists the dev
+`nvl install` finishes it, because the manifest already lists the dev
 dependency.
 
 A checkout has no release version of its own, so `init` from a checkout pins the
@@ -94,7 +96,7 @@ checkout's version and warns that mise may not be able to install it.
 ### `build`
 
 ```text
-Usage: nvim-bundle build [<entry>] [options]
+Usage: nvl build [<entry>] [options]
 
 Options:
   --root <dir>       Source root to scan (default: lua)
@@ -111,9 +113,9 @@ Options:
 
 | Command                      | The bundle returns                                  |
 | ---------------------------- | --------------------------------------------------- |
-| `nvim-bundle build demo`     | `demo`'s value, as `require 'demo'` would.          |
-| `nvim-bundle build`          | A [registry](#generated-bundle) of every module.    |
-| `nvim-bundle build cli --bin`| `cli`'s value, in an executable file.               |
+| `nvl build demo`     | `demo`'s value, as `require 'demo'` would.          |
+| `nvl build`          | A [registry](#generated-bundle) of every module.    |
+| `nvl build cli --bin`| `cli`'s value, in an executable file.               |
 
 `<entry>` is a [module id](#module-ids), not a file path, so `myplugin.core`
 means `lua/myplugin/core.lua`, or `lua/myplugin/core/init.lua` when the first
@@ -133,9 +135,9 @@ demo)` or `(registry)`.
 | `-h`, `--help`     | Prints the `build` usage without bundling anything.               |
 
 `build` also leaves out the [dev dependencies](#dev-dependencies) listed in the
-current directory's `nvim-bundle.json`, so a release contains what a
+current directory's `nvelope.json`, so a release contains what a
 consumer's vendored copy contains. `-C <dir>` builds the project in `<dir>`.
-The Lua [`build`](#nvim-bundlebuildopts) API reads no manifest.
+The Lua [`build`](#nvelopebuildopts) API reads no manifest.
 
 #### Defines
 
@@ -143,7 +145,7 @@ The Lua [`build`](#nvim-bundlebuildopts) API reads no manifest.
 module, vendored bundles included, with `<value>`:
 
 ```sh
-nvim-bundle build myplugin --define '__DEV__=false' --define 'vim.g.myplugin_env="production"'
+nvl build myplugin --define '__DEV__=false' --define 'vim.g.myplugin_env="production"'
 ```
 
 - `<key>` is a global name or a dotted path of plain names, such as `__DEV__`
@@ -194,7 +196,7 @@ still bundled.
 ### `install`
 
 ```text
-Usage: nvim-bundle install [<spec> [<entry>]] [options]
+Usage: nvl install [<spec> [<entry>]] [options]
 
 Options:
   --root <dir>       Source root in the repository (default: lua)
@@ -211,8 +213,8 @@ Options:
 `install <spec> [<entry>]` clones one [dependency](#dependencies), builds it
 from source, writes it to `lua/<name>/vendor/<alias>.lua` as the project's
 [storage](#storage) says, and records
-it in both [`nvim-bundle.json`](#manifest-nvim-bundlejson) and
-[`nvim-bundle.lock.json`](#lock-file-nvim-bundlelockjson). A missing manifest is
+it in both [`nvelope.json`](#manifest-nvelopejson) and
+[`nvelope.lock.json`](#lock-file-nvelopelockjson). A missing manifest is
 created. A spec without a ref resolves to the newest stable tag, and the
 manifest records that tag.
 
@@ -284,10 +286,56 @@ source and commit was printed above it. Only [`fs` storage](#fs-storage)
 shares files, and only when every dependency above it is `fs` too, so a
 dependency that a bundle carries is never labeled `deduped`.
 
+### `migrate`
+
+nvelope was named nvim-bundle, and a project made under that name keeps
+`nvim-bundle.json` and `nvim-bundle.lock.json` until it is migrated. Every
+other command refuses such a project with
+`found nvim-bundle.json; run 'nvl migrate' to rename it`. `migrate` then:
+
+1. Renames both files to `nvelope.json` and `nvelope.lock.json`, through
+   `git mv` when git tracks them.
+2. Rebuilds each locked dependency at its locked commit, because files that
+   nvim-bundle generated name a loader and registry that nvelope does not
+   link. A moved tag or an advanced branch does not change what is rebuilt.
+3. Replaces a `"github:jrop/nvim-bundle" = "<version>"` pin in `mise.toml`
+   with `"github:jrop/nvelope.nvim" = "<this version>"`.
+4. Prints each line of a tracked file that still names nvim-bundle, such as a
+   task that runs it, for you to rewrite.
+
+A dependency's checkout is read under either name, because a tag made before
+the rename keeps the old names forever.
+
+### `self-update`
+
+`self-update` replaces the running `nvl` file with the latest GitHub release.
+It downloads `nvl` and `nvl.sha256` with `curl`, and checks the download
+against the checksum before it touches the installed file. Then it asks the
+download for its version, and:
+
+- prints `nvl 0.6.0 is up to date` and changes nothing when the versions match;
+- otherwise moves the download over the installed file, keeping its
+  permissions, and prints `updated nvl from 0.5.0 to 0.6.0`.
+
+A symlinked `nvl` updates the file the link points to.
+
+Two kinds of copy refuse to update themselves, because something else owns
+their version:
+
+- A copy that mise installed fails with
+  `mise installed this nvl; change its version in mise.toml, or run 'mise upgrade'`,
+  since mise keeps one directory per version and overwriting one would make it
+  lie about what is installed.
+- A checkout fails with `a checkout cannot self-update; run 'git pull' instead`.
+
+`NVL_RELEASES_URL` replaces the release address,
+`https://github.com/jrop/nvelope.nvim/releases/latest/download`, with any URL
+that `curl` can read, such as a mirror or a `file://` directory.
+
 ## Dependencies
 
 Every dependency is a git repository, built from source by the installed
-nvim-bundle. A manifest entry is a string or an object.
+nvelope. A manifest entry is a string or an object.
 
 **A string** is a repository with an optional ref:
 
@@ -336,14 +384,14 @@ skipped, and so is any other name that holds a version, such as
 
 ### How a dependency is built
 
-A dependency is built exactly as `nvim-bundle build` would build it in a
+A dependency is built exactly as `nvl build` would build it in a
 checkout, with the entry's `entry`, `root`, and `exclude` as the arguments. So
 the same rule applies: no `entry` means a registry. For a bundle, of the
-dependency's own `nvim-bundle.json`, only `name` and `dev_dependencies` are
+dependency's own `nvelope.json`, only `name` and `dev_dependencies` are
 read ([`fs` storage](#fs-storage) also reads its dependencies), to leave its
 dev dependencies out of the bundle; every build setting comes from the
 consumer's entry. A repository without the file is built as it is, so any Lua
-repository can be vendored, whether or not it uses nvim-bundle.
+repository can be vendored, whether or not it uses nvelope.
 
 A bundle's vendored file is that bundle with `---@diagnostic disable` as its
 first line, and the lock's `sha256` covers both. Every `fs` file silences its
@@ -400,11 +448,11 @@ unless a `dep.lua` shadows it.
 A registry file keeps the module's code on the source file's own lines, so an
 error names the line of `lua/img.lua` that raised it. Its loader sits on the
 first line, before the module's first line. It caches the module in
-`package.loaded` under `nvim-bundle/2:<url>@<commit>:<path>`, so two
+`package.loaded` under `nvelope/2:<url>@<commit>:<path>`, so two
 registries that hold the same module share its instance. Only the script
 receives `arg`; every other module receives an empty table.
 
-The dependency's own `nvim-bundle.json` decides what it vendors. Each of its
+The dependency's own `nvelope.json` decides what it vendors. Each of its
 runtime dependencies is built from source at the commit its lock records,
 also as `fs`, and its own vendored copies are left out of its build. An
 example is a dependency that vendors `inner` as a bundle: `install` builds
@@ -435,8 +483,8 @@ An example is guard.nvim, which lists `test` under `dev_dependencies`:
 
 1. guard's repository commits `lua/guard/vendor/test.lua`, so its own specs can
    require it.
-2. `nvim-bundle build` in guard's checkout leaves that file out.
-3. `nvim-bundle install jrop/guard.nvim` in another project reads guard's
+2. `nvl build` in guard's checkout leaves that file out.
+3. `nvl install jrop/guard.nvim` in another project reads guard's
    manifest and leaves the file out too, so that project's `vendor/guard.lua`
    contains no test runner.
 
@@ -446,7 +494,7 @@ dependency keeps a host `require`, which fails in a consumer as any missing
 module does; listing a dependency as dev is a promise that the library does
 not use it.
 
-## Manifest: `nvim-bundle.json`
+## Manifest: `nvelope.json`
 
 ```json
 {
@@ -478,7 +526,7 @@ field.
 The commands rewrite the file with sorted keys and two-space indentation, so a
 one-dependency change is a one-line diff.
 
-## Lock file: `nvim-bundle.lock.json`
+## Lock file: `nvelope.lock.json`
 
 Each entry records what its dependency resolved to:
 
@@ -489,7 +537,7 @@ Each entry records what its dependency resolved to:
 | `kind`                    | What `ref` turned out to be: `tag`, `branch`, or `rev`.        |
 | `entry`, `root`, `exclude` | The build settings, copied from the manifest entry when it has them. |
 | `commit`                  | The commit that was built, which `install` rebuilds to restore. |
-| `built_with`              | The nvim-bundle version that built the bundle.                 |
+| `built_with`              | The nvelope version that built the bundle.                 |
 | `storage`                 | `fs` for [`fs` storage](#fs-storage); absent for a bundle.     |
 | `sha256`                  | A bundle's: the hash of the vendored file's exact bytes.       |
 | `files`                   | `fs` storage's: each file it wrote, relative to the project, → its sha256. |
@@ -553,7 +601,7 @@ named module's value or, with no module, a registry table keyed by module id.
   `__mods._<hash>("myplugin.util")`, which passes the id to the module's `...`.
 - A call the linker cannot resolve remains a host `require` call.
 - A bundled module is evaluated at most once per Lua state and caches its
-  value in `package.loaded` under `nvim-bundle/1:<hash>`, with the hash
+  value in `package.loaded` under `nvelope/1:<hash>`, with the hash
   from its name, so every bundle shares it. So executing the same file again, for example
   with `nvim -l` and then `require`, reuses every library module, and two
   bundles that vendor the same build of a library load it once; see
@@ -606,11 +654,11 @@ reason behind these rules.
 
 ## Programmatic API
 
-### `NvimBundle.build(opts)`
+### `Nvelope.build(opts)`
 
 ```lua
-local NvimBundle = require 'nvim-bundle'
-local result = NvimBundle.build { entry = 'myplugin' }
+local Nvelope = require 'nvelope'
+local result = Nvelope.build { entry = 'myplugin' }
 ```
 
 `entry` names the returned module; leave it out for a registry. `root` defaults
@@ -649,7 +697,7 @@ The bundler stops before writing a bundle when:
 - Two files map to the same module id.
 - An `--exclude` glob is invalid.
 
-Every command that reads `nvim-bundle.json` or `nvim-bundle.lock.json` stops
+Every command that reads `nvelope.json` or `nvelope.lock.json` stops
 before changing anything when either file is not valid JSON or does not match
 its schema. The error names the file and lists each problem with its path, for
 example `` `.dependencies["dep"].repo`: Expected string ``.
@@ -660,29 +708,29 @@ final newline is added.
 ## Project layout
 
 - `README.md` — tutorial and documentation entry point.
-- `lua/nvim-bundle.lua` — the CLI entry point and the public `build` API.
-- `lua/nvim-bundle/build.lua` — the bundler core.
-- `lua/nvim-bundle/deps.lua` — the `install`, `remove`, `update`, and
+- `lua/nvelope.lua` — the CLI entry point and the public `build` API.
+- `lua/nvelope/build.lua` — the bundler core.
+- `lua/nvelope/deps.lua` — the `install`, `remove`, `update`, and
   `outdated` commands.
-- `lua/nvim-bundle/git.lua` — the git commands that every dependency goes
+- `lua/nvelope/git.lua` — the git commands that every dependency goes
   through.
-- `lua/nvim-bundle/files.lua` — file and JSON I/O.
-- `lua/nvim-bundle/scaffold.lua` — the `init` command and its file templates.
-- `lua/nvim-bundle/transform.lua` — the pipeline of source transforms that
+- `lua/nvelope/files.lua` — file and JSON I/O.
+- `lua/nvelope/scaffold.lua` — the `init` command and its file templates.
+- `lua/nvelope/transform.lua` — the pipeline of source transforms that
   every bundled module passes through.
-- `lua/nvim-bundle/transform/define.lua` — the `--define` pass.
-- `lua/nvim-bundle/transform/dead_code.lua` — the pass that removes branches
+- `lua/nvelope/transform/define.lua` — the `--define` pass.
+- `lua/nvelope/transform/dead_code.lua` — the pass that removes branches
   that can never run.
-- `lua/nvim-bundle/transform/require.lua` — the pass that links static
+- `lua/nvelope/transform/require.lua` — the pass that links static
   requires.
-- `lua/nvim-bundle/dto.lua` — guard schemas for the manifest, the lock, and
+- `lua/nvelope/dto.lua` — guard schemas for the manifest, the lock, and
   `build` options.
-- `lua/nvim-bundle/dto.types.lua` — LuaCATS classes generated from those
+- `lua/nvelope/dto.types.lua` — LuaCATS classes generated from those
   schemas by `mise run generate`; git-ignored.
-- `lua/nvim-bundle/version.lua` — the version a checkout reports.
-- `lua/nvim-bundle/vendor/args.lua` — vendored args.nvim argument parser.
-- `lua/nvim-bundle/vendor/guard.lua` — vendored guard schema library.
-- `lua/nvim-bundle/vendor/test.lua` — vendored test.nvim runner, a dev
+- `lua/nvelope/version.lua` — the version a checkout reports.
+- `lua/nvelope/vendor/args.lua` — vendored args.nvim argument parser.
+- `lua/nvelope/vendor/guard.lua` — vendored guard schema library.
+- `lua/nvelope/vendor/test.lua` — vendored test.nvim runner, a dev
   dependency.
 - `TODO.md` — known gaps that are out of scope for now.
 - `docs/how-to.md` — task-oriented guides.

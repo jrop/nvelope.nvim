@@ -1,4 +1,4 @@
-local Test = require 'nvim-bundle.vendor.test'
+local Test = require 'nvelope.vendor.test'
 local h = require 'spec.helpers'
 local describe, it, after_each = Test.describe, Test.it, Test.after_each
 local assert = Test.assert
@@ -14,14 +14,14 @@ after_each(h.remove_created)
 
 describe('public API', function()
   it('exposes build and not run or main', function()
-    local NvimBundle = load_module()
-    local keys = vim.tbl_keys(NvimBundle)
+    local Nvelope = load_module()
+    local keys = vim.tbl_keys(Nvelope)
     table.sort(keys)
 
     assert.deep_equal(keys, { 'build' })
-    assert.equal(type(NvimBundle.build), 'function')
-    assert.is_nil(NvimBundle.run)
-    assert.is_nil(NvimBundle.main)
+    assert.equal(type(Nvelope.build), 'function')
+    assert.is_nil(Nvelope.run)
+    assert.is_nil(Nvelope.main)
   end)
 
   it('builds a fixture through build', function()
@@ -40,7 +40,7 @@ describe('arguments', function()
     local root = fixture { ['entry.lua'] = 'return 1\n' }
     run_fail(
       { 'build', '--bin', '--root', root, '--out', root .. '-out/x' },
-      '--bin needs an entry (for example: nvim-bundle build mycli --bin)'
+      '--bin needs an entry (for example: nvl build mycli --bin)'
     )
   end)
 
@@ -70,7 +70,7 @@ describe('arguments', function()
   it('lists the subcommands in the top-level help', function()
     for _, flag in ipairs { '--help', '-h' } do
       local help = run_help { flag }
-      assert.contains(help, 'Usage: nvim-bundle <command>')
+      assert.contains(help, 'Usage: nvl <command>')
       assert.contains(help, 'build')
     end
   end)
@@ -78,7 +78,7 @@ describe('arguments', function()
   it('returns build help without bundling', function()
     for _, flag in ipairs { '--help', '-h' } do
       local help = run_help { 'build', flag }
-      assert.contains(help, 'Usage: nvim-bundle build [<entry>]')
+      assert.contains(help, 'Usage: nvl build [<entry>]')
       assert.contains(help, '--root')
     end
   end)
@@ -91,7 +91,7 @@ describe('arguments', function()
 
   it(
     'requires a subcommand',
-    function() run_fail({}, 'missing command (for example: nvim-bundle build myplugin)') end
+    function() run_fail({}, 'missing command (for example: nvl build myplugin)') end
   )
 
   it('prints both versions', function()
@@ -99,7 +99,7 @@ describe('arguments', function()
       local proc = cli { flag }
       assert.equal(proc.code, 0, proc.stderr)
       local stdout = proc.stdout or ''
-      assert.ok(stdout:match '^nvim%-bundle %d+%.%d+%.%d+ %(Neovim %d+%.%d+%.%d+', stdout)
+      assert.ok(stdout:match '^nvelope %d+%.%d+%.%d+ %(Neovim %d+%.%d+%.%d+', stdout)
     end
   end)
 

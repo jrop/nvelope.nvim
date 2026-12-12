@@ -1,4 +1,4 @@
-local Test = require 'nvim-bundle.vendor.test'
+local Test = require 'nvelope.vendor.test'
 local h = require 'spec.helpers'
 local describe, it, pending, after_each = Test.describe, Test.it, Test.pending, Test.after_each
 local assert = Test.assert

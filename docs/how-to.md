@@ -1,43 +1,53 @@
 # How-to guides
 
 These guides show how to accomplish a specific task. They assume you know what
-you want to do. If you are new to nvim-bundle, start with the
+you want to do. If you are new to nvelope, start with the
 [tutorial](../README.md#tutorial-build-your-first-bundle). For commands and
 options, see the [reference](reference.md). For background, see the
 [explanation](explanation.md).
 
-## Install nvim-bundle
+## Install nvelope
+
+### With one command
+
+This line puts the latest release at `~/.local/bin/nvl`:
+
+```sh
+mkdir -p ~/.local/bin && curl -fsSL https://github.com/jrop/nvelope.nvim/releases/latest/download/nvl -o ~/.local/bin/nvl && chmod +x ~/.local/bin/nvl
+```
+
+To move it to a newer release later, run:
+
+```sh
+nvl self-update
+```
 
 ### With mise
 
 ```sh
-mise use -g \
-  'github:jrop/nvim-bundle@0.5.1'
+mise use -g 'github:jrop/nvelope.nvim@0.6.0'
 ```
 
-Or pin it in `mise.toml`:
+Or pin it in `mise.toml`, as `nvl init` does:
 
 ```toml
-[tools."github:jrop/nvim-bundle"]
-version = "0.5.1"
-asset_pattern = "nvim-bundle"
-format = "raw"
-bin = "nvim-bundle"
+[tools]
+"github:jrop/nvelope.nvim" = "0.6.0"
 ```
 
-mise verifies the asset and puts `nvim-bundle` on `PATH`.
+mise verifies the asset and puts `nvl` on `PATH`.
 
-### From a GitHub release
+### From a GitHub release, with its checksum
 
 Download the executable and its checksum, verify the checksum, and install it:
 
 ```sh
-version=v0.5.1
-base="https://github.com/jrop/nvim-bundle/releases/download/$version"
-curl -fsSLo nvim-bundle "$base/nvim-bundle"
-curl -fsSLo nvim-bundle.sha256 "$base/nvim-bundle.sha256"
-sha256sum -c nvim-bundle.sha256   # or: shasum -a 256 -c nvim-bundle.sha256
-install -m 755 nvim-bundle ~/.local/bin/nvim-bundle
+version=v0.6.0
+base="https://github.com/jrop/nvelope.nvim/releases/download/$version"
+curl -fsSLo nvl "$base/nvl"
+curl -fsSLo nvl.sha256 "$base/nvl.sha256"
+sha256sum -c nvl.sha256   # or: shasum -a 256 -c nvl.sha256
+install -m 755 nvl ~/.local/bin/nvl
 ```
 
 The asset has no `.lua` extension. It carries a modeline, so it still uses Lua
@@ -48,29 +58,29 @@ syntax highlighting when you open it in Neovim.
 A checkout runs directly through Neovim:
 
 ```sh
-git clone https://github.com/jrop/nvim-bundle
-cd nvim-bundle
-nvim --clean -l lua/nvim-bundle.lua --help
+git clone https://github.com/jrop/nvelope.nvim
+cd nvelope.nvim
+nvim --clean -l lua/nvelope.lua --help
 ```
 
 For development, install the pinned tools as described in
-[Develop nvim-bundle](#develop-nvim-bundle).
+[Develop nvelope](#develop-nvelope).
 
 To bundle another project from a checkout, point Neovim at the script:
 
 ```sh
-nvim --clean -l /path/to/nvim-bundle/lua/nvim-bundle.lua build myplugin
+nvim --clean -l /path/to/nvelope/lua/nvelope.lua build myplugin
 ```
 
 The script is executable, so the direct form also works:
 
 ```sh
-./lua/nvim-bundle.lua build myplugin
+./lua/nvelope.lua build myplugin
 ```
 
 ### As a vendored file
 
-Copy `lua/nvim-bundle.lua` and the `lua/nvim-bundle/` directory into the
+Copy `lua/nvelope.lua` and the `lua/nvelope/` directory into the
 project that needs them, preserving their relative layout. The directory holds
 the vendored argument parser that the entry requires. Run the entry with
 `nvim --clean -l`, or build a self-contained executable as described in
@@ -84,7 +94,7 @@ Run `init` in an empty directory:
 
 ```sh
 mkdir foo.nvim && cd foo.nvim
-nvim-bundle init
+nvl init
 mise run ci
 ```
 
@@ -99,7 +109,7 @@ against other Neovim versions, edit `nvim_versions` under `[vars]` in
 From the root of the plugin you want to bundle:
 
 ```sh
-nvim-bundle build myplugin
+nvl build myplugin
 ```
 
 With the default options, this scans `lua/` and writes `dist/myplugin.lua`,
@@ -119,7 +129,7 @@ cp dist/myplugin.lua ~/.local/share/nvim/site/lua/myplugin.lua
 To use a different module, source root, or output path:
 
 ```sh
-nvim-bundle build entry --root src --out build/entry.lua
+nvl build entry --root src --out build/entry.lua
 ```
 
 ## Bundle a library with several entry points
@@ -127,7 +137,7 @@ nvim-bundle build entry --root src --out build/entry.lua
 Leave out the module name:
 
 ```sh
-nvim-bundle build
+nvl build
 ```
 
 The output is named after the one package under `lua/`, such as
@@ -148,7 +158,7 @@ Pass `--bin` when the bundle is a program rather than a library. An example is
 a command-line tool whose entry exports `main`:
 
 ```sh
-nvim-bundle build mycli --bin --out dist/mycli
+nvl build mycli --bin --out dist/mycli
 ./dist/mycli --help
 ```
 
@@ -163,7 +173,7 @@ file returns the entry's exports without running its main path.
 Repeat `--exclude` for each path pattern you want to skip:
 
 ```sh
-nvim-bundle build myplugin \
+nvl build myplugin \
   --exclude '**/_test/**' \
   --exclude '**/vendor/**'
 ```
@@ -182,7 +192,7 @@ return vim.g.myplugin_env or 'development'
 ```
 
 ```sh
-nvim-bundle build myplugin --define 'vim.g.myplugin_env="production"'
+nvl build myplugin --define 'vim.g.myplugin_env="production"'
 ```
 
 The source keeps working unbundled, where the module returns `'development'`,
@@ -206,9 +216,9 @@ When the repository's `lua/` directory is on `package.path`, require the module
 and call `build`:
 
 ```lua
-local NvimBundle = require 'nvim-bundle'
+local Nvelope = require 'nvelope'
 
-local result = NvimBundle.build {
+local result = Nvelope.build {
   entry = 'myplugin',
   root = 'lua',
   out = 'dist/myplugin.lua',
@@ -232,10 +242,10 @@ Install a dependency from a tag of its repository, naming the module you want
 it to return:
 
 ```sh
-nvim-bundle install jrop/args.nvim@v0.1.0 args
+nvl install jrop/args.nvim@v0.1.0 args
 ```
 
-nvim-bundle clones the tag, writes one file per module of it under
+nvelope clones the tag, writes one file per module of it under
 a folder of `lua/<name>/vendor/` named after its repository, and writes
 `lua/<name>/vendor/args.lua`,
 which returns the `args` module, so your code loads it with:
@@ -250,12 +260,12 @@ instead; see [When to choose a registry](explanation.md#when-to-choose-a-registr
 `owner/repo` is shorthand for a GitHub repository. Any other host takes its git
 URL, such as `https://codeberg.org/owner/dep.nvim@v1.0.0`. Pass `--as <alias>`
 to choose a different file name, and `--force` to replace a file already in
-`vendor/` that nvim-bundle did not write. Commit `vendor/`, `nvim-bundle.json`,
-and `nvim-bundle.lock.json` together.
+`vendor/` that nvelope did not write. Commit `vendor/`, `nvelope.json`,
+and `nvelope.lock.json` together.
 
 ## Vendor every dependency as one file
 
-Set `storage` to `bundle` in `nvim-bundle.json`, then run `install` with no
+Set `storage` to `bundle` in `nvelope.json`, then run `install` with no
 spec, which rebuilds every dependency as one self-contained file in
 `lua/<name>/vendor/`:
 
@@ -264,7 +274,7 @@ spec, which rebuilds every dependency as one self-contained file in
 ```
 
 ```sh
-nvim-bundle install
+nvl install
 ```
 
 Set it back to `fs`, or remove it, to return to one file per module; see
@@ -276,7 +286,7 @@ Install it with `--dev`, so your own specs can use it but nothing built from
 your project ships it:
 
 ```sh
-nvim-bundle install --dev me/test.nvim@v1.0.0 test
+nvl install --dev me/test.nvim@v1.0.0 test
 ```
 
 The file lands in `lua/<name>/vendor/test.lua` like any dependency, and the
@@ -286,7 +296,7 @@ manifest lists it under `dev_dependencies`. Run it on your specs:
 nvim --clean -l lua/myplugin/vendor/test.lua spec/a_spec.lua
 ```
 
-`nvim-bundle build` leaves the file out of your bundle, and a project that
+`nvl build` leaves the file out of your bundle, and a project that
 vendors yours leaves it out of its copy. To make it a regular dependency,
 install it again without `--dev`. See [Dev dependencies](reference.md#dev-dependencies).
 
@@ -295,8 +305,8 @@ install it again without `--dev`. See [Dev dependencies](reference.md#dev-depend
 Name a branch after the `@` to follow it, or a full commit SHA to pin it:
 
 ```sh
-nvim-bundle install owner/dep.nvim@main
-nvim-bundle install owner/dep.nvim@3f9c2e1d4b6a8c0e2f4a6b8d0c2e4f6a8b0d2c4e
+nvl install owner/dep.nvim@main
+nvl install owner/dep.nvim@3f9c2e1d4b6a8c0e2f4a6b8d0c2e4f6a8b0d2c4e
 ```
 
 `update` moves a branch to its current head, and leaves a SHA where it is.
@@ -305,10 +315,10 @@ When the repository keeps its modules outside `lua/`, or ships files you don't
 want, pass the same options `build` takes:
 
 ```sh
-nvim-bundle install owner/dep.nvim@main dep --root src --exclude '**/_test/**'
+nvl install owner/dep.nvim@main dep --root src --exclude '**/_test/**'
 ```
 
-`nvim-bundle.json` records them, so a later `nvim-bundle install` builds the
+`nvelope.json` records them, so a later `nvl install` builds the
 dependency the same way.
 
 ## Update dependencies
@@ -316,16 +326,30 @@ dependency the same way.
 List what has a newer stable tag or branch head, then move to it:
 
 ```sh
-nvim-bundle outdated
-nvim-bundle update          # every dependency
-nvim-bundle update args     # one dependency
+nvl outdated
+nvl update          # every dependency
+nvl update args     # one dependency
 ```
 
-`update` rewrites the tags in `nvim-bundle.json`, and branch commits in the
+`update` rewrites the tags in `nvelope.json`, and branch commits in the
 lock, so review the diff like any
-other dependency bump. To drop a dependency, run `nvim-bundle remove args`.
+other dependency bump. To drop a dependency, run `nvl remove args`.
 
-## Develop nvim-bundle
+## Migrate a project from nvim-bundle
+
+Run the new release's `migrate` in the project, through mise so nothing else
+needs installing:
+
+```sh
+mise exec 'github:jrop/nvelope.nvim@0.6.0' -- nvl migrate
+```
+
+It renames the manifest and lock, rebuilds the vendored files, and repins
+`mise.toml`. Rewrite each line it lists as still naming nvim-bundle, such as a
+task that runs `nvim-bundle build`, to use `nvl`. Then review the diff and
+commit it.
+
+## Develop nvelope
 
 Install the pinned tools:
 
@@ -351,8 +375,8 @@ Run a single spec file, or only the cases whose name contains some text, with
 the vendored test runner:
 
 ```sh
-nvim --clean -l lua/nvim-bundle/vendor/test.lua spec/define_spec.lua
-nvim --clean -l lua/nvim-bundle/vendor/test.lua --filter 'dev dependencies'
+nvim --clean -l lua/nvelope/vendor/test.lua spec/define_spec.lua
+nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
 ```
 
 ## Publish a release
@@ -367,13 +391,13 @@ git push origin v0.1.0
 mise run release
 ```
 
-The task runs `mise run ci` and bundles `lua/` into `dist/nvim-bundle` with
-`--bin`. It passes `--define "vim.g.nvim_bundle_version='<tag>'"`, so the
+The task runs `mise run ci` and bundles `lua/` into `dist/nvl` with
+`--bin`. It passes `--define "vim.g.nvelope_version='<tag>'"`, so the
 asset's `--version` names the release, while a checkout reports the fallback in
-`lua/nvim-bundle/version.lua`. The self-bundle inlines the vendored argument
-parser, so the extensionless `nvim-bundle` asset stays a single file while also
+`lua/nvelope/version.lua`. The self-bundle inlines the vendored argument
+parser, so the extensionless `nvl` asset stays a single file while also
 being executable.
-The task writes `nvim-bundle.sha256` and creates the GitHub release. It refuses
+The task writes `nvl.sha256` and creates the GitHub release. It refuses
 to publish when `HEAD` is not tagged, the tree is dirty, or the remote tag does
 not exist.
 
@@ -384,7 +408,7 @@ This publishes a public release, so only a maintainer should run it.
 If the build stops with:
 
 ```text
-nvim-bundle: Neovim Lua parser is required for static require resolution
+nvl: Neovim Lua parser is required for static require resolution
 ```
 
 use an official Neovim build, which includes the Lua parser, or install an

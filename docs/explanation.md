@@ -1,11 +1,70 @@
 # Explanation
 
-Background on how nvim-bundle works, why it is shaped this way, and what that
+Background on how nvelope works, why it is shaped this way, and what that
 means for your plugin.
+
+## Why a plugin vendors its dependencies
+
+A plugin that depends on a library should carry its own copy, because Neovim
+gives every plugin one shared namespace for modules. An example is two plugins
+that both `require 'guard'`, where one was written against guard 0.1 and the
+other against guard 0.2:
+
+1. A user's package manager puts both plugins and one guard on `runtimepath`,
+   because a module name can resolve to only one file.
+2. So `require 'guard'` returns that one copy to both plugins, and whichever
+   plugin expected the other version breaks.
+3. The user has to find a guard that both accept, although neither plugin is
+   theirs to change.
+
+nvelope moves that work to the plugin's author. `nvl install` copies guard to
+`lua/<plugin>/vendor/guard.lua`, under the plugin's own name, and the lock
+pins its commit. Each plugin then loads `require '<plugin>.vendor.guard'`, so
+the two copies never meet, and the user installs one plugin with nothing else
+to resolve. The rest of nvelope serves the same author: `init` scaffolds the
+project, `update` and `outdated` keep its dependencies current, and `build`
+links it into one file.
+
+### How vendoring fits with vim.pack
+
+Neovim's plugin manager and nvelope settle a dependency's version at different
+times, and both choices are deliberate. vim.pack's planned dependency support
+([#34778](https://github.com/neovim/neovim/issues/34778)) keeps Lua's model of
+one copy per module name: a plugin declares what it depends on, the user
+installs one version of each, and conflicts are reported instead of hidden.
+That model keeps one way of loading modules for everyone, and it asks a
+library's author to weigh each breaking change against every plugin that uses
+the library.
+
+nvelope serves the plugin author who would rather settle the version before
+release. An example is [morph.nvim](https://github.com/jrop/morph.nvim), a TUI
+framework that plugins use as a library, and that is still changing quickly:
+
+1. Plugin A is written against morph 0.1, and plugin B against morph 0.2.
+2. With one copy per name, a user who installs both gets one morph, so one
+   plugin breaks until its author catches up.
+3. With nvelope, each author vendors the morph they tested, as
+   `a.vendor.morph` and `b.vendor.morph`, so both plugins work on the day they
+   ship.
+
+This needs no new way of loading modules. Each vendored copy is an ordinary
+module under the plugin's own name, which Neovim's usual `require` finds. The
+costs are the ones the one-copy model avoids:
+
+- Each copy keeps its own state, so a library with session-wide state, such as
+  highlight namespaces, autocommands, or a cache, runs once for each plugin
+  that vendors it.
+- The same code ships once for each plugin that vendors it.
+- A fix in the library reaches users only after each plugin's author runs
+  `nvl update` and releases.
+
+So a library that is stable, or that owns shared state, is usually better
+installed once through vim.pack. A library that changes quickly and keeps its
+state to itself is a good candidate for vendoring.
 
 ## How static linking works
 
-`nvim-bundle` parses each module with Neovim's Lua tree-sitter parser. When a
+nvelope parses each module with Neovim's Lua tree-sitter parser. When a
 `require` argument is a string literal that names a bundled module, the bundler
 rewrites the call at build time to call the module's function directly. An
 example is an entry that requires a submodule:
@@ -83,7 +142,7 @@ module already gives the first half, so `--bin` only adds the shebang and the
 executable bit, and it refuses to build a registry, which has no main behavior
 to run.
 
-An example is nvim-bundle's own entry. Its source computes `running_as_main`
+An example is nvelope's own entry. Its source computes `running_as_main`
 with `is_main`, which compares the chunk that defined it with `arg[0]`, and its
 final block runs the CLI only when that value is true. In a `--bin` bundle the
 entry's chunk is the bundle file, so executing the bundle makes the comparison
@@ -101,13 +160,13 @@ A bundle should give each module the answer that `require` would give it when
 the module asks whether it is the main script. Under `require`, a library sees
 the same global `arg` as the script, but its own source path differs from
 `arg[0]`, so its check is false. In a bundle that difference is gone. An
-example of this is guard, which nvim-bundle vendors and which has its own CLI:
+example of this is guard, which nvelope vendors and which has its own CLI:
 
 1. Every bundled module is defined in the bundle file, so
    `debug.getinfo(1, 'S').source` names the bundle for each of them.
 2. Executing the bundle makes the bundle file `arg[0]`.
 3. So guard's `is_main` compares two equal paths, and guard would run its CLI
-   on nvim-bundle's arguments before nvim-bundle's own `main` ran.
+   on nvelope's arguments before nvelope's own `main` ran.
 
 The bundle cannot make the source paths differ again, so it changes the other
 side of the comparison instead. Every module except the returned one begins
@@ -118,7 +177,7 @@ is the script; every other module receives an empty table.)
 - The local shadows the global lexically, so it also covers a check made after
   the module loads, and it reaches every module of a nested bundle. The
   vendored guard is itself a bundle whose entry keeps the `arg` around it, so
-  that entry sees nvim-bundle's empty table.
+  that entry sees nvelope's empty table.
 - An empty table is what plain plugin code sees in Neovim without `-l`, so
   every Neovim library already handles it: `arg[0]` is nil, and a main guard
   that reads it is false. `nil` would instead crash a library that indexes
@@ -177,8 +236,8 @@ Each module's key names the code it runs (see
 and both executions run the same code, so they look up the same keys:
 
 ```lua
-package.loaded['nvim-bundle/1:test.state@<hash>'] -- = <state>
-package.loaded['nvim-bundle/1:test@<hash>'] -- = <loading marker>
+package.loaded['nvelope/1:test.state@<hash>'] -- = <state>
+package.loaded['nvelope/1:test@<hash>'] -- = <loading marker>
 ```
 
 The loading marker is shared too, so the second execution can recognize the
@@ -216,7 +275,7 @@ that the first one built, instead of running every `canvas` module again.
 
 So each module is named after the code it runs, not after the file that holds
 it or its id. Its function is `__mods._<hash>`, and it is cached in
-`package.loaded` under `nvim-bundle/1:<hash>`, so two bundles that give a
+`package.loaded` under `nvelope/1:<hash>`, so two bundles that give a
 module the same hash find one cache entry. The hash covers more than the
 module's own source, because the source alone does not decide what the module
 does:
@@ -267,8 +326,8 @@ module and a bundled one never share an instance, because they are cached
 under different keys.
 
 Every bundle reads and writes these `package.loaded` entries and the loading
-marker in `package.loaded['nvim-bundle/1']`. Bundles from different
-nvim-bundle releases share modules only while they agree on that protocol, so
+marker in `package.loaded['nvelope/1']`. Bundles from different
+nvelope releases share modules only while they agree on that protocol, so
 a change to it must change the `/1`.
 
 ## Why some requires stay dynamic
@@ -419,7 +478,7 @@ part is padded with line breaks like any other replacement, so the lines after
 it keep their numbers.
 
 A removed `require` no longer runs, but its module is still bundled, because
-nvim-bundle does not drop unused modules. See [`TODO.md`](../TODO.md).
+nvelope does not drop unused modules. See [`TODO.md`](../TODO.md).
 
 ## Why type information survives
 
@@ -443,7 +502,7 @@ the bundle all agree with `require` on the source.
 ## Static linking versus runtime loaders
 
 A runtime bundler installs a loader that resolves modules while the plugin
-runs. `nvim-bundle` resolves modules at build time instead, in the same spirit
+runs. nvelope resolves modules at build time instead, in the same spirit
 as a static linker or Rollup. The output has no runtime `require` searcher for
 its own submodules, and resolved calls are direct function calls.
 
@@ -505,7 +564,7 @@ The dependency's own `vendor/` is linked into its bundle the same way, so a
 consumer never resolves transitive dependencies.
 
 Shared dependencies are not deduplicated: a module that two bundles both link
-is emitted once in each. An example of this is nvim-bundle itself, which
+is emitted once in each. An example of this is nvelope itself, which
 vendors args.nvim and also vendors guard, whose bundle links its own copy of
 args.nvim. So the release carries the parser twice, and each copy has its own
 module cache. See [`TODO.md`](../TODO.md) for what deduplicating would need.
@@ -538,7 +597,7 @@ Files are shared, so `remove` cannot delete a dependency's files by name.
 Instead, every command that changes `vendor/` compares the lock before and
 after: a file that some entry recorded before and no entry records now is
 deleted. Registry files share `vendor/` with shims and with any hand-written
-module, so the lock, not a folder, says which files nvim-bundle owns.
+module, so the lock, not a folder, says which files nvelope owns.
 
 A registry file keeps the module's code on its source lines by fitting the
 loader on line 1, before the module's first line: `return __load(<key>,
@@ -576,7 +635,7 @@ return type is then the entry's type, and the function never runs.
 
 ### Why a dependency's manifest decides what it vendors
 
-A dependency that uses nvim-bundle vendors its own dependencies, and its
+A dependency that uses nvelope vendors its own dependencies, and its
 manifest and lock say exactly which ones and at which commits. So `install`
 builds each of them from source at the locked commit, also as `fs`, and
 leaves the dependency's vendored copies out of its build. An example is a
@@ -587,7 +646,7 @@ registry modules just built.
 The alternative is to take a vendored bundle apart, which needs a bundle
 format that records where each module begins and ends. The manifest makes
 that unnecessary: the same commit gives the same registry folder, so two
-dependencies that lock one library share its files without nvim-bundle
+dependencies that lock one library share its files without nvelope
 reading either bundle.
 
 ### Why the manifest and the lock are validated on load
@@ -601,7 +660,7 @@ an object entry whose `exclude` is a string:
 3. With the check, the command stops at load time and names the field, i.e.,
    `` `.dependencies["dep"].exclude`: Expected array ``.
 
-The schemas live in `lua/nvim-bundle/dto.lua` and are written with guard. guard
+The schemas live in `lua/nvelope/dto.lua` and are written with guard. guard
 also generates LuaCATS classes from the same schemas, so the shapes that are
 validated are exactly the shapes the type checker sees. The generated
 `dto.types.lua` is a build artifact; `mise run generate` creates it.
@@ -643,7 +702,7 @@ find them.
 
 ### Why `install` takes `build`'s arguments
 
-Vendoring a repository produces exactly what `nvim-bundle build` would produce
+Vendoring a repository produces exactly what `nvl build` would produce
 in a checkout of it, with the consumer's arguments. An example is
 `install jrop/args.nvim@v0.1.0 args`, which bundles like `build args` and so
 returns `args`, while `install jrop/args.nvim@v0.1.0` bundles like `build` and
@@ -651,9 +710,9 @@ so returns a registry. So there is one rule for what a bundle returns, and one
 set of options, whichever command builds it.
 
 The consumer decides how the dependency is built, not the dependency's author:
-no build setting is read from the dependency's own `nvim-bundle.json`. That is
+no build setting is read from the dependency's own `nvelope.json`. That is
 because the consumer is the one who writes the `require`, so the consumer knows
-which module it wants back. It also means a dependency needs no nvim-bundle
+which module it wants back. It also means a dependency needs no nvelope
 configuration of its own to be vendored.
 
 ### Why the author decides which dependencies are dev
@@ -688,7 +747,7 @@ dependencies are dev.
 
 The manifest records what you asked for, and the lock records what that request
 resolved to. An example is editing `@v0.1.0` to `@v0.2.0` in
-`nvim-bundle.json`: the lock then names a different tag, so `install` knows to
+`nvelope.json`: the lock then names a different tag, so `install` knows to
 resolve that one entry again, while every other entry is left alone.
 
 The lock records the commit that was built and the file's `sha256`. So a
@@ -702,21 +761,21 @@ offline.
 A dependency is built on your machine, so its hash only means something if a
 build is reproducible. Discovery sorts its files, and the bundle records no
 path, so the same commit produces the same bytes from any temporary directory.
-A newer nvim-bundle may still emit slightly different bytes, so the lock
+A newer nvelope may still emit slightly different bytes, so the lock
 records the version that built them. A restore that fails its hash check then
 names both versions, rather than reporting a bare mismatch.
 
 ## Dogfooding the argument parser
 
-nvim-bundle parses its own command line with a vendored copy of args.nvim, and
-the release task builds nvim-bundle with nvim-bundle. An example is the release
-asset: the task runs the checkout's own `lua/nvim-bundle.lua` over `lua/` with
+nvelope parses its own command line with a vendored copy of args.nvim, and
+the release task builds nvelope with nvelope. An example is the release
+asset: the task runs the checkout's own `lua/nvelope.lua` over `lua/` with
 `--bin`, and `--define` sets the version it reports. The `--bin` output inlines the
 vendored module, so the published asset remains one file even though the source
 tree now contains a `require`.
 
 A source checkout needs one small bootstrap. An example is running
-`lua/nvim-bundle.lua` directly: Neovim does not put the script's sibling `lua/`
+`lua/nvelope.lua` directly: Neovim does not put the script's sibling `lua/`
 directory on `package.path`, so the script prepends that directory before
 requiring the vendored module. The bootstrap fires only when the script is the
 main chunk and the vendor file exists, so a required bundle leaves the host's

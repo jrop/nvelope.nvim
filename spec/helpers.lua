@@ -1,4 +1,4 @@
-local assert = require('nvim-bundle.vendor.test').assert
+local assert = require('nvelope.vendor.test').assert
 
 --- What every spec file shares: fixture trees, the CLI run in a child Neovim,
 --- and local git remotes. Each case writes a small source tree to a temporary
@@ -44,7 +44,7 @@ local function slurp(path)
   return content
 end
 
--- Most of nvim-bundle runs in the CLI's child Neovim, which test.nvim cannot
+-- Most of nvelope runs in the CLI's child Neovim, which test.nvim cannot
 -- reach: it counts lines only in the children it starts itself. So under
 -- `--coverage`, each CLI child records the lines it runs with the same line
 -- hook, writes them to a file as it exits, and `cli` merges them into the
@@ -114,7 +114,7 @@ local function cli(argv, env)
     vim.list_extend(cmd, { '--cmd', 'luafile ' .. child_coverage_script })
     env = vim.tbl_extend('force', env or {}, { NVIM_BUNDLE_COVERAGE = recorded })
   end
-  vim.list_extend(cmd, { '-l', 'lua/nvim-bundle.lua' })
+  vim.list_extend(cmd, { '-l', 'lua/nvelope.lua' })
   vim.list_extend(cmd, argv)
   local proc = vim.system(cmd, { text = true, env = env }):wait()
   if hits and recorded then merge_child_coverage(recorded, hits) end
@@ -167,7 +167,7 @@ end
 --- runs, so both count toward one file in a coverage report.
 --- @return table
 local function load_module()
-  local chunk, err = loadfile 'lua/nvim-bundle.lua'
+  local chunk, err = loadfile 'lua/nvelope.lua'
   assert.ok(chunk, err)
   --- @cast chunk function
   return chunk()
@@ -289,7 +289,7 @@ end
 
 --- @return string
 local function cli_version()
-  local found = ((cli { '--version' }).stdout or ''):match '^nvim%-bundle (%S+)'
+  local found = ((cli { '--version' }).stdout or ''):match '^nvelope (%S+)'
   return assert(found)
 end
 

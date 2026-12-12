@@ -1,4 +1,4 @@
-local Test = require 'nvim-bundle.vendor.test'
+local Test = require 'nvelope.vendor.test'
 local h = require 'spec.helpers'
 local describe, it, after_each = Test.describe, Test.it, Test.after_each
 local assert = Test.assert
@@ -42,19 +42,19 @@ describe('project files', function()
 
   it(
     'rejects a manifest that is not JSON',
-    function() rejects({ ['nvim-bundle.json'] = '{' }, 'nvim-bundle.json is not valid JSON') end
+    function() rejects({ ['nvelope.json'] = '{' }, 'nvelope.json is not valid JSON') end
   )
 
   it(
     'rejects a manifest that is not an object',
-    function() rejects({ ['nvim-bundle.json'] = '"x"' }, '`(root)`: Expected table') end
+    function() rejects({ ['nvelope.json'] = '"x"' }, '`(root)`: Expected table') end
   )
 
   it(
     'rejects an object entry without a repo',
     function()
       rejects(
-        { ['nvim-bundle.json'] = manifest { ref = 'v1' } },
+        { ['nvelope.json'] = manifest { ref = 'v1' } },
         '`.dependencies["dep"].repo`: Expected string'
       )
     end
@@ -64,7 +64,7 @@ describe('project files', function()
     'rejects an unknown field in an object entry',
     function()
       rejects(
-        { ['nvim-bundle.json'] = manifest { repo = 'me/dep', reop = 'x' } },
+        { ['nvelope.json'] = manifest { repo = 'me/dep', reop = 'x' } },
         '`.dependencies["dep"].reop`: Unexpected key'
       )
     end
@@ -74,7 +74,7 @@ describe('project files', function()
     'rejects storage on one dependency, because storage is the whole project’s',
     function()
       rejects(
-        { ['nvim-bundle.json'] = manifest { repo = 'me/dep', storage = 'fs' } },
+        { ['nvelope.json'] = manifest { repo = 'me/dep', storage = 'fs' } },
         '`.dependencies["dep"].storage`: Unexpected key'
       )
     end
@@ -84,7 +84,7 @@ describe('project files', function()
     'rejects a storage that is neither bundle nor fs',
     function()
       rejects(
-        { ['nvim-bundle.json'] = vim.json.encode { storage = 'zip', dependencies = {} } },
+        { ['nvelope.json'] = vim.json.encode { storage = 'zip', dependencies = {} } },
         '`.storage`'
       )
     end
@@ -94,8 +94,8 @@ describe('project files', function()
     'rejects an fs lock entry that records no files',
     function()
       rejects({
-        ['nvim-bundle.json'] = manifest 'me/dep@v1.0.0',
-        ['nvim-bundle.lock.json'] = lock { entry = { storage = 'fs' } },
+        ['nvelope.json'] = manifest 'me/dep@v1.0.0',
+        ['nvelope.lock.json'] = lock { entry = { storage = 'fs' } },
       }, 'A bundle records sha256, and fs storage records files')
     end
   )
@@ -103,7 +103,7 @@ describe('project files', function()
   it('reports only the object form for a bad object entry', function()
     local proc = cli {
       '-C',
-      fixture { ['nvim-bundle.json'] = manifest { repo = 'me/dep', exclude = 'x' } },
+      fixture { ['nvelope.json'] = manifest { repo = 'me/dep', exclude = 'x' } },
       'remove',
       'dep',
     }
@@ -117,7 +117,7 @@ describe('project files', function()
     'names both forms for an entry of another type',
     function()
       rejects(
-        { ['nvim-bundle.json'] = manifest(42) },
+        { ['nvelope.json'] = manifest(42) },
         '`.dependencies["dep"]`: Expected string or table'
       )
     end
@@ -127,7 +127,7 @@ describe('project files', function()
     'rejects an alias listed as both a dependency and a dev dependency',
     function()
       rejects({
-        ['nvim-bundle.json'] = vim.json.encode {
+        ['nvelope.json'] = vim.json.encode {
           dependencies = { dep = 'me/dep' },
           dev_dependencies = { dep = 'me/dep' },
         },
@@ -137,17 +137,15 @@ describe('project files', function()
 
   it(
     'treats a null field as absent',
-    function()
-      rejects({ ['nvim-bundle.json'] = '{"dependencies": null}' }, 'dep is not a dependency')
-    end
+    function() rejects({ ['nvelope.json'] = '{"dependencies": null}' }, 'dep is not a dependency') end
   )
 
   it(
     'rejects a lock in an unknown format',
     function()
       rejects(
-        { ['nvim-bundle.lock.json'] = lock { lock_version = 2 } },
-        'nvim-bundle.lock.json: Validation failed'
+        { ['nvelope.lock.json'] = lock { lock_version = 2 } },
+        'nvelope.lock.json: Validation failed'
       )
     end
   )
@@ -156,7 +154,7 @@ describe('project files', function()
     'rejects a lock entry with an unknown ref kind',
     function()
       rejects(
-        { ['nvim-bundle.lock.json'] = lock { entry = { kind = 'commit' } } },
+        { ['nvelope.lock.json'] = lock { entry = { kind = 'commit' } } },
         '`.dependencies["dep"].kind`: Expected one of'
       )
     end

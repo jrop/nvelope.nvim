@@ -1,4 +1,4 @@
-local Test = require 'nvim-bundle.vendor.test'
+local Test = require 'nvelope.vendor.test'
 local h = require 'spec.helpers'
 local describe, it, after_each = Test.describe, Test.it, Test.after_each
 local assert = Test.assert
@@ -225,13 +225,13 @@ describe('bin bundles', function()
     assert.ok(bit.band(stat.mode, 64) ~= 0)
   end)
 
-  it('bundles nvim-bundle itself into a working executable', function()
-    local out = fixture {} .. '-out/nvim-bundle'
-    run_ok { 'build', '--root', 'lua', '--out', out, '--bin', 'nvim-bundle' }
+  it('bundles nvelope itself into a working executable', function()
+    local out = fixture {} .. '-out/nvelope'
+    run_ok { 'build', '--root', 'lua', '--out', out, '--bin', 'nvelope' }
 
     local proc = vim.system({ 'nvim', '--clean', '-l', out, '--version' }, { text = true }):wait()
     assert.equal(proc.code, 0, proc.stderr)
-    assert.ok((proc.stdout or ''):match '^nvim%-bundle %d+%.%d+%.%d+ %(Neovim %d+%.%d+%.%d+')
+    assert.ok((proc.stdout or ''):match '^nvelope %d+%.%d+%.%d+ %(Neovim %d+%.%d+%.%d+')
 
     local entry = load_bundle(out)()
     assert.equal(type(entry.build), 'function')
@@ -373,7 +373,7 @@ describe('a module in two bundles', function()
 
   it("treats every module as the manifest's named package", function()
     local project = fixture {
-      ['nvim-bundle.json'] = vim.json.encode { name = 'myplug' },
+      ['nvelope.json'] = vim.json.encode { name = 'myplug' },
       ['lua/entry.lua'] = 'return { require "one.x", require "two.y" }\n',
       ['lua/one/x.lua'] = 'return {}\n',
       ['lua/two/y.lua'] = 'return {}\n',
@@ -435,14 +435,14 @@ describe('module function names', function()
     local hash = ('%x'):rep(32)
     assert.matches(content, '\n__mods%._' .. hash .. ' = function')
     assert.matches(content, '__mods%._' .. hash .. '%("myplugin%.util"%)')
-    assert.matches(content, '"nvim%-bundle/1:' .. hash .. '"')
+    assert.matches(content, '"nvelope/1:' .. hash .. '"')
   end)
 end)
 
 describe('excludes', function()
   it("leaves out the project's own dev dependencies", function()
     local project = fixture {
-      ['nvim-bundle.json'] = vim.json.encode {
+      ['nvelope.json'] = vim.json.encode {
         name = 'myplug',
         dependencies = { args = 'me/args.nvim@v1.0.0' },
         dev_dependencies = { test = 'me/test.nvim@v1.0.0' },

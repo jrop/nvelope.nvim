@@ -1,4 +1,4 @@
-local Test = require 'nvim-bundle.vendor.test'
+local Test = require 'nvelope.vendor.test'
 local h = require 'spec.helpers'
 local describe, it, after_each = Test.describe, Test.it, Test.after_each
 local assert = Test.assert
@@ -22,7 +22,7 @@ after_each(h.remove_created)
 --- @return string
 local function bundle_project(files)
   files = files or { ['lua/myplug/init.lua'] = 'return {}\n' }
-  files['nvim-bundle.json'] = vim.json.encode { storage = 'bundle' }
+  files['nvelope.json'] = vim.json.encode { storage = 'bundle' }
   return fixture(files)
 end
 
@@ -36,7 +36,7 @@ describe('install', function()
     local vendored = slurp(project .. '/lua/myplug/vendor/dep.lua')
     assert.equal(vendored:sub(1, 23), '---@diagnostic disable\n')
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    local lock = read_json(project .. '/nvim-bundle.lock.json')
+    local lock = read_json(project .. '/nvelope.lock.json')
     assert.equal(lock.dependencies.dep.sha256, vim.fn.sha256(vendored))
   end)
 
@@ -54,12 +54,12 @@ describe('install', function()
     -- `dep.util` resolves statically although the host cannot see it.
     local vendored = project .. '/lua/myplug/vendor/dep.lua'
     assert.equal(load_bundle(vendored)()['dep']().util, 'dep-util')
-    assert.deep_equal(read_json(project .. '/nvim-bundle.json'), {
+    assert.deep_equal(read_json(project .. '/nvelope.json'), {
       name = 'myplug',
       storage = 'bundle',
       dependencies = { dep = dep.url .. '@v1.0.0' },
     })
-    assert.deep_equal(read_json(project .. '/nvim-bundle.lock.json'), {
+    assert.deep_equal(read_json(project .. '/nvelope.lock.json'), {
       lock_version = 1,
       dependencies = {
         dep = {
@@ -74,10 +74,10 @@ describe('install', function()
     })
   end)
 
-  it("ignores the build settings in the dependency's own nvim-bundle.json", function()
+  it("ignores the build settings in the dependency's own nvelope.json", function()
     local dep = remote()
     dep.commit({
-      ['nvim-bundle.json'] = vim.json.encode {
+      ['nvelope.json'] = vim.json.encode {
         name = 'other',
         build = { entry = 'dep', bin = true },
       },
@@ -107,9 +107,9 @@ describe('install', function()
     install(project, { 'jrop/dep.nvim@v1.0.0' }, env)
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    assert.equal(read_json(project .. '/nvim-bundle.json').dependencies.dep, 'jrop/dep.nvim@v1.0.0')
+    assert.equal(read_json(project .. '/nvelope.json').dependencies.dep, 'jrop/dep.nvim@v1.0.0')
     assert.equal(
-      read_json(project .. '/nvim-bundle.lock.json').dependencies.dep.source,
+      read_json(project .. '/nvelope.lock.json').dependencies.dep.source,
       'https://github.com/jrop/dep.nvim'
     )
   end)
@@ -124,7 +124,7 @@ describe('install', function()
     install(project, { dep.url })
 
     assert.equal(require_vendored(project, 'dep'), 'v0.10.0')
-    assert.equal(read_json(project .. '/nvim-bundle.json').dependencies.dep, dep.url .. '@v0.10.0')
+    assert.equal(read_json(project .. '/nvelope.json').dependencies.dep, dep.url .. '@v0.10.0')
   end)
 
   it('ignores tags that only contain a version', function()
@@ -137,7 +137,7 @@ describe('install', function()
     install(project, { dep.url })
 
     assert.equal(require_vendored(project, 'dep'), 'v0.1.0')
-    assert.equal(read_json(project .. '/nvim-bundle.json').dependencies.dep, dep.url .. '@v0.1.0')
+    assert.equal(read_json(project .. '/nvelope.json').dependencies.dep, dep.url .. '@v0.1.0')
   end)
 
   it('follows a branch named after @', function()
@@ -146,7 +146,7 @@ describe('install', function()
     local project = bundle_project()
     install(project, { dep.url .. '@main' })
 
-    local locked = read_json(project .. '/nvim-bundle.lock.json').dependencies.dep
+    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
     assert.equal(locked.ref, 'main')
     assert.equal(locked.kind, 'branch')
     assert.equal(locked.commit, old)
@@ -157,7 +157,7 @@ describe('install', function()
 
     assert.equal(proc.stdout, ('updated dep %s -> %s\n'):format(old:sub(1, 7), new:sub(1, 7)))
     assert.equal(require_vendored(project, 'dep'), 'new')
-    assert.equal(read_json(project .. '/nvim-bundle.json').dependencies.dep, dep.url .. '@main')
+    assert.equal(read_json(project .. '/nvelope.json').dependencies.dep, dep.url .. '@main')
   end)
 
   it('pins a full commit SHA named after @', function()
@@ -169,7 +169,7 @@ describe('install', function()
     install(project, { dep.url .. '@' .. first })
 
     assert.equal(require_vendored(project, 'dep'), 'first')
-    local locked = read_json(project .. '/nvim-bundle.lock.json').dependencies.dep
+    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
     assert.equal(locked.kind, 'rev')
     assert.equal(locked.commit, first)
     local proc = cli { '-C', project, 'outdated' }
@@ -186,7 +186,7 @@ describe('install', function()
     install(project, { dep.url .. '@same' })
 
     assert.equal(require_vendored(project, 'dep'), 'tag')
-    assert.equal(read_json(project .. '/nvim-bundle.lock.json').dependencies.dep.kind, 'tag')
+    assert.equal(read_json(project .. '/nvelope.lock.json').dependencies.dep.kind, 'tag')
   end)
 
   it('rejects an @ref that is neither a tag nor a branch', function()
@@ -228,11 +228,11 @@ describe('install', function()
     assert.is_nil((slurp(vendored):find('bundled a test', 1, true)))
     local settings = { entry = 'dep.core', root = 'src', exclude = { '**/_test/**' } }
     assert.deep_equal(
-      read_json(project .. '/nvim-bundle.json').dependencies.dep,
+      read_json(project .. '/nvelope.json').dependencies.dep,
       vim.tbl_extend('error', settings, { repo = dep.url, ref = 'v1.0.0' })
     )
     assert.deep_equal(
-      read_json(project .. '/nvim-bundle.lock.json').dependencies.dep,
+      read_json(project .. '/nvelope.lock.json').dependencies.dep,
       vim.tbl_extend('error', settings, {
         source = dep.url,
         ref = 'v1.0.0',
@@ -257,7 +257,7 @@ describe('install', function()
       ['src/dep/core.lua'] = 'return "core"\n',
     }, 'v1.0.0')
     local project = bundle_project()
-    write_json(project .. '/nvim-bundle.json', {
+    write_json(project .. '/nvelope.json', {
       storage = 'bundle',
       dependencies = {
         dep = { repo = dep.url, ref = 'v1.0.0', root = 'src', entry = 'dep.core' },
@@ -295,7 +295,7 @@ describe('install', function()
     install(project, { dep.url .. '@v1.0.0', '--force' })
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    assert.ok(read_json(project .. '/nvim-bundle.lock.json').dependencies.dep)
+    assert.ok(read_json(project .. '/nvelope.lock.json').dependencies.dep)
   end)
 
   it('overwrites a vendored file the lock does not know under a bare --force', function()
@@ -303,7 +303,7 @@ describe('install', function()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
     local project = bundle_project()
     install(project, { dep.url .. '@v1.0.0' })
-    os.remove(project .. '/nvim-bundle.lock.json')
+    os.remove(project .. '/nvelope.lock.json')
     local vendored = project .. '/lua/myplug/vendor/dep.lua'
     local f = assert(io.open(vendored, 'wb'))
     f:write 'return "mine"\n'
@@ -316,7 +316,7 @@ describe('install', function()
     install(project, { '--force' })
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    assert.ok(read_json(project .. '/nvim-bundle.lock.json').dependencies.dep)
+    assert.ok(read_json(project .. '/nvelope.lock.json').dependencies.dep)
   end)
 end)
 
@@ -329,7 +329,7 @@ describe('dev dependencies', function()
     install(project, { '--dev', dep.url .. '@v1.0.0' })
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    assert.deep_equal(read_json(project .. '/nvim-bundle.json'), {
+    assert.deep_equal(read_json(project .. '/nvelope.json'), {
       name = 'myplug',
       storage = 'bundle',
       dependencies = {},
@@ -345,7 +345,7 @@ describe('dev dependencies', function()
 
     install(project, { dep.url .. '@v1.0.0' })
 
-    local manifest = read_json(project .. '/nvim-bundle.json')
+    local manifest = read_json(project .. '/nvelope.json')
     assert.equal(manifest.dependencies.dep, dep.url .. '@v1.0.0')
     assert.is_nil(manifest.dev_dependencies)
   end)
@@ -362,7 +362,7 @@ describe('dev dependencies', function()
 
     assert.equal(proc.stdout, 'restored dep\n')
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    assert.ok(read_json(project .. '/nvim-bundle.json').dev_dependencies.dep)
+    assert.ok(read_json(project .. '/nvelope.json').dev_dependencies.dep)
   end)
 
   it('updates a dev dependency and keeps it under dev_dependencies', function()
@@ -379,7 +379,7 @@ describe('dev dependencies', function()
 
     assert.equal(require_vendored(project, 'dep'), 'v0.2.0')
     assert.deep_equal(
-      read_json(project .. '/nvim-bundle.json').dev_dependencies,
+      read_json(project .. '/nvelope.json').dev_dependencies,
       { dep = dep.url .. '@v0.2.0' }
     )
   end)
@@ -394,14 +394,14 @@ describe('dev dependencies', function()
     assert.equal(proc.code, 0, proc.stderr)
 
     assert.is_nil(vim.uv.fs_stat(project .. '/lua/myplug/vendor/dep.lua'))
-    assert.is_nil(read_json(project .. '/nvim-bundle.json').dev_dependencies)
-    assert.is_nil(next(read_json(project .. '/nvim-bundle.lock.json').dependencies))
+    assert.is_nil(read_json(project .. '/nvelope.json').dev_dependencies)
+    assert.is_nil(next(read_json(project .. '/nvelope.lock.json').dependencies))
   end)
 
   it("leaves a dependency's own dev dependencies out of its bundle", function()
     local dep = remote()
     dep.commit({
-      ['nvim-bundle.json'] = vim.json.encode {
+      ['nvelope.json'] = vim.json.encode {
         name = 'dep',
         dependencies = { args = 'me/args.nvim@v1.0.0' },
         dev_dependencies = { test = 'me/test.nvim@v1.0.0' },
@@ -444,13 +444,13 @@ describe('install without arguments', function()
     local project = bundle_project()
     install(project, { dep.url .. '@v0.1.0' })
 
-    local manifest = read_json(project .. '/nvim-bundle.json')
+    local manifest = read_json(project .. '/nvelope.json')
     manifest.dependencies.dep = dep.url .. '@v0.2.0'
-    write_json(project .. '/nvim-bundle.json', manifest)
+    write_json(project .. '/nvelope.json', manifest)
     install(project, {})
 
     assert.equal(require_vendored(project, 'dep'), 'v0.2.0')
-    assert.equal(read_json(project .. '/nvim-bundle.lock.json').dependencies.dep.ref, 'v0.2.0')
+    assert.equal(read_json(project .. '/nvelope.lock.json').dependencies.dep.ref, 'v0.2.0')
   end)
 
   it('needs no network when every vendored file matches the lock', function()
@@ -476,11 +476,11 @@ describe('install without arguments', function()
     local f = assert(io.open(vendored, 'wb'))
     f:write 'return "edited"\n'
     f:close()
-    local lock = slurp(project .. '/nvim-bundle.lock.json')
+    local lock = slurp(project .. '/nvelope.lock.json')
 
     run_fail({ '-C', project, 'install', '--frozen' }, 'would restore dep')
     assert.equal(slurp(vendored), 'return "edited"\n')
-    assert.equal(slurp(project .. '/nvim-bundle.lock.json'), lock)
+    assert.equal(slurp(project .. '/nvelope.lock.json'), lock)
   end)
 
   it('removes a vendored file whose dependency left the manifest', function()
@@ -494,7 +494,7 @@ describe('install without arguments', function()
     install(project, { keep.url .. '@v1.0.0' })
     install(project, { drop.url .. '@v1.0.0' })
 
-    write_json(project .. '/nvim-bundle.json', {
+    write_json(project .. '/nvelope.json', {
       storage = 'bundle',
       name = 'myplug',
       dependencies = { keep = keep.url .. '@v1.0.0' },
@@ -506,7 +506,7 @@ describe('install without arguments', function()
     assert.ok(vim.uv.fs_stat(vendor_dir .. 'keep.lua'))
     assert.ok(vim.uv.fs_stat(vendor_dir .. 'handwritten.lua'))
     assert.deep_equal(
-      vim.tbl_keys(read_json(project .. '/nvim-bundle.lock.json').dependencies),
+      vim.tbl_keys(read_json(project .. '/nvelope.lock.json').dependencies),
       { 'keep' }
     )
   end)
@@ -547,9 +547,9 @@ describe('install without arguments during a merge conflict', function()
     b.commit({ ['lua/b/init.lua'] = 'return "b1"\n' }, 'v1.0.0')
     local project = fixture {
       ['lua/myplug/init.lua'] = 'return {}\n',
-      ['nvim-bundle.json'] = vim.json.encode { storage = storage },
+      ['nvelope.json'] = vim.json.encode { storage = storage },
     }
-    local lock = project .. '/nvim-bundle.lock.json'
+    local lock = project .. '/nvelope.lock.json'
     install(project, { a.url .. '@v1.0.0' })
     local base = slurp(lock)
     install(project, { a.url .. '@v2.0.0' })
@@ -561,7 +561,7 @@ describe('install without arguments during a merge conflict', function()
     local f = assert(io.open(lock, 'wb'))
     f:write(merge(base, ours, theirs))
     f:close()
-    write_json(project .. '/nvim-bundle.json', {
+    write_json(project .. '/nvelope.json', {
       storage = storage,
       dependencies = { a = a.url .. '@' .. (a_ref or 'v2.0.0'), b = b.url .. '@v1.0.0' },
     })
@@ -577,7 +577,7 @@ describe('install without arguments during a merge conflict', function()
     assert.equal(proc.stdout, 'restored a\n')
     assert.equal(require_vendored(project, 'a'), 'a2')
     assert.equal(require_vendored(project, 'b'), 'b1')
-    local lock = read_json(project .. '/nvim-bundle.lock.json').dependencies
+    local lock = read_json(project .. '/nvelope.lock.json').dependencies
     assert.equal(lock.a.ref, 'v2.0.0')
     assert.equal(lock.b.ref, 'v1.0.0')
   end)
@@ -595,19 +595,19 @@ describe('install without arguments during a merge conflict', function()
 
   it('fails under --frozen even when every vendored file matches', function()
     local project = conflicted_project('bundle', 'v3.0.0')
-    local lock = slurp(project .. '/nvim-bundle.lock.json')
+    local lock = slurp(project .. '/nvelope.lock.json')
 
     run_fail(
       { '-C', project, 'install', '--frozen' },
-      'install --frozen: would rewrite nvim-bundle.lock.json, which has merge conflicts'
+      'install --frozen: would rewrite nvelope.lock.json, which has merge conflicts'
     )
-    assert.equal(slurp(project .. '/nvim-bundle.lock.json'), lock)
+    assert.equal(slurp(project .. '/nvelope.lock.json'), lock)
   end)
 
   it('refuses a manifest with merge conflicts, which only its author can merge', function()
     local project = fixture {
       ['lua/myplug/init.lua'] = 'return {}\n',
-      ['nvim-bundle.json'] = table.concat({
+      ['nvelope.json'] = table.concat({
         '{',
         '<<<<<<< ours',
         '  "dependencies": { "a": "jrop/a.nvim@v2.0.0" }',
@@ -619,10 +619,91 @@ describe('install without arguments during a merge conflict', function()
       }, '\n'),
     }
 
-    run_fail(
-      { '-C', project, 'install' },
-      'nvim-bundle.json has merge conflicts; resolve them first'
+    run_fail({ '-C', project, 'install' }, 'nvelope.json has merge conflicts; resolve them first')
+  end)
+end)
+
+describe('migrate', function()
+  --- A project vendoring `dep` at v1.0.0 under the file names nvelope had
+  --- before its rename, with its vendored file as nvim-bundle left it.
+  --- @param files table<string, string>?
+  --- @return string project, string commit, table dep
+  local function nvim_bundle_project(files)
+    local dep = remote()
+    local commit = dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
+    local project = bundle_project(files)
+    install(project, { dep.url .. '@v1.0.0' })
+    assert(os.rename(project .. '/nvelope.json', project .. '/nvim-bundle.json'))
+    assert(os.rename(project .. '/nvelope.lock.json', project .. '/nvim-bundle.lock.json'))
+    local f = assert(io.open(project .. '/lua/myplug/vendor/dep.lua', 'wb'))
+    f:write 'return "built by nvim-bundle"\n'
+    f:close()
+    return project, commit, dep
+  end
+
+  it('stops every other command until the project is migrated', function()
+    local project = nvim_bundle_project()
+
+    run_fail({ '-C', project, 'install' }, 'found nvim-bundle.json; run `nvl migrate` to rename it')
+  end)
+
+  it('renames both files and rebuilds each dependency at its locked commit', function()
+    local project, commit, dep = nvim_bundle_project()
+    dep.commit({ ['lua/dep/init.lua'] = 'return "moved"\n' }, 'v1.0.0')
+
+    local proc = cli { '-C', project, 'migrate' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(
+      proc.stdout,
+      table.concat({
+        'renamed nvim-bundle.json to nvelope.json',
+        'renamed nvim-bundle.lock.json to nvelope.lock.json',
+        'rebuilt dep',
+        '',
+      }, '\n')
     )
+    assert.is_nil(vim.uv.fs_stat(project .. '/nvim-bundle.json'))
+    assert.equal(require_vendored(project, 'dep'), 'dep')
+    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
+    assert.equal(locked.commit, commit)
+    assert.equal(locked.ref, 'v1.0.0')
+    install(project, { '--frozen' })
+  end)
+
+  it('pins nvelope in mise.toml and lists the lines that still name nvim-bundle', function()
+    local project = nvim_bundle_project {
+      ['lua/myplug/init.lua'] = 'return {}\n',
+      ['mise.toml'] = table.concat({
+        '[tools]',
+        '"github:jrop/nvim-bundle" = "0.5.4"',
+        '',
+        '[tasks.vendor]',
+        'run = "nvim-bundle -C ../dep build dep"',
+        '',
+      }, '\n'),
+    }
+    for _, argv in ipairs { { 'init', '-q' }, { 'add', '-A' } } do
+      local git = vim.system(vim.list_extend({ 'git' }, argv), { cwd = project }):wait()
+      assert.equal(git.code, 0, git.stderr)
+    end
+
+    local proc = cli { '-C', project, 'migrate' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.contains(
+      slurp(project .. '/mise.toml'),
+      ('"github:jrop/nvelope.nvim" = "%s"'):format(cli_version())
+    )
+    local stdout = proc.stdout or ''
+    assert.contains(stdout, ('pinned nvelope %s in mise.toml\n'):format(cli_version()))
+    assert.contains(
+      stdout,
+      'still mentions nvim-bundle: mise.toml:5:run = "nvim-bundle -C ../dep build dep"\n'
+    )
+    local tracked = vim.system({ 'git', 'ls-files' }, { cwd = project }):wait().stdout or ''
+    assert.contains(tracked, 'nvelope.json\n')
+    assert.equal(tracked:find('nvim-bundle.json', 1, true), nil)
   end)
 end)
 
@@ -637,8 +718,8 @@ describe('remove', function()
     assert.equal(proc.code, 0, proc.stderr)
 
     assert.is_nil(vim.uv.fs_stat(project .. '/lua/myplug/vendor/dep.lua'))
-    assert.is_nil(next(read_json(project .. '/nvim-bundle.json').dependencies))
-    assert.is_nil(next(read_json(project .. '/nvim-bundle.lock.json').dependencies))
+    assert.is_nil(next(read_json(project .. '/nvelope.json').dependencies))
+    assert.is_nil(next(read_json(project .. '/nvelope.lock.json').dependencies))
   end)
 
   it(
@@ -660,7 +741,7 @@ describe('update', function()
 
     assert.equal(proc.stdout, 'updated dep v0.1.0 -> v0.2.0\n')
     assert.equal(require_vendored(project, 'dep'), 'v0.2.0')
-    assert.equal(read_json(project .. '/nvim-bundle.json').dependencies.dep, dep.url .. '@v0.2.0')
+    assert.equal(read_json(project .. '/nvelope.json').dependencies.dep, dep.url .. '@v0.2.0')
   end)
 
   it('moves a branch to its new head and leaves a rev alone', function()
@@ -668,7 +749,7 @@ describe('update', function()
     local old = tracked.commit { ['lua/tracked/init.lua'] = 'return "old"\n' }
     local rev = pinned.commit { ['lua/pinned/init.lua'] = 'return "pinned"\n' }
     local project = bundle_project()
-    write_json(project .. '/nvim-bundle.json', {
+    write_json(project .. '/nvelope.json', {
       storage = 'bundle',
       dependencies = {
         tracked = tracked.url .. '@main',
@@ -696,7 +777,7 @@ describe('outdated', function()
     local old = tracked.commit { ['lua/tracked/init.lua'] = 'return 1\n' }
     local rev = pinned.commit { ['lua/pinned/init.lua'] = 'return 1\n' }
     local project = bundle_project()
-    write_json(project .. '/nvim-bundle.json', {
+    write_json(project .. '/nvelope.json', {
       storage = 'bundle',
       dependencies = {
         tagged = tagged.url .. '@v0.1.0',
@@ -706,7 +787,7 @@ describe('outdated', function()
     })
     install(project, {})
     local new = tracked.commit { ['lua/tracked/init.lua'] = 'return 2\n' }
-    local manifest = slurp(project .. '/nvim-bundle.json')
+    local manifest = slurp(project .. '/nvelope.json')
 
     local proc = cli { '-C', project, 'outdated' }
     assert.equal(proc.code, 0, proc.stderr)
@@ -719,14 +800,14 @@ describe('outdated', function()
         new:sub(1, 7)
       )
     )
-    assert.equal(slurp(project .. '/nvim-bundle.json'), manifest)
+    assert.equal(slurp(project .. '/nvelope.json'), manifest)
   end)
 end)
 
 describe('ls', function()
   --- A tagged repository whose package `name` vendors each of `vendored`, a
   --- list of `{ package, its repository }`, with `storage`, the way a library
-  --- that uses nvim-bundle commits its `vendor/` directory.
+  --- that uses nvelope commits its `vendor/` directory.
   --- @param storage 'bundle'|'fs'
   --- @param name string
   --- @param vendored { [1]: string, [2]: spec.helpers.Remote }[]
@@ -734,7 +815,7 @@ describe('ls', function()
   local function library(storage, name, vendored)
     local dir = fixture {
       [('lua/%s/init.lua'):format(name)] = 'return {}\n',
-      ['nvim-bundle.json'] = vim.json.encode { storage = storage },
+      ['nvelope.json'] = vim.json.encode { storage = storage },
     }
     for _, dep in ipairs(vendored) do
       install(dir, { dep[2].url .. '@v1.0.0', dep[1] })

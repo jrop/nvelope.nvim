@@ -1,12 +1,32 @@
-# nvim-bundle
+# nvelope
 
-Statically link a Neovim plugin's Lua modules into one file.
+A package manager and bundler for Neovim plugin developers.
 
-`nvim-bundle` resolves `require 'literal'` calls at build time, so the generated
-file calls bundled module functions directly. Module sources stay Lua code, so
-LuaLS and EmmyLua annotations remain visible. Calls the linker cannot resolve
-stay ordinary host `require` calls. The generated file returns the module you
-name, as `require` would, or a registry of lazy loaders when you name none.
+Neovim's package managers serve the people who install plugins. nvelope serves
+the people who write them: it manages a plugin's own dependencies and builds
+the plugin, as Cargo does for a Rust crate. An example is a plugin that
+validates its configuration with guard.nvim:
+
+1. `nvl install jrop/guard.nvim guard` copies guard into
+   `lua/<your-plugin>/vendor/`, and pins its commit in `nvelope.lock.json`.
+2. Your code loads it as `require '<your-plugin>.vendor.guard'`, so your users
+   install only your plugin, and another plugin's copy of guard cannot replace
+   yours.
+3. `nvl build` links your plugin's modules into one Lua file when you want to
+   ship a single file, and the types stay visible to LuaLS and EmmyLua.
+
+`nvl init` starts a plugin with this set up: a spec that runs under a vendored
+test runner, a GitHub workflow, and the tools pinned in `mise.toml`.
+
+nvelope works alongside vim.pack: vim.pack installs one copy of each library
+for the user, and nvelope lets a plugin's author ship the exact version they
+tested. See
+[How vendoring fits with vim.pack](docs/explanation.md#how-vendoring-fits-with-vimpack).
+
+The bundler resolves `require 'literal'` calls at build time, so the generated
+file calls bundled module functions directly. Calls it cannot resolve stay
+ordinary host `require` calls. The generated file returns the module you name,
+as `require` would, or a registry of lazy loaders when you name none.
 
 ## Requirements
 
@@ -19,48 +39,34 @@ Official builds include the Lua parser. A custom build with
 
 ## Install
 
-Install nvim-bundle with [mise](https://mise.jdx.dev), which downloads the
-release, verifies its checksum, and puts `nvim-bundle` on `PATH`:
+nvelope installs as one command, `nvl`, which is a single file that needs only
+Neovim to run. This line puts the latest release at `~/.local/bin/nvl`:
 
 ```sh
-mise use -g \
-  'github:jrop/nvim-bundle@0.5.1'
+mkdir -p ~/.local/bin && curl -fsSL https://github.com/jrop/nvelope.nvim/releases/latest/download/nvl -o ~/.local/bin/nvl && chmod +x ~/.local/bin/nvl
 ```
 
-Drop `-g` to pin the version in a project's `mise.toml` instead, so everyone
-who works on that project runs the same nvim-bundle.
+`nvl self-update` later replaces it with the newest release.
 
-Without mise, download the executable from a release. It is one file, and it
-needs only Neovim to run:
+To pin a version per project instead, use [mise](https://mise.jdx.dev), which
+downloads the release, verifies its checksum, and puts `nvl` on `PATH`:
 
 ```sh
-version=v0.5.1
-base="https://github.com/jrop/nvim-bundle/releases/download/$version"
-curl -fsSLo nvim-bundle "$base/nvim-bundle"
-curl -fsSLo nvim-bundle.sha256 "$base/nvim-bundle.sha256"
-sha256sum -c nvim-bundle.sha256   # or: shasum -a 256 -c nvim-bundle.sha256
-install -m 755 nvim-bundle ~/.local/bin/nvim-bundle
+mise use 'github:jrop/nvelope.nvim@0.6.0'
 ```
 
 To run from a checkout or vendor the bundler itself, see
-[Install nvim-bundle](docs/how-to.md#install-nvim-bundle).
+[Install nvelope](docs/how-to.md#install-nvelope).
 
-Once it is installed, one command vendors a library into your plugin. An
-example is [guard.nvim](https://github.com/jrop/guard.nvim):
-
-```sh
-nvim-bundle install jrop/guard.nvim guard
-```
-
-This writes `lua/<your-plugin>/vendor/guard.lua`, so your code loads it with
-`require '<your-plugin>.vendor.guard'`. See
-[Vendor a dependency](docs/how-to.md#vendor-a-dependency) for pinning and other
-options.
+Once it is installed, start a plugin in an empty directory with `nvl init`
+(see [Start a new project](docs/how-to.md#start-a-new-project)), or vendor a
+library into an existing one (see
+[Vendor a dependency](docs/how-to.md#vendor-a-dependency)).
 
 ## Tutorial: build your first bundle
 
 In this tutorial, we will create a small plugin, bundle it, and load the
-generated file. We will use the `nvim-bundle` command from `PATH`.
+generated file. We will use the `nvl` command from `PATH`.
 
 1. Create a scratch plugin:
 
@@ -87,7 +93,7 @@ generated file. We will use the `nvim-bundle` command from `PATH`.
 2. Bundle the entry module:
 
    ```sh
-   nvim-bundle build demo
+   nvl build demo
    ```
 
    The output should look like:
@@ -122,7 +128,7 @@ generated file. We will use the `nvim-bundle` command from `PATH`.
 We have built a bundle from two modules and loaded it without installing the
 plugin.
 
-For a library with several entry points, run `nvim-bundle build` with no
+For a library with several entry points, run `nvl build` with no
 module to get a registry of every module instead; see
 [Bundle a library with several entry points](docs/how-to.md#bundle-a-library-with-several-entry-points).
 For a command-line tool, pass `--bin` to make the file executable. See
@@ -132,9 +138,9 @@ For a command-line tool, pass `--bin` to make the file executable. See
 
 | I want to...                                                        | Read                               |
 | ------------------------------------------------------------------- | ---------------------------------- |
-| Bundle a plugin, build an executable, or use the Lua API            | [How-to guides](docs/how-to.md)    |
-| Look up commands, options, module ids, or errors                    | [Reference](docs/reference.md)     |
-| Understand static linking, executable bundles, and type propagation | [Explanation](docs/explanation.md) |
+| Start a plugin, vendor and update dependencies, or bundle a plugin  | [How-to guides](docs/how-to.md)    |
+| Look up commands, options, the manifest and lock, or module ids     | [Reference](docs/reference.md)     |
+| Understand why plugins vendor, static linking, and type propagation | [Explanation](docs/explanation.md) |
 
 ## License
 

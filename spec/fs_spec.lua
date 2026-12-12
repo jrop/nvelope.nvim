@@ -1,4 +1,4 @@
-local Test = require 'nvim-bundle.vendor.test'
+local Test = require 'nvelope.vendor.test'
 local h = require 'spec.helpers'
 local describe, it, after_each = Test.describe, Test.it, Test.after_each
 local assert = Test.assert
@@ -83,9 +83,9 @@ describe('fs storage', function()
 
     install(project, { dep.url .. '@v1.0.0', 'dep' })
 
-    local manifest = read_json(project .. '/nvim-bundle.json')
+    local manifest = read_json(project .. '/nvelope.json')
     assert.deep_equal(manifest.dependencies.dep, { repo = dep.url, ref = 'v1.0.0', entry = 'dep' })
-    local locked = read_json(project .. '/nvim-bundle.lock.json').dependencies.dep
+    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
     assert.equal(locked.storage, 'fs')
     assert.is_nil(locked.sha256)
     local paths = { 'lua/myplug/vendor/dep.lua' }
@@ -254,7 +254,7 @@ describe('fs storage', function()
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
     install(project, { dep.url .. '@v1.0.0', 'dep' })
     local before = registry_files(project)
-    local files = read_json(project .. '/nvim-bundle.lock.json').dependencies.dep.files
+    local files = read_json(project .. '/nvelope.lock.json').dependencies.dep.files
 
     local proc = cli { '-C', project, 'update' }
 
@@ -264,7 +264,7 @@ describe('fs storage', function()
     for _, name in ipairs(before) do
       assert.equal(vim.tbl_contains(after, name), false)
     end
-    local locked = read_json(project .. '/nvim-bundle.lock.json').dependencies.dep
+    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
     assert.equal(locked.ref, 'v2.0.0')
     assert.not_deep_equal(locked.files, files)
     local stdout = run_in(project, 'io.stdout:write(require("myplug.vendor.dep").util.version)')
@@ -335,6 +335,29 @@ describe('fs storage', function()
     assert.equal(result.modules, 4)
   end)
 
+  it('rebuilds the dependencies of a tag that predates the rename from source', function()
+    local inner = remote()
+    inner.commit(package_files 'inner', 'v1.0.0')
+    local outer_dir = fixture {
+      ['lua/outer/init.lua'] = 'return { inner = require "outer.vendor.inner" }\n',
+    }
+    install(outer_dir, { inner.url .. '@v1.0.0', 'inner' })
+    assert(os.rename(outer_dir .. '/nvelope.json', outer_dir .. '/nvim-bundle.json'))
+    assert(os.rename(outer_dir .. '/nvelope.lock.json', outer_dir .. '/nvim-bundle.lock.json'))
+    local outer = remote(outer_dir)
+    outer.commit({}, 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+
+    install(project, { outer.url .. '@v1.0.0', 'outer' })
+
+    for _, path in ipairs(registry_files(project)) do
+      assert.is_nil(path:find('/outer/vendor/', 1, true), path)
+    end
+    local stdout =
+      run_in(project, 'io.stdout:write(require("myplug.vendor.outer").inner.util and "ok" or "")')
+    assert.equal(stdout, 'ok')
+  end)
+
   it("flattens a dependency's own fs dependencies into the registry", function()
     local inner = remote()
     inner.commit(package_files 'inner', 'v1.0.0')
@@ -371,7 +394,7 @@ describe('fs storage', function()
     inner.commit(package_files 'inner', 'v1.0.0')
     local outer_dir = fixture {
       ['lua/outer/init.lua'] = 'return { inner = require "outer.vendor.inner" }\n',
-      ['nvim-bundle.json'] = vim.json.encode { storage = 'bundle' },
+      ['nvelope.json'] = vim.json.encode { storage = 'bundle' },
     }
     install(outer_dir, { inner.url .. '@v1.0.0', 'inner' })
     local outer = remote(outer_dir)

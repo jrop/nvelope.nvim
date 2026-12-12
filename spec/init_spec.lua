@@ -1,6 +1,6 @@
-local Test = require 'nvim-bundle.vendor.test'
+local Test = require 'nvelope.vendor.test'
 local h = require 'spec.helpers'
-local scaffold = require 'nvim-bundle.scaffold'
+local scaffold = require 'nvelope.scaffold'
 local describe, it, after_each = Test.describe, Test.it, Test.after_each
 local assert = Test.assert
 
@@ -29,11 +29,11 @@ end
 --- @return table<string, string> path in the repository -> contents
 local function test_nvim_sources()
   local sources = {}
-  for path in pairs(read_json('nvim-bundle.lock.json').dependencies.test.files) do
-    local rel = path:match '^lua/nvim%-bundle/vendor/.-@%x+/(.+)$'
+  for path in pairs(read_json('nvelope.lock.json').dependencies.test.files) do
+    local rel = path:match '^lua/nvelope/vendor/.-@%x+/(.+)$'
     if rel then
       local code = slurp(path):match '^[^\n]-function%(arg, %.%.%.%) (.*)end, %.%.%.%)\n[^\n]*\n$'
-      local unprefixed = assert(code, path):gsub("'nvim%-bundle%.vendor%.[^']-@%x+%.", "'")
+      local unprefixed = assert(code, path):gsub("'nvelope%.vendor%.[^']-@%x+%.", "'")
       sources['lua/' .. rel] = unprefixed
     end
   end
@@ -106,7 +106,7 @@ describe('init', function()
     local proc = init(dir)
 
     assert.equal(proc.code, 0, proc.stderr)
-    local manifest = read_json(dir .. '/nvim-bundle.json')
+    local manifest = read_json(dir .. '/nvelope.json')
     assert.equal(manifest.name, 'foo')
     assert.deep_equal(manifest.dev_dependencies.test, {
       repo = 'jrop/test.nvim',
@@ -119,12 +119,12 @@ describe('init', function()
   it('strips a leading nvim- from the directory, unless a name is given', function()
     local prefixed = project_dir 'nvim-bar'
     assert.equal(init(prefixed).code, 0)
-    assert.equal(read_json(prefixed .. '/nvim-bundle.json').name, 'bar')
+    assert.equal(read_json(prefixed .. '/nvelope.json').name, 'bar')
 
     local named = project_dir 'whatever.nvim'
     local proc = init(named, { 'baz' })
     assert.equal(proc.code, 0, proc.stderr)
-    assert.equal(read_json(named .. '/nvim-bundle.json').name, 'baz')
+    assert.equal(read_json(named .. '/nvelope.json').name, 'baz')
     assert.ok(vim.uv.fs_stat(named .. '/lua/baz.lua'), 'lua/baz.lua is missing')
     assert.ok(vim.uv.fs_stat(named .. '/lua/baz/vendor/test.lua'), 'test.nvim is not vendored')
   end)
@@ -148,15 +148,15 @@ describe('init', function()
     assert.is_nil(vim.uv.fs_stat(dir .. '/.git'))
   end)
 
-  it('refuses a directory that already has nvim-bundle.json', function()
+  it('refuses a directory that already has nvelope.json', function()
     local manifest = '{ "name": "mine" }\n'
-    local dir = project_dir('foo.nvim', { ['nvim-bundle.json'] = manifest })
+    local dir = project_dir('foo.nvim', { ['nvelope.json'] = manifest })
 
     local proc = init(dir)
 
     assert.equal(proc.code, 1, proc.stdout)
-    assert.contains(proc.stderr or '', 'nvim-bundle.json already exists')
-    assert.equal(slurp(dir .. '/nvim-bundle.json'), manifest)
+    assert.contains(proc.stderr or '', 'nvelope.json already exists')
+    assert.equal(slurp(dir .. '/nvelope.json'), manifest)
     assert.is_nil(vim.uv.fs_stat(dir .. '/mise.toml'))
   end)
 
@@ -179,7 +179,7 @@ describe('init', function()
     local proc = init(dir, {}, github_at(fixture {}))
 
     assert.equal(proc.code, 1, proc.stdout)
-    assert.contains(proc.stderr or '', 'run `nvim-bundle install`')
+    assert.contains(proc.stderr or '', 'run `nvl install`')
     assert.ok(vim.uv.fs_stat(dir .. '/mise.toml'), 'mise.toml is missing')
     h.install(dir, {}, hub())
     assert.ok(vim.uv.fs_stat(dir .. '/lua/foo/vendor/test.lua'), 'test.nvim is not vendored')
@@ -191,7 +191,7 @@ describe('init', function()
     assert.equal(proc.code, 0, proc.stderr)
     assert.contains(
       proc.stderr or '',
-      ('warning: pinned unreleased nvim-bundle %s in mise.toml'):format(h.cli_version())
+      ('warning: pinned unreleased nvelope %s in mise.toml'):format(h.cli_version())
     )
   end)
 
@@ -215,12 +215,12 @@ describe('init', function()
     assert.contains(workflow, 'run: mise run ci')
   end)
 
-  it('writes a mise.toml that pins this nvim-bundle and runs the test grid', function()
+  it('writes a mise.toml that pins this nvelope and runs the test grid', function()
     local dir = project_dir 'foo.nvim'
     assert.equal(init(dir).code, 0)
 
     local mise_toml = slurp(dir .. '/mise.toml')
-    assert.contains(mise_toml, ('"github:jrop/nvim-bundle" = "%s"'):format(h.cli_version()))
+    assert.contains(mise_toml, ('"github:jrop/nvelope.nvim" = "%s"'):format(h.cli_version()))
     assert.contains(mise_toml, 'lua/foo/vendor/test.lua')
     -- mise refuses to read a config it has not been told to trust.
     local proc = run_in(
