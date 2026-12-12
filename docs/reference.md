@@ -329,9 +329,10 @@ one whenever `<entry>`, `--root`, or `--exclude` was given:
 | `root`     | The source root in the repository, as `build --root`. The default is `lua`.    |
 | `exclude`  | Globs to skip, as `build --exclude`.                                          |
 
-"Newest stable tag" means the highest tag that parses as a version and has no
-pre-release part, so `v0.10.0` is newer than `v0.2.0`, and `v0.11.0-rc1` is
-skipped.
+"Newest stable tag" means the highest tag named exactly `vX.Y.Z` or `X.Y.Z`,
+so `v0.10.0` is newer than `v0.2.0`. A pre-release such as `v0.11.0-rc1` is
+skipped, and so is any other name that holds a version, such as
+`artifact-v1.0.0`.
 
 ### How a dependency is built
 
@@ -497,6 +498,26 @@ Each entry records what its dependency resolved to:
 `lock_version` is `1`, and a lock with any other version is rejected. An entry
 accepts only the fields above, and records exactly one of `sha256` and
 `files`. Commit both files alongside `vendor/`.
+
+### Merge conflicts
+
+A lock with unresolved git conflict markers can be fixed by running `install`
+with no spec. The manifest settles the lock, so only the manifest has to be
+merged by hand. For example, suppose one branch moved `args` to `v0.1.2` and
+another added `guard`, and the merged manifest asks for both:
+
+1. Each side of the lock is read as a whole lock, and the base section of
+   `diff3` style is dropped.
+2. Each dependency keeps our entry while it still matches the manifest, and
+   takes theirs otherwise, so `args` comes from one side and `guard` from the
+   other. A dependency that neither side matches is resolved again.
+3. The files either side vendored count as written by `install`, so the files
+   only the losing side vendored are deleted.
+4. A clean lock is written, ready to `git add`.
+
+`install --frozen` fails on a conflicted lock, because a clean lock is always
+a change. A manifest with conflict markers is rejected, because it records what
+you asked for, and only you can merge that.
 
 ## Module ids
 

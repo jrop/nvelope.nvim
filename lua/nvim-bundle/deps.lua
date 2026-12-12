@@ -189,13 +189,46 @@ end
 --- @return string
 local function in_project(dir, file) return dir and dir .. '/' .. file or file end
 
+--- @param content string
+--- @return boolean
+local function has_conflicts(content) return ('\n' .. content):find('\n<<<<<<<', 1, true) ~= nil end
+
+--- An unresolved git merge leaves both sides of a file in it, each whole
+--- outside the other's sections. The base section of `diff3` style is neither.
+--- @param content string
+--- @return string[] the file alone, or ours and theirs while it has conflicts
+local function conflict_sides(content)
+  if not has_conflicts(content) then return { content } end
+  local ours, theirs, section = {}, {}, nil
+  for line in vim.gsplit(content, '\n', { plain = true }) do
+    if vim.startswith(line, '<<<<<<<') then
+      section = 'ours'
+    elseif vim.startswith(line, '|||||||') then
+      section = 'base'
+    elseif line == '=======' then
+      section = 'theirs'
+    elseif vim.startswith(line, '>>>>>>>') then
+      section = nil
+    else
+      if section == nil or section == 'ours' then ours[#ours + 1] = line end
+      if section == nil or section == 'theirs' then theirs[#theirs + 1] = line end
+    end
+  end
+  return { table.concat(ours, '\n'), table.concat(theirs, '\n') }
+end
+
 --- A missing manifest is valid: `install` creates one. The absent value still
 --- goes through the schema, so its defaults come from one place.
 --- @param dir string?
 --- @return nvim-bundle.dto.Manifest
 local function read_manifest(dir)
   local path = in_project(dir, MANIFEST)
-  return dto.check(dto.Manifest, files.read_json(path) or {}, path) --[[@as nvim-bundle.dto.Manifest]]
+  local content = files.read(path)
+  if content and has_conflicts(content) then
+    die(('%s has merge conflicts; resolve them first'):format(path))
+  end
+  local manifest = content and files.decode_json(content, path) or {}
+  return dto.check(dto.Manifest, manifest, path) --[[@as nvim-bundle.dto.Manifest]]
 end
 
 --- The project's module root is `lua/<name>/`: the manifest's `name`, else the
@@ -224,14 +257,22 @@ end
 --- @field manifest nvim-bundle.dto.Manifest
 --- @field lock nvim-bundle.dto.Lock
 --- @field written table<string, true> the `fs` files the lock recorded when the command started
+--- @field conflicted boolean the lock file holds both sides of an unresolved merge
 
 --- A missing lock is valid, as a missing manifest is.
+--- @param content string?
+--- @param path string
+--- @return nvim-bundle.dto.Lock
+local function check_lock(content, path)
+  local lock = content and files.decode_json(content, path) or { lock_version = LOCK_VERSION }
+  return dto.check(dto.Lock, lock, path) --[[@as nvim-bundle.dto.Lock]]
+end
+
 --- @param dir string?
 --- @return nvim-bundle.dto.Lock
 local function read_lock(dir)
   local path = in_project(dir, LOCK)
-  local lock = files.read_json(path) or { lock_version = LOCK_VERSION }
-  return dto.check(dto.Lock, lock, path) --[[@as nvim-bundle.dto.Lock]]
+  return check_lock(files.read(path), path)
 end
 
 --- The files that the `fs` dependencies `aliases` hold, as their lock entries
@@ -253,9 +294,30 @@ end
 --- A project with neither file is valid: `install` creates both.
 --- @return nvim-bundle.deps.Project
 local function load_project()
-  local manifest, lock = read_manifest(), read_lock()
+  local manifest, content = read_manifest(), files.read(LOCK)
+  local sides = content and conflict_sides(content) or {}
+  local lock, theirs = check_lock(sides[1], LOCK), sides[2] and check_lock(sides[2], LOCK) or nil
   local written = locked_files(lock, vim.tbl_keys(lock.dependencies))
-  return { name = manifest.name, manifest = manifest, lock = lock, written = written }
+  if theirs then
+    written =
+      vim.tbl_extend('keep', written, locked_files(theirs, vim.tbl_keys(theirs.dependencies)))
+    -- The manifest was merged by hand, so it decides which side still
+    -- describes each dependency; one that neither side describes is resolved.
+    local deps = dependencies(manifest)
+    for alias, entry in pairs(theirs.dependencies) do
+      local ours = lock.dependencies[alias]
+      if not (ours and deps[alias] and locked(deps[alias], ours)) then
+        lock.dependencies[alias] = entry
+      end
+    end
+  end
+  return {
+    name = manifest.name,
+    manifest = manifest,
+    lock = lock,
+    written = written,
+    conflicted = theirs ~= nil,
+  }
 end
 
 --- @param project nvim-bundle.deps.Project
@@ -830,6 +892,7 @@ end
 
 --- @class nvim-bundle.deps.SyncOptions
 --- @field frozen? boolean fail instead of changing anything
+--- @field force? boolean overwrite a file that install did not create
 
 --- Make `vendor/` match the manifest, using the lock wherever it still
 --- applies. Returns one line per dependency that changed.
@@ -839,11 +902,14 @@ function M.sync(opts)
   local project = load_project()
   local deps = dependencies(project.manifest)
   local plan = plan_sync(project, deps)
-  if opts and opts.frozen and #plan > 0 then
+  if opts and opts.frozen and (#plan > 0 or project.conflicted) then
     local would = vim.tbl_map(
       function(step) return ('would %s %s'):format(step.action, step.alias) end,
       plan
     )
+    if project.conflicted then
+      table.insert(would, 1, ('would rewrite %s, which has merge conflicts'):format(LOCK))
+    end
     die('install --frozen: ' .. table.concat(would, ', '))
   end
 
@@ -858,7 +924,7 @@ function M.sync(opts)
     else
       local dep = deps[alias]
       if step.action == 'resolve' then
-        add(project, dep, alias)
+        add(project, dep, alias, opts and opts.force)
       else
         restore(dep, alias, project.lock.dependencies[alias], path, project_name(project))
       end

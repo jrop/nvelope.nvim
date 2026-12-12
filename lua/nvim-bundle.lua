@@ -194,7 +194,7 @@ A <spec> is a git repository with an optional ref, built from source:
   owner/repo[@<ref>]              Shorthand for https://github.com/owner/repo
   <git url>[@<ref>]               Any URL or path that git can clone
 A <ref> is a tag, a branch, or a full commit SHA; a tag wins over a branch of
-the same name. Without one, the newest stable tag is used.
+the same name. Without one, the newest stable tag (vX.Y.Z or X.Y.Z) is used.
 
 The repository is built as `nvim-bundle build [<entry>]` would build it, so
 <entry>, --root, and --exclude mean what they mean there, and
@@ -223,7 +223,9 @@ Examples:
 ]=],
     run = function(parsed)
       local spec = parsed._[1]
-      if not spec then return report(deps.sync { frozen = parsed['--frozen'] }) end
+      if not spec then
+        return report(deps.sync { frozen = parsed['--frozen'], force = parsed['--force'] })
+      end
       if parsed._[3] then die('unexpected argument ' .. parsed._[3]) end
       local alias, path = deps.install(spec, {
         entry = parsed._[2],

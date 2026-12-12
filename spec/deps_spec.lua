@@ -127,6 +127,19 @@ describe('install', function()
     assert.equal(read_json(project .. '/nvim-bundle.json').dependencies.dep, dep.url .. '@v0.10.0')
   end)
 
+  it('ignores tags that only contain a version', function()
+    local dep = remote()
+    dep.commit({ ['lua/dep/init.lua'] = 'return "v0.1.0"\n' }, 'v0.1.0')
+    dep.commit({ ['lua/dep/init.lua'] = 'return "artifact-v0.1.0"\n' }, 'artifact-v0.1.0')
+    dep.commit({ ['lua/dep/init.lua'] = 'return "artifact-v0.2.0"\n' }, 'artifact-v0.2.0')
+    local project = bundle_project()
+
+    install(project, { dep.url })
+
+    assert.equal(require_vendored(project, 'dep'), 'v0.1.0')
+    assert.equal(read_json(project .. '/nvim-bundle.json').dependencies.dep, dep.url .. '@v0.1.0')
+  end)
+
   it('follows a branch named after @', function()
     local dep = remote()
     local old = dep.commit { ['lua/dep/init.lua'] = 'return "old"\n' }
@@ -280,6 +293,27 @@ describe('install', function()
     }
 
     install(project, { dep.url .. '@v1.0.0', '--force' })
+
+    assert.equal(require_vendored(project, 'dep'), 'dep')
+    assert.ok(read_json(project .. '/nvim-bundle.lock.json').dependencies.dep)
+  end)
+
+  it('overwrites a vendored file the lock does not know under a bare --force', function()
+    local dep = remote()
+    dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
+    local project = bundle_project()
+    install(project, { dep.url .. '@v1.0.0' })
+    os.remove(project .. '/nvim-bundle.lock.json')
+    local vendored = project .. '/lua/myplug/vendor/dep.lua'
+    local f = assert(io.open(vendored, 'wb'))
+    f:write 'return "mine"\n'
+    f:close()
+
+    run_fail(
+      { '-C', project, 'install' },
+      'lua/myplug/vendor/dep.lua exists but is not in the lock; move it, pass --as, or pass --force'
+    )
+    install(project, { '--force' })
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
     assert.ok(read_json(project .. '/nvim-bundle.lock.json').dependencies.dep)
@@ -474,6 +508,120 @@ describe('install without arguments', function()
     assert.deep_equal(
       vim.tbl_keys(read_json(project .. '/nvim-bundle.lock.json').dependencies),
       { 'keep' }
+    )
+  end)
+end)
+
+describe('install without arguments during a merge conflict', function()
+  --- Merge `ours` and `theirs` from `base` as git does, leaving conflict markers
+  --- in `diff3` style, whose base section the plain style lacks.
+  --- @return string
+  local function merge(base, ours, theirs)
+    local dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, 'p')
+    for name, text in pairs { base = base, ours = ours, theirs = theirs } do
+      local f = assert(io.open(dir .. '/' .. name, 'wb'))
+      f:write(text)
+      f:close()
+    end
+    local proc = vim
+      .system({ 'git', 'merge-file', '--diff3', '-p', 'ours', 'base', 'theirs' }, { cwd = dir })
+      :wait()
+    vim.fn.delete(dir, 'rf')
+    local merged = assert(proc.stdout)
+    assert.contains(merged, '<<<<<<<')
+    return merged
+  end
+
+  --- A lock that moved `a` to v2.0.0 on one side, and to v3.0.0 beside a new
+  --- `b` on the other, under a manifest that took `a_ref` and `b`. The vendored
+  --- files are the other side's.
+  --- @param storage 'bundle'|'fs'
+  --- @param a_ref? string default v2.0.0
+  --- @return string project
+  local function conflicted_project(storage, a_ref)
+    local a, b = remote(), remote()
+    a.commit({ ['lua/a/init.lua'] = 'return "a1"\n' }, 'v1.0.0')
+    a.commit({ ['lua/a/init.lua'] = 'return "a2"\n' }, 'v2.0.0')
+    a.commit({ ['lua/a/init.lua'] = 'return "a3"\n' }, 'v3.0.0')
+    b.commit({ ['lua/b/init.lua'] = 'return "b1"\n' }, 'v1.0.0')
+    local project = fixture {
+      ['lua/myplug/init.lua'] = 'return {}\n',
+      ['nvim-bundle.json'] = vim.json.encode { storage = storage },
+    }
+    local lock = project .. '/nvim-bundle.lock.json'
+    install(project, { a.url .. '@v1.0.0' })
+    local base = slurp(lock)
+    install(project, { a.url .. '@v2.0.0' })
+    local ours = slurp(lock)
+    install(project, { a.url .. '@v3.0.0' })
+    install(project, { b.url .. '@v1.0.0' })
+    local theirs = slurp(lock)
+
+    local f = assert(io.open(lock, 'wb'))
+    f:write(merge(base, ours, theirs))
+    f:close()
+    write_json(project .. '/nvim-bundle.json', {
+      storage = storage,
+      dependencies = { a = a.url .. '@' .. (a_ref or 'v2.0.0'), b = b.url .. '@v1.0.0' },
+    })
+    return project
+  end
+
+  it('keeps the side of each entry that matches the manifest', function()
+    local project = conflicted_project 'bundle'
+
+    local proc = cli { '-C', project, 'install' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(proc.stdout, 'restored a\n')
+    assert.equal(require_vendored(project, 'a'), 'a2')
+    assert.equal(require_vendored(project, 'b'), 'b1')
+    local lock = read_json(project .. '/nvim-bundle.lock.json').dependencies
+    assert.equal(lock.a.ref, 'v2.0.0')
+    assert.equal(lock.b.ref, 'v1.0.0')
+  end)
+
+  it('deletes the files that only the other side vendored', function()
+    local project = conflicted_project 'fs'
+
+    install(project, {})
+
+    local paths = vim.fn.glob(project .. '/lua/myplug/vendor/**/*.lua', false, true)
+    local vendored = table.concat(vim.tbl_map(slurp, paths))
+    assert.contains(vendored, '"a2"')
+    assert.equal(vendored:find('"a3"', 1, true), nil)
+  end)
+
+  it('fails under --frozen even when every vendored file matches', function()
+    local project = conflicted_project('bundle', 'v3.0.0')
+    local lock = slurp(project .. '/nvim-bundle.lock.json')
+
+    run_fail(
+      { '-C', project, 'install', '--frozen' },
+      'install --frozen: would rewrite nvim-bundle.lock.json, which has merge conflicts'
+    )
+    assert.equal(slurp(project .. '/nvim-bundle.lock.json'), lock)
+  end)
+
+  it('refuses a manifest with merge conflicts, which only its author can merge', function()
+    local project = fixture {
+      ['lua/myplug/init.lua'] = 'return {}\n',
+      ['nvim-bundle.json'] = table.concat({
+        '{',
+        '<<<<<<< ours',
+        '  "dependencies": { "a": "jrop/a.nvim@v2.0.0" }',
+        '=======',
+        '  "dependencies": { "a": "jrop/a.nvim@v3.0.0" }',
+        '>>>>>>> theirs',
+        '}',
+        '',
+      }, '\n'),
+    }
+
+    run_fail(
+      { '-C', project, 'install' },
+      'nvim-bundle.json has merge conflicts; resolve them first'
     )
   end)
 end)

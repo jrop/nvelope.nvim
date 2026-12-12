@@ -16,15 +16,16 @@ local function run(argv, what)
   return proc.stdout or ''
 end
 
---- The newest tag that parses as a stable version. Tags compare as versions,
---- so `v0.10.0` beats `v0.2.0`, and pre-releases are skipped unless named.
+--- The newest tag named exactly `vX.Y.Z` or `X.Y.Z`. Tags compare as versions,
+--- so `v0.10.0` beats `v0.2.0`; pre-releases are skipped unless named, and so
+--- is any other name that holds a version, such as `artifact-v1.0.0`.
 --- @param url string
 --- @return string
 function M.latest_tag(url)
   local stdout = run({ 'ls-remote', '--tags', '--refs', url }, 'cannot list tags of ' .. url)
   local best, best_version
   for tag in stdout:gmatch 'refs/tags/(%S+)' do
-    local version = vim.version.parse(tag)
+    local version = vim.version.parse(tag, { strict = true })
     if version and not version.prerelease and (not best_version or version > best_version) then
       best, best_version = tag, version
     end
