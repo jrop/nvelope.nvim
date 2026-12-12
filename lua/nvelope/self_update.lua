@@ -36,14 +36,15 @@ local function version_of(path)
 end
 
 --- @param path string the running nvl
---- @param current string its version
+--- @param current string? its release version; nil in a checkout, which the
+--- release task never stamps
 --- @return string
 function M.run(path, current)
+  if not current then die 'a checkout cannot self-update; run `git pull` instead' end
   local target = assert(vim.uv.fs_realpath(path))
   if target:find('/mise/installs/', 1, true) then
     die 'mise installed this nvl; change its version in mise.toml, or run `mise upgrade`'
   end
-  if vim.fn.executable 'curl' == 0 then die 'self-update needs curl' end
 
   local releases = vim.env.NVL_RELEASES_URL or RELEASES
   local expected = fetch(releases .. '/nvl.sha256'):match '^%x+'

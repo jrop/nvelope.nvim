@@ -323,6 +323,20 @@ nvl install owner/dep.nvim@main dep --root src --exclude '**/_test/**'
 `nvelope.json` records them, so a later `nvl install` builds the
 dependency the same way.
 
+## Vendor an unpublished plugin from the folder beside yours
+
+Give the path from your project, starting with `../`, and a branch:
+
+```sh
+nvl install ../dep.nvim@main dep
+```
+
+The manifest and lock keep `../dep.nvim` as written, so the project installs on
+any machine that has both checkouts side by side, including CI that checks out
+`dep.nvim` one level up. nvelope builds the branch's newest commit, so commit
+your changes in `dep.nvim` and run `nvl update dep` to vendor them. Once the
+plugin is published, install it as `owner/dep.nvim` instead.
+
 ## Update dependencies
 
 List what has a newer stable tag or branch head, then move to it:
@@ -340,9 +354,11 @@ other dependency bump. To drop a dependency, run `nvl remove args`.
 ## Migrate a project from nvim-bundle
 
 Run the new release's `migrate` in the project, through mise so nothing else
-needs installing:
+needs installing. Install it first, because `mise exec` skips installing a
+missing version when mise's `exec_auto_install` setting is off:
 
 ```sh
+mise install 'github:jrop/nvelope.nvim@0.6.1'
 mise exec 'github:jrop/nvelope.nvim@0.6.1' -- nvl migrate
 ```
 

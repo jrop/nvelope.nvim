@@ -348,7 +348,14 @@ nvelope. A manifest entry is a string or an object.
 | String                    | Clones                                         |
 | ------------------------- | ---------------------------------------------- |
 | `owner/repo[@<ref>]`      | `https://github.com/owner/repo`                |
+| `../path[@<ref>]`         | The folder at that path from the project       |
 | `<git url>[@<ref>]`       | Any URL or path git can clone, as written      |
+
+A path that starts with `./` or `../` is relative to the project. The manifest
+and lock keep it as written, so it works on any machine that has the same
+folders side by side. An example is `../dep.nvim@main` in a project whose
+checkout sits beside `dep.nvim`. Like any dependency, it is built from a
+commit, so uncommitted changes in that folder are not vendored.
 
 The ref is an `@` in the **last path segment** only. An example is
 `git@host:me/dep.nvim@v1.0.0`: the first `@` belongs to the location, and the

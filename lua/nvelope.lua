@@ -195,6 +195,7 @@ reusing nvelope.lock.json wherever it still applies.
 
 A <spec> is a git repository with an optional ref, built from source:
   owner/repo[@<ref>]              Shorthand for https://github.com/owner/repo
+  ../path[@<ref>], ./path[@<ref>] A folder relative to the project
   <git url>[@<ref>]               Any URL or path that git can clone
 A <ref> is a tag, a branch, or a full commit SHA; a tag wins over a branch of
 the same name. Without one, the newest stable tag (vX.Y.Z or X.Y.Z) is used.
@@ -345,10 +346,7 @@ Options:
 ]],
     run = function(parsed)
       if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
-      if vim.g.nvelope_version == nil then
-        die 'a checkout cannot self-update; run `git pull` instead'
-      end
-      return self_update.run(assert(arg[0]), version)
+      return self_update.run(assert(arg[0]), vim.g.nvelope_version)
     end,
   },
 }

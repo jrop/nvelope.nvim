@@ -232,6 +232,25 @@ describe('fs storage', function()
     end
   end)
 
+  it('vendors a repository given as a path relative to the project', function()
+    local dep = remote()
+    dep.commit(package_files 'dep', 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local path = '../' .. vim.fs.basename(dep.url)
+    install(project, { path .. '@v1.0.0', 'dep' })
+
+    local manifest = read_json(project .. '/nvelope.json')
+    assert.equal(manifest.dependencies.dep.repo, path)
+    assert.equal(read_json(project .. '/nvelope.lock.json').dependencies.dep.source, path)
+    assert.equal(run_in(project, 'io.stdout:write(type(require("myplug.vendor.dep")))'), 'table')
+
+    dep.commit({ ['lua/dep/util.lua'] = 'return { version = 2 }\n' }, 'v2.0.0')
+    local proc = cli { '-C', project, 'update' }
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(proc.stdout, 'updated dep v1.0.0 -> v2.0.0\n')
+    install(project, { '--frozen' })
+  end)
+
   it('deletes every file in vendor/ that install did not write', function()
     local dep = remote()
     dep.commit(package_files 'dep', 'v1.0.0')

@@ -7,6 +7,18 @@ local M = {}
 --- @return never
 local function die(msg) error('nvl: ' .. msg, 0) end
 
+--- The location git is given for `url`. The manifest and lock keep a path
+--- relative to the project, such as `../dep.nvim`, as written, so it holds on
+--- any machine with the same folder layout, but a checkout runs git in a
+--- temporary folder, so git gets the absolute path. The cwd is the project, so
+--- the path is resolved against it.
+--- @param url string
+--- @return string
+local function location(url)
+  if not url:match '^%.%.?/' then return url end
+  return vim.fs.normalize(vim.fn.fnamemodify(url, ':p'))
+end
+
 --- @param argv string[]
 --- @param what string names the operation in an error
 --- @return string stdout
@@ -22,7 +34,8 @@ end
 --- @param url string
 --- @return string
 function M.latest_tag(url)
-  local stdout = run({ 'ls-remote', '--tags', '--refs', url }, 'cannot list tags of ' .. url)
+  local stdout =
+    run({ 'ls-remote', '--tags', '--refs', location(url) }, 'cannot list tags of ' .. url)
   local best, best_version
   for tag in stdout:gmatch 'refs/tags/(%S+)' do
     local version = vim.version.parse(tag, { strict = true })
@@ -39,7 +52,7 @@ end
 --- @return string commit
 function M.branch_head(url, branch)
   local what = ('cannot read branch %s of %s'):format(branch, url)
-  local commit = run({ 'ls-remote', url, 'refs/heads/' .. branch }, what):match '^(%x+)'
+  local commit = run({ 'ls-remote', location(url), 'refs/heads/' .. branch }, what):match '^(%x+)'
   if not commit then die(('branch %s not found in %s'):format(branch, url)) end
   return commit
 end
@@ -53,7 +66,7 @@ end
 function M.ref_kind(url, ref)
   if (#ref == 40 or #ref == 64) and ref:match '^%x+$' then return 'rev' end
   local tag, branch = 'refs/tags/' .. ref, 'refs/heads/' .. ref
-  local stdout = run({ 'ls-remote', url, tag, branch }, 'cannot list refs of ' .. url)
+  local stdout = run({ 'ls-remote', location(url), tag, branch }, 'cannot list refs of ' .. url)
   local found = {}
   for name in stdout:gmatch '%x+\t(%S+)' do
     found[name] = true
@@ -84,12 +97,12 @@ end
 --- @return string commit
 function M.checkout(url, kind, ref, dir)
   if kind == 'rev' then
-    run({ 'clone', '-q', '--no-checkout', url, dir }, 'cannot clone ' .. url)
+    run({ 'clone', '-q', '--no-checkout', location(url), dir }, 'cannot clone ' .. url)
     run({ '-C', dir, 'checkout', '-q', ref }, ('cannot check out %s in %s'):format(ref, url))
   else
     local name = ('refs/%s/%s'):format(kind == 'tag' and 'tags' or 'heads', ref)
     run({ 'init', '-q', dir }, 'cannot create ' .. dir)
-    local fetch = { '-C', dir, 'fetch', '-q', '--depth', '1', url, name }
+    local fetch = { '-C', dir, 'fetch', '-q', '--depth', '1', location(url), name }
     run(fetch, ('cannot fetch %s from %s'):format(name, url))
     run(
       { '-C', dir, 'checkout', '-q', 'FETCH_HEAD' },

@@ -81,13 +81,6 @@ function M.decode_json(content, path)
 end
 
 --- @param path string
---- @return unknown? nil when the file does not exist
-function M.read_json(path)
-  local content = M.read(path)
-  return content and M.decode_json(content, path)
-end
-
---- @param path string
 --- @param value table
 function M.write_json(path, value) M.write(path, encode(value) .. '\n') end
 

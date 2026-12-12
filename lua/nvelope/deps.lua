@@ -47,11 +47,12 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- @field kind nvelope.dto.RefKind
 
 --- `owner/repo` is shorthand for its GitHub URL; anything else is a location
---- git understands, so it is cloned as written.
+--- git understands, so it is cloned as written. A GitHub owner never starts
+--- with `.`, so `../dep.nvim` stays a path.
 --- @param repo string
 --- @return string
 local function clone_url(repo)
-  if repo:match '^[%w_.-]+/[%w_.-]+$' then return 'https://github.com/' .. repo end
+  if repo:match '^[%w_-][%w_.-]*/[%w_.-]+$' then return 'https://github.com/' .. repo end
   return repo
 end
 
@@ -213,10 +214,11 @@ local function has_conflicts(content) return ('\n' .. content):find('\n<<<<<<<',
 
 --- An unresolved git merge leaves both sides of a file in it, each whole
 --- outside the other's sections. The base section of `diff3` style is neither.
---- @param content string
---- @return string[] the file alone, or ours and theirs while it has conflicts
+--- @param content string? nil when the file does not exist
+--- @return string? ours the whole file when it has no conflicts
+--- @return string? theirs
 local function conflict_sides(content)
-  if not has_conflicts(content) then return { content } end
+  if not content or not has_conflicts(content) then return content end
   local ours, theirs, section = {}, {}, nil
   for line in vim.gsplit(content, '\n', { plain = true }) do
     if vim.startswith(line, '<<<<<<<') then
@@ -232,7 +234,7 @@ local function conflict_sides(content)
       if section == nil or section == 'theirs' then theirs[#theirs + 1] = line end
     end
   end
-  return { table.concat(ours, '\n'), table.concat(theirs, '\n') }
+  return table.concat(ours, '\n'), table.concat(theirs, '\n')
 end
 
 --- A missing manifest is valid: `install` creates one. The absent value still
@@ -312,8 +314,8 @@ end
 --- @return nvelope.deps.Project
 local function load_project()
   local manifest, content = read_manifest(), files.read(project_file(nil, LOCK))
-  local sides = content and conflict_sides(content) or {}
-  local lock, theirs = check_lock(sides[1], LOCK), sides[2] and check_lock(sides[2], LOCK) or nil
+  local ours, theirs_content = conflict_sides(content)
+  local lock, theirs = check_lock(ours, LOCK), theirs_content and check_lock(theirs_content, LOCK)
   if theirs then
     -- The manifest was merged by hand, so it decides which side still
     -- describes each dependency; one that neither side describes is resolved.
