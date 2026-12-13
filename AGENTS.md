@@ -83,7 +83,8 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
   runtime dependencies are built from source at their locked commits, also
   as `fs`, and its vendored files are excluded. `vendor/` belongs to nvelope:
   every command that changes it deletes each file the lock does not record,
-  and the folders that leaves empty, and `install --frozen` reports them.
+  and the folders that leaves empty, `install --frozen` reports them, and
+  `build` refuses to run while any remain.
 - **`lua/nvelope/registry.lua`** - `fs` storage's file formats: a
   dependency's folder (`folder`), each module's path and require name
   (`module_path`, `name`, which follows the module id, so `dep/init.lua` is

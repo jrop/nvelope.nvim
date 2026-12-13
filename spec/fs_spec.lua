@@ -266,6 +266,34 @@ describe('fs storage', function()
     assert.deep_equal(registry_files(project), {})
   end)
 
+  it('refuses to build while vendor/ holds a file the lock does not record', function()
+    local dep = remote()
+    dep.commit(package_files 'dep', 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return require "myplug.vendor.dep"\n' }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    local stray = project .. '/lua/myplug/vendor/stale/old.lua'
+    vim.fn.mkdir(vim.fs.dirname(stray), 'p')
+    vim.fn.writefile({ 'return "old"' }, stray)
+
+    local proc = cli { '-C', project, 'build', 'myplug', '--out', project .. '/dist/myplug.lua' }
+
+    assert.not_equal(proc.code, 0)
+    assert.contains(proc.stderr or '', 'lua/myplug/vendor/stale/old.lua')
+    assert.contains(proc.stderr or '', 'nvl install')
+    assert.equal(vim.uv.fs_stat(project .. '/dist/myplug.lua'), nil)
+  end)
+
+  it('builds a tree without a manifest or lock, whose vendor/ is its own', function()
+    local project = fixture {
+      ['lua/myplug/init.lua'] = 'return require "myplug.vendor.mine"\n',
+      ['lua/myplug/vendor/mine.lua'] = 'return "mine"\n',
+    }
+
+    local proc = cli { '-C', project, 'build', 'myplug', '--out', project .. '/dist/myplug.lua' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+  end)
+
   it('replaces the registry files of an fs dependency that update moves', function()
     local dep = remote()
     dep.commit(package_files 'dep', 'v1.0.0')

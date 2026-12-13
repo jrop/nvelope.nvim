@@ -440,12 +440,35 @@ describe('module function names', function()
 end)
 
 describe('excludes', function()
+  --- A lock entry for a bundle-storage dependency whose vendored file is `text`.
+  --- @param repo string
+  --- @param text string
+  --- @return table
+  local function locked(repo, text)
+    return {
+      source = 'https://github.com/' .. repo,
+      ref = 'v1.0.0',
+      kind = 'tag',
+      commit = ('0'):rep(40),
+      built_with = '0.0.0',
+      storage = 'bundle',
+      sha256 = vim.fn.sha256(text),
+    }
+  end
+
   it("leaves out the project's own dev dependencies", function()
     local project = fixture {
       ['nvelope.json'] = vim.json.encode {
         name = 'myplug',
         dependencies = { args = 'me/args.nvim@v1.0.0' },
         dev_dependencies = { test = 'me/test.nvim@v1.0.0' },
+      },
+      ['nvelope.lock.json'] = vim.json.encode {
+        lock_version = 1,
+        dependencies = {
+          args = locked('me/args.nvim', 'return "args"\n'),
+          test = locked('me/test.nvim', 'return "test"\n'),
+        },
       },
       ['lua/myplug/init.lua'] = 'return {}\n',
       ['lua/myplug/vendor/args.lua'] = 'return "args"\n',

@@ -161,6 +161,16 @@ Examples:
       -- The cwd is the project being built, as it is for `install`, so a
       -- release leaves out the same dev dependencies that a consumer's
       -- vendored copy does.
+      -- A stray in vendor/ means the tree no longer matches its lock, so a
+      -- bundle of it would ship code that no dependency accounts for.
+      local stray = deps.strays()
+      if #stray > 0 then
+        die(
+          ('vendor/ holds files the lock does not record; run `nvl install` to delete them: %s'):format(
+            table.concat(stray, ', ')
+          )
+        )
+      end
       local root = parsed['--root'] or build.DEFAULT_ROOT
       local exclude = vim.list_extend(deps.dev_excludes(root), parsed['--exclude'] or {})
       local result = build.build {

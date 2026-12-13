@@ -646,6 +646,19 @@ local function strays(project)
   return found
 end
 
+--- The files in the project's `vendor/` that its lock does not record, i.e.
+--- what the next `install` would delete. A tree with neither a manifest nor a
+--- lock does not use nvelope, so its `vendor/` is its own and holds no strays.
+--- @return string[]
+function M.strays()
+  if
+    not vim.uv.fs_stat(project_file(nil, MANIFEST)) and not vim.uv.fs_stat(project_file(nil, LOCK))
+  then
+    return {}
+  end
+  return strays(load_project())
+end
+
 --- Delete every stray file, then each folder that this leaves empty.
 --- @param project nvelope.deps.Project
 local function collect_garbage(project)

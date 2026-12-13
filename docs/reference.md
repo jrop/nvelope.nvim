@@ -139,6 +139,14 @@ current directory's `nvelope.json`, so a release contains what a
 consumer's vendored copy contains. `-C <dir>` builds the project in `<dir>`.
 The Lua [`build`](#nvelopebuildopts) API reads no manifest.
 
+`build` refuses to run while `vendor/` holds a file the lock does not record,
+i.e. a file the next `install` would delete, and it names each one. An example
+is a vendor folder that a merge brought back: the tree no longer matches its
+lock, so a bundle of it would ship code that no dependency accounts for. Run
+`nvl install` to delete the files, then build again. A tree with neither
+`nvelope.json` nor `nvelope.lock.json` does not use nvelope, so its `vendor/`
+is its own and `build` does not check it.
+
 #### Defines
 
 `--define <key>=<value>` replaces every read of `<key>` in every bundled
