@@ -66,10 +66,17 @@ outputs = ["lua/nvelope/dto.types.lua"]
 run = "nvim --clean -l lua/nvelope/vendor/guard.lua --module nvelope.vendor.guard lua/nvelope/dto.lua"
 
 [tasks.lint]
-depends = ["generate"]
+depends = ["generate", "installed"]
 run = "emmylua_check --warnings-as-errors ."
 
+# git ignores the dev dependencies, so a fresh clone needs `nvl install` before
+# the tasks that use them.
+[tasks.installed]
+hide = true
+run = '[ -f lua/nvelope/vendor/test.lua ] || { echo "lua/nvelope/vendor/test.lua is missing: run \`nvim -l lua/nvelope.lua install\`" >&2; exit 1; }'
+
 [tasks."test:version"]
+depends = ["installed"]
 usage = '''
 arg "<version>"
 flag "--coverage"
