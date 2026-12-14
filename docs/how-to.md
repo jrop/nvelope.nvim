@@ -299,8 +299,11 @@ nvim --clean -l lua/myplugin/vendor/test.lua spec/a_spec.lua
 ```
 
 `nvl build` leaves the file out of your bundle, and a project that
-vendors yours leaves it out of its copy. To make it a regular dependency,
-install it again without `--dev`. See [Dev dependencies](reference.md#dev-dependencies).
+vendors yours leaves it out of its copy. git ignores it too, so after cloning
+the project, run `nvl install` once to restore it; in CI, run
+`nvl install --frozen`, which restores it and fails if any tracked file differs
+from the lock. To make it a regular dependency, install it again without
+`--dev`. See [Dev dependencies](reference.md#dev-dependencies).
 
 ## Vendor an untagged repository
 

@@ -225,7 +225,8 @@ Options:
   --as <alias>       Vendor as lua/<name>/vendor/<alias>.lua (default: the
                      package of <entry>, or the repository's one package)
   --force            Overwrite a vendored file that install did not create
-  --frozen           With no <spec>, fail instead of changing any file
+  --frozen           With no <spec>, fail instead of changing a file git
+                     tracks; git-ignored dev dependencies are still restored
   --dev              Record it under dev_dependencies: it is vendored the
                      same way, but no build of this project includes it
   -h, --help         Show this help
@@ -312,7 +313,9 @@ Usage: nvl ls
 
 Prints the tree of vendored dependencies, read from the lock, including the
 dependencies each one vendors. A dependency stored as fs whose files another
-fs dependency already holds is labeled deduped. Nothing is changed.
+fs dependency already holds is labeled deduped, and one whose vendored file
+is missing, as a dev dependency is in a fresh clone, is labeled (not
+installed). Nothing is changed.
 
 Options:
   -h, --help         Show this help

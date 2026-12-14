@@ -342,18 +342,6 @@ local function project_name(project)
   return project.name
 end
 
---- @param project nvelope.deps.Project
-local function save_project(project)
-  project.manifest.name = project_name(project)
-  project.lock.lock_version = LOCK_VERSION
-  -- Most projects have no dev dependencies, so their manifest keeps no empty
-  -- section for them.
-  local manifest = vim.deepcopy(project.manifest)
-  if not next(manifest.dev_dependencies) then manifest.dev_dependencies = nil end
-  files.write_json(MANIFEST, manifest)
-  files.write_json(LOCK, project.lock)
-end
-
 --- Where a project with module root `name` vendors `alias`, relative to the
 --- project directory.
 --- @param name string
@@ -387,28 +375,75 @@ local function excludes_below(root, dir, paths)
   return excludes
 end
 
+--- The files that only dev dependencies vendor, relative to the project
+--- directory: each dev dependency's vendored file, and the registry files that
+--- no other dependency reaches.
+--- @param name string the project's module root
+--- @param manifest nvelope.dto.Manifest
+--- @param lock nvelope.dto.Lock
+--- @return string[] sorted
+local function dev_only(name, manifest, lock)
+  local aliases = sorted_keys(manifest.dev_dependencies)
+  local found = locked_files(lock, aliases)
+  for _, alias in ipairs(aliases) do
+    found[vendored_path(name, alias)] = true
+  end
+  local kept = locked_files(lock, sorted_keys(manifest.dependencies))
+  return vim.tbl_filter(function(path) return not kept[path] end, sorted_keys(found))
+end
+
 --- A project vendors its dev dependencies only for developing it, so no build
 --- of the project includes them. This returns them as excludes for a build of
---- the project in `dir` (the cwd when nil) from `root`: each dev dependency's
---- vendored file, and the registry files that only dev dependencies reach.
+--- the project in `dir` (the cwd when nil) from `root`.
 --- @param root string the build's source root
 --- @param dir string? the project directory, which holds its manifest
 --- @return string[]
 function M.dev_excludes(root, dir)
   local manifest = read_manifest(dir)
-  local aliases = sorted_keys(manifest.dev_dependencies)
   -- Returning before the name is inferred keeps a project without dev
   -- dependencies buildable when its name is ambiguous.
-  if #aliases == 0 then return {} end
+  if not next(manifest.dev_dependencies) then return {} end
+  return excludes_below(root, dir, dev_only(module_name(manifest, dir), manifest, read_lock(dir)))
+end
 
-  local name = module_name(manifest, dir)
-  local paths = vim.tbl_map(function(alias) return vendored_path(name, alias) end, aliases)
-  local lock = read_lock(dir)
-  local kept = locked_files(lock, sorted_keys(manifest.dependencies))
-  for _, path in ipairs(sorted_keys(locked_files(lock, aliases))) do
-    if not kept[path] then paths[#paths + 1] = path end
+--- Where a project with module root `name` lists the files git ignores.
+--- @param name string
+--- @return string
+local function gitignore_of(name) return registry_of(name) .. '/.gitignore' end
+
+--- Dev dependencies are only for developing the project, so git ignores their
+--- files, and `install` restores them in a fresh clone. The list sits in
+--- `vendor/`, which nvelope owns, so it never touches the project's own
+--- ignores. A project without dev dependencies has no list.
+--- @param project nvelope.deps.Project
+--- @return string?
+local function gitignore(project)
+  local name = project_name(project)
+  local paths = dev_only(name, project.manifest, project.lock)
+  if #paths == 0 then return nil end
+  local lines = { '# Written by `nvl install`: the files only dev dependencies vendor.' }
+  for _, path in ipairs(paths) do
+    lines[#lines + 1] = path:sub(#registry_of(name) + 1)
   end
-  return excludes_below(root, dir, paths)
+  return table.concat(lines, '\n') .. '\n'
+end
+
+--- @param project nvelope.deps.Project
+local function save_project(project)
+  project.manifest.name = project_name(project)
+  project.lock.lock_version = LOCK_VERSION
+  -- Most projects have no dev dependencies, so their manifest keeps no empty
+  -- section for them.
+  local manifest = vim.deepcopy(project.manifest)
+  if not next(manifest.dev_dependencies) then manifest.dev_dependencies = nil end
+  files.write_json(MANIFEST, manifest)
+  files.write_json(LOCK, project.lock)
+  local content, path = gitignore(project), gitignore_of(project_name(project))
+  if content then
+    files.write(path, content)
+  else
+    os.remove(path)
+  end
 end
 
 --- Every file a project in `dir` vendors, as excludes for a build from
@@ -623,13 +658,15 @@ local function fs_intact(locked)
 end
 
 --- `vendor/` belongs to nvelope, so every file there that the lock does not
---- record is a leftover: from an older lock, or put there by hand.
+--- record, besides its `.gitignore`, is a leftover: from an older lock, or put
+--- there by hand.
 --- @param project nvelope.deps.Project
 --- @return string[]
 local function strays(project)
   local name = project_name(project)
   local vendor_dir = registry_of(name)
   local kept = locked_files(project.lock, vim.tbl_keys(project.lock.dependencies))
+  kept[gitignore_of(name)] = true
   for alias in pairs(project.lock.dependencies) do
     kept[vendored_path(name, alias)] = true
   end
@@ -924,12 +961,15 @@ function M.ls()
       local fs = shared and node.storage == 'fs'
       local deduped = fs and seen[key]
       if fs then seen[key] = true end
-      lines[#lines + 1] = ('%s%s %s@%s%s'):format(
+      -- A fresh clone lacks the git-ignored dev dependencies until `install`.
+      local missing = path == '' and not files.read(vendored_path(project_name(project), alias))
+      lines[#lines + 1] = ('%s%s %s@%s%s%s'):format(
         indent,
         last and '└──' or '├──',
         alias,
         node.ref,
-        deduped and ' deduped' or ''
+        deduped and ' deduped' or '',
+        missing and ' (not installed)' or ''
       )
       if not deduped then
         print_level(nodes, path .. alias .. '/', indent .. (last and '    ' or '│   '), fs)
@@ -993,12 +1033,21 @@ function M.sync(opts)
   local deps = dependencies(project.manifest)
   local plan = plan_sync(project, deps)
   if opts and opts.frozen then
-    local would = vim.tbl_map(
-      function(step) return ('would %s %s'):format(step.action, step.alias) end,
-      plan
-    )
+    -- A frozen install changes no file that git tracks. A dev dependency's
+    -- own files are git-ignored, so a fresh clone restores them; a file it
+    -- shares is also another dependency's, which then fails the check.
+    local would = {}
+    for _, step in ipairs(plan) do
+      if not (step.action == 'restore' and project.manifest.dev_dependencies[step.alias]) then
+        would[#would + 1] = ('would %s %s'):format(step.action, step.alias)
+      end
+    end
     for _, path in ipairs(strays(project)) do
       would[#would + 1] = 'would delete ' .. path
+    end
+    local ignores = gitignore_of(project_name(project))
+    if files.read(ignores) ~= gitignore(project) then
+      would[#would + 1] = 'would rewrite ' .. ignores
     end
     if project.conflicted then
       table.insert(would, 1, ('would rewrite %s, which has merge conflicts'):format(LOCK))
@@ -1027,6 +1076,15 @@ function M.sync(opts)
 
   collect_garbage(project)
   save_project(project)
+  local name = project_name(project)
+  local vendor_dir = registry_of(name)
+  local tracked = git.tracked_ignored(vendor_dir)
+  if #tracked > 0 then
+    changes[#changes + 1] = (
+      'git tracks %d files that %s ignores; untrack them with: '
+      .. 'git rm -r --cached --quiet %s && git add %s'
+    ):format(#tracked, gitignore_of(name), vendor_dir, vendor_dir)
+  end
   return changes
 end
 

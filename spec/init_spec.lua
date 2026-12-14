@@ -239,4 +239,33 @@ describe('init', function()
       { 'ci', 'fmt', 'fmt:check', 'lint', 'test', 'test:all', 'test:coverage', 'test:version' }
     )
   end)
+
+  it('stops lint and the specs with a hint to run `nvl install` in a fresh clone', function()
+    if vim.fn.executable 'mise' == 0 then return Test.pending 'mise is not installed' end
+    local dir = project_dir 'foo.nvim'
+    assert.equal(init(dir).code, 0)
+    -- git ignores the vendored runner, so a fresh clone lacks it.
+    assert(os.remove(dir .. '/lua/foo/vendor/test.lua'))
+    local env = {
+      MISE_TRUSTED_CONFIG_PATHS = dir,
+      MISE_TASK_RUN_AUTO_INSTALL = 'false',
+      MISE_EXEC_AUTO_INSTALL = 'false',
+    }
+
+    for _, task in ipairs { { 'lint' }, { 'test:version', '0.12.6' } } do
+      local proc = run_in(dir, vim.list_extend({ 'mise', 'run' }, task), env)
+      assert.ok(proc.code ~= 0, task[1] .. ' passed in a fresh clone')
+      assert.contains(proc.stderr or '', 'lua/foo/vendor/test.lua is missing: run `nvl install`')
+    end
+  end)
+
+  it('writes a GitHub workflow that restores the dev dependencies first', function()
+    local dir = project_dir 'foo.nvim'
+    assert.equal(init(dir).code, 0)
+
+    local workflow = slurp(dir .. '/.github/workflows/ci.yaml')
+    local install = workflow:find('run: nvl install --frozen', 1, true)
+    local ci = workflow:find('run: mise run ci', 1, true)
+    assert.ok(install and ci and install < ci, workflow)
+  end)
 end)

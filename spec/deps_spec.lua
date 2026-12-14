@@ -918,4 +918,15 @@ describe('ls', function()
       }, '\n')
     )
   end)
+
+  it('labels a dependency that install has yet to restore, as in a fresh clone', function()
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { '--dev', leaf('tool').url .. '@v1.0.0', 'tool' })
+    os.remove(project .. '/lua/myplug/vendor/tool.lua')
+
+    local proc = cli { '-C', project, 'ls' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(proc.stdout, 'myplug\n└── tool@v1.0.0 (not installed)\n')
+  end)
 end)

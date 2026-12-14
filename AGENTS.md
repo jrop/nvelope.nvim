@@ -84,7 +84,12 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
   as `fs`, and its vendored files are excluded. `vendor/` belongs to nvelope:
   every command that changes it deletes each file the lock does not record,
   and the folders that leaves empty, `install --frozen` reports them, and
-  `build` refuses to run while any remain.
+  `build` refuses to run while any remain. The one exception is
+  `vendor/.gitignore`, which `save_project` rewrites from `dev_only` (the
+  files only dev dependencies reach, also behind `dev_excludes`), so git
+  ignores dev dependencies. `install --frozen` changes no tracked file: it
+  still restores dev dependencies, fails on a stale `vendor/.gitignore`, and
+  `sync` ends with an untrack hint when git tracks ignored files.
 - **`lua/nvelope/registry.lua`** - `fs` storage's file formats: a
   dependency's folder (`folder`), each module's path and require name
   (`module_path`, `name`, which follows the module id, so `dep/init.lua` is

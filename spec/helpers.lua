@@ -373,6 +373,7 @@ return {
   main_guarded = main_guarded,
   read_json = read_json,
   write_json = write_json,
+  git = git,
   remote = remote,
   cli_version = cli_version,
   require_vendored = require_vendored,

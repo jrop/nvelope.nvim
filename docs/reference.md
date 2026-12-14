@@ -59,15 +59,16 @@ It writes these files:
 | `mise.toml`                    | The tools and tasks described below.                         |
 | `.emmyrc.json`, `.stylua.toml` | The type checker's and the formatter's settings.             |
 | `.styluaignore`, `.gitignore`  | Ignores for `dist/`, and for `lua/<name>/vendor/` in stylua. |
-| `.github/workflows/ci.yaml`    | A GitHub Actions job that installs the tools and runs `ci`.  |
+| `.github/workflows/ci.yaml`    | A GitHub Actions job that installs the tools, runs `nvl install --frozen`, and runs `ci`. |
 
 When `git` is installed, `init` also runs `git init`, unless the directory is
 already inside a git work tree: a project in a monorepo stays tracked by that
 repository rather than by a nested one.
 
 `init` then installs the dev dependency, as `nvl install` would, into
-`lua/<name>/vendor/test.lua`. The test.nvim tag is fixed per nvelope
-release, so every scaffold made by one release runs the same test runner.
+`lua/<name>/vendor/test.lua`, which [git ignores](#git-ignored-dev-dependencies).
+The test.nvim tag is fixed per nvelope release, so every scaffold made by one
+release runs the same test runner.
 
 `mise.toml` pins Neovim, stylua, emmylua, and the `nvelope` that ran `init`
 (`"github:jrop/nvelope.nvim" = "<version>"`). It defines these tasks:
@@ -82,7 +83,9 @@ release, so every scaffold made by one release runs the same test runner.
 | `test:coverage`                         | `test` with line coverage                                    |
 | `ci`                                    | `fmt:check`, `lint`, `test:all`                              |
 
-The versions the specs run against are set once, in `[vars]`.
+The versions the specs run against are set once, in `[vars]`. `lint` and the
+`test` tasks need the vendored test runner, which a fresh clone lacks, so they
+stop first with `lua/<name>/vendor/test.lua is missing: run \`nvl install\``.
 
 `init` fails, and writes nothing, when `nvelope.json` already exists. Any
 other file that already exists is kept as it is, and the output names it, for
@@ -253,12 +256,26 @@ gets one of these outcomes:
 | The lock has an entry the manifest no longer has               | **remove**: delete the vendored file.                          |
 
 `vendor/` belongs to nvelope, so after those outcomes `install` deletes every
-file there that the lock does not record, and each folder this leaves empty.
-An example is a folder left behind by an older lock, or a module put there by
-hand: both are deleted.
+file there that the lock does not record, besides `vendor/.gitignore`, and each
+folder this leaves empty. An example is a folder left behind by an older lock,
+or a module put there by hand: both are deleted. `install` then rewrites
+[`vendor/.gitignore`](#git-ignored-dev-dependencies).
 
-`--frozen` reports the planned outcomes and the files it would delete as an
-error, and changes nothing, so CI fails on a stale `vendor/` directory.
+`--frozen` changes no file that git tracks. It reports the planned outcomes,
+the files it would delete, and an out-of-date `vendor/.gitignore` as an error,
+and changes nothing, so CI fails on a stale `vendor/` directory. The one
+outcome it carries out is restoring a dev dependency, whose files git ignores,
+so a fresh clone in CI gets its test runner from the same command that checks
+everything else.
+
+When git still tracks files that `vendor/.gitignore` ignores, `install` ends
+with the command that untracks them, for example:
+
+```text
+git tracks 3 files that lua/myplug/vendor/.gitignore ignores; untrack them with: git rm -r --cached --quiet lua/myplug/vendor && git add lua/myplug/vendor
+```
+
+It only asks git which files those are; running the command is up to you.
 
 ### `remove`
 
@@ -297,6 +314,9 @@ the project's registry already holds its files, i.e. when one with the same
 source and commit was printed above it. Only [`fs` storage](#fs-storage)
 shares files, and only when every dependency above it is `fs` too, so a
 dependency that a bundle carries is never labeled `deduped`.
+
+A dependency whose vendored file is missing is labeled `(not installed)`. An
+example is a dev dependency in a fresh clone, before `nvl install` restores it.
 
 ### `migrate`
 
@@ -483,8 +503,8 @@ dependency's `require '<its name>.vendor.inner'` links to them.
 The lock records the sha256 of every file that each `fs` dependency writes,
 its shim included. `install` with no spec checks those hashes, and restores a
 dependency whose files were edited or deleted. Every command that changes
-`vendor/` deletes each file there that the lock does not record, and the
-folders that this leaves empty.
+`vendor/` deletes each file there that the lock does not record, besides
+`vendor/.gitignore`, and the folders that this leaves empty.
 
 A shim is a file named after its alias, and every registry file lives in a
 folder named after its repository, so the two share `vendor/` without
@@ -500,8 +520,8 @@ build of the project includes its dev dependencies.
 
 An example is guard.nvim, which lists `test` under `dev_dependencies`:
 
-1. guard's repository commits `lua/guard/vendor/test.lua`, so its own specs can
-   require it.
+1. guard's checkout holds `lua/guard/vendor/test.lua` once it is installed, so
+   its own specs can require it.
 2. `nvl build` in guard's checkout leaves that file out.
 3. `nvl install jrop/guard.nvim` in another project reads guard's
    manifest and leaves the file out too, so that project's `vendor/guard.lua`
@@ -512,6 +532,31 @@ outside the root is never bundled. A library module that requires its own dev
 dependency keeps a host `require`, which fails in a consumer as any missing
 module does; listing a dependency as dev is a promise that the library does
 not use it.
+
+#### Git-ignored dev dependencies
+
+A dev dependency is only for developing the project, so git ignores its files,
+and each developer and CI job restores them with `nvl install`. Every command
+that changes `vendor/` writes `lua/<name>/vendor/.gitignore`, which lists each
+dev dependency's shim and the registry files that only dev dependencies reach,
+one path per line, anchored to `vendor/`:
+
+```text
+# Written by `nvl install`: the files only dev dependencies vendor.
+/github+com/jrop/test+nvim@ad7f531c963a/test/assert.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/cli.lua
+…
+/test.lua
+```
+
+A file that a runtime dependency also reaches stays tracked. An example is a
+library that both `test` and a runtime dependency vendor at one commit: its
+registry files are not listed, because the plugin needs them at run time. A
+project without dev dependencies has no `vendor/.gitignore`.
+
+The list lives in `vendor/`, which nvelope owns, so it never touches the
+project's own `.gitignore`. Folder names hold commits, so the list changes with
+every update, and nvelope rewrites it rather than relying on a pattern.
 
 ## Manifest: `nvelope.json`
 

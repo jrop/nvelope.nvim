@@ -12,6 +12,8 @@ local install = h.install
 local main_guarded = h.main_guarded
 local load_bundle = h.load_bundle
 local run_ok = h.run_ok
+local run_fail = h.run_fail
+local git = h.git
 
 after_each(h.remove_created)
 
@@ -462,5 +464,107 @@ describe('fs storage', function()
       }, '\n')
     )
     assert.equal(stdout, 'true true')
+  end)
+end)
+
+describe('git-ignored dev dependencies', function()
+  --- @param project string
+  --- @return string[] the lines of the project's vendor/.gitignore
+  local function ignored(project)
+    local lines =
+      vim.split(slurp(project .. '/lua/myplug/vendor/.gitignore'), '\n', { trimempty = true })
+    return vim.tbl_filter(function(line) return not vim.startswith(line, '#') end, lines)
+  end
+
+  --- @param project string
+  --- @param alias string
+  --- @return string[] the files the lock records for `alias`, as vendor/.gitignore lists them, sorted
+  local function locked_patterns(project, alias)
+    local entry = read_json(project .. '/nvelope.lock.json').dependencies[alias]
+    local patterns = vim.tbl_map(
+      function(path) return path:sub(#'lua/myplug/vendor' + 1) end,
+      vim.tbl_keys(entry.files)
+    )
+    table.sort(patterns)
+    return patterns
+  end
+
+  it("lists a dev dependency's files in vendor/.gitignore", function()
+    local dep, tool = remote(), remote()
+    dep.commit(package_files 'dep', 'v1.0.0')
+    tool.commit(package_files 'tool', 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
+
+    assert.deep_equal(ignored(project), locked_patterns(project, 'tool'))
+  end)
+
+  it('keeps tracking a file that a dependency shares with a dev dependency', function()
+    local dep = remote()
+    dep.commit(package_files 'dep', 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    install(project, { dep.url .. '@v1.0.0', 'dep', '--as', 'again', '--dev' })
+
+    assert.deep_equal(ignored(project), { '/again.lua' })
+  end)
+
+  it('passes a later install --frozen, because vendor/.gitignore is not a stray', function()
+    local tool = remote()
+    tool.commit(package_files 'tool', 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
+
+    install(project, { '--frozen' })
+  end)
+
+  it('restores the ignored files of a fresh clone under install --frozen', function()
+    local dep, tool = remote(), remote()
+    dep.commit(package_files 'dep', 'v1.0.0')
+    tool.commit(package_files 'tool', 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
+    for _, pattern in ipairs(ignored(project)) do
+      assert(os.remove(project .. '/lua/myplug/vendor' .. pattern))
+    end
+
+    local proc = cli { '-C', project, 'install', '--frozen' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(proc.stdout, 'restored tool\n')
+    local stdout = run_in(project, 'io.stdout:write(type(require("myplug.vendor.tool").util))')
+    assert.equal(stdout, 'table')
+  end)
+
+  it('fails under install --frozen while vendor/.gitignore is out of date', function()
+    local tool = remote()
+    tool.commit(package_files 'tool', 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
+    assert(os.remove(project .. '/lua/myplug/vendor/.gitignore'))
+
+    run_fail({ '-C', project, 'install', '--frozen' }, 'would rewrite lua/myplug/vendor/.gitignore')
+  end)
+
+  it('tells how to untrack the ignored files that git already tracks', function()
+    local tool = remote()
+    tool.commit(package_files 'tool', 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
+    git(project, { 'init', '-q' })
+    git(project, { 'add', '--force', '--all' })
+    git(project, { 'commit', '-q', '-m', 'before nvelope ignored dev dependencies' })
+
+    local before = cli { '-C', project, 'install' }
+    local command = (before.stdout or ''):match 'untrack them with: (.-)\n'
+    assert.ok(command, before.stdout)
+    vim.system({ 'sh', '-c', command }, { cwd = project }):wait()
+    local after = cli { '-C', project, 'install' }
+
+    assert.equal(after.stdout, 'dependencies are up to date\n')
   end)
 end)

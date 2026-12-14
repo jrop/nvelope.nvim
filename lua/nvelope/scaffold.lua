@@ -73,9 +73,16 @@ VIMRUNTIME = { value = "{{ exec(command='nvim --clean --headless +\"lua io.stdou
 [tasks]
 fmt = "stylua ."
 "fmt:check" = "stylua --check ."
-lint = "emmylua_check --warnings-as-errors ."
+lint = { depends = ["installed"], run = "emmylua_check --warnings-as-errors ." }
+
+# git ignores the dev dependencies, so a fresh clone needs `nvl install` before
+# the tasks that use them.
+[tasks.installed]
+hide = true
+run = '[ -f lua/@NAME@/vendor/test.lua ] || { echo "lua/@NAME@/vendor/test.lua is missing: run \`nvl install\`" >&2; exit 1; }'
 
 [tasks."test:version"]
+depends = ["installed"]
 usage = '''
 arg "<version>"
 flag "--coverage"
@@ -143,6 +150,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
+      # git ignores the dev dependencies, so CI restores them, and fails if a
+      # tracked file no longer matches the lock.
+      - run: nvl install --frozen
       - run: mise run ci
 ]=],
 

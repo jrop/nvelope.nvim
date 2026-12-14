@@ -723,7 +723,7 @@ What a bundle returns is the consumer's question, but which files belong to the
 package is the author's, because only the author knows what their tooling is.
 An example is guard.nvim, which vendors a test runner to run its own specs:
 
-1. guard's repository commits `lua/guard/vendor/test.lua`, inside the `lua/`
+1. guard's checkout can hold `lua/guard/vendor/test.lua`, inside the `lua/`
    tree that every build of guard scans.
 2. A consumer who installs guard cannot tell that file from guard's library,
    so the consumer would have to find it and pass `--exclude` for it.

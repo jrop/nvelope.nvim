@@ -135,4 +135,15 @@ function M.grep(text, skip)
   return vim.split(vim.trim(proc.stdout or ''), '\n', { trimempty = true })
 end
 
+--- The files under `dir` that git tracks although a `.gitignore` ignores
+--- them. Outside a repository there are none.
+--- @param dir string
+--- @return string[]
+function M.tracked_ignored(dir)
+  local argv = { 'git', 'ls-files', '--cached', '--ignored', '--exclude-standard', '--', dir }
+  local proc = vim.system(argv, { text = true }):wait()
+  if proc.code ~= 0 then return {} end
+  return vim.split(proc.stdout or '', '\n', { trimempty = true })
+end
+
 return M
