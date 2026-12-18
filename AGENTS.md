@@ -22,6 +22,13 @@ The file is also its own CLI entry point, so an example run is:
 nvim --clean -l lua/nvelope.lua build morph --exclude '**/_test/**'
 ```
 
+Nvelope also owns virtual modules under `<name>.vendor.nvl.*`. `build` exposes
+build mode, version, and commit, and `embed` inlines file contents. `nvl
+install` generates real development implementations under
+`lua/<name>/vendor/nvl/`, ignores `/nvl/` in `vendor/.gitignore`, and restores
+them like dev dependencies. Builds and dependency installs evaluate both
+modules ahead of time.
+
 ## Commands
 
 All tasks use `mise`:
@@ -90,6 +97,16 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
   ignores dev dependencies. `install --frozen` changes no tracked file: it
   still restores dev dependencies, fails on a stale `vendor/.gitignore`, and
   `sync` ends with an untrack hint when git tracks ignored files.
+  `nvelope.local.json` (git-ignored, `fs` storage only) overrides manifest
+  entries by alias with the `Manifest` DTO. `read_overrides` keys each
+  replacement by the canonical URL of the repo it replaces, so `link_fs`
+  also swaps that repo inside other dependencies. An override without a ref
+  links the folder as it is (`link_fs` with commit `worktree`), and one with
+  a ref goes through git. Every command ends in `finish_vendor_change`: it
+  rebuilds the dependencies that an override reaches over the locked files,
+  keeps those files from garbage collection, and never writes them to the
+  manifest or the lock. `build` and `install --frozen` refuse while an override applies.
+  `link` and `unlink` only edit `nvelope.local.json` and then `sync`.
 - **`lua/nvelope/registry.lua`** - `fs` storage's file formats: a
   dependency's folder (`folder`), each module's path and require name
   (`module_path`, `name`, which follows the module id, so `dep/init.lua` is
@@ -118,11 +135,24 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
   returns the re-parsed tree. Tree-sitter trees are read-only, so a pass
   changes text and the tree is parsed again. `replace` keeps every pass's line
   numbers (see Static linking).
-- **`lua/nvelope/transform/*.lua`** - one pass per file, each a function
-  from tree to tree. A pass reads what the build knows from `tree.build` and owns its
-  queries as string constants. `PASSES` in `transform.lua` fixes their order:
-  `define`, `dead_code`, then `require`: dead-code removal reads the literals
-  that define inserts, and a require in a removed branch is never linked.
+- **`lua/nvelope/transform/*.lua`** - passes from tree to tree. A pass reads
+  what the build knows from `tree.build` and owns its queries as string
+  constants. `PASSES` in `transform.lua` fixes their order: `define`,
+  `virtual.before_dead_code`, `dead_code`, `virtual.after_dead_code`, then
+  `require`. Dead-code removal reads the literals that define and build
+  metadata insert, virtual calls read the paths that survive it, and a require
+  in a removed branch is never linked.
+- **`lua/nvelope/virtual.lua`** - virtual module names, generated development
+  sources, asset-root resolution, build metadata, and detection of source files
+  that use a virtual module.
+- **`lua/nvelope/transform/virtual.lua`** - evaluates virtual modules at build
+  time. It follows a simple local `require` binding in a tree-sitter query.
+  Before dead-code removal it replaces direct reads of `build.mode`,
+  `build.version`, and `build.commit` with string literals. After dead-code
+  removal it replaces `embed.text('literal')` with a single-line Lua string
+  literal. Each virtual `require` becomes an inert table so the require pass
+  does not link a host module. The asset root is the nearest manifest directory
+  above the source root, else the parent of a root named `lua`, else the root.
 - **`lua/nvelope/scaffold.lua`** - `init`: the scaffold's file templates,
   and the test.nvim tag every scaffold pins (`TEST_REF`). The manifest is
   written with the dev dependency before anything is cloned, so `install`
@@ -143,7 +173,8 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
   Treat it as third-party code, like args.
 - **`spec/*_spec.lua`** - black-box tests, one file per area: `cli`,
   `build` (bundle shape, bin bundles, registries, excludes), `init`, one file per
-  transform pass (`require`, `define`, `dead_code`), `types`,
+  transform pass (`require`, `define`, `dead_code`), `virtual` (build metadata,
+  embedding, and generated development modules), `types`,
   `project_files` (manifest and lock validation), `deps`, and `fs` (`fs`
   storage). Each case
   writes a fixture tree to a temporary directory, runs the CLI in a child
@@ -266,6 +297,16 @@ successful `require` must have been statically linked into the bundle.
   indent, 100-column width, sorted requires.
 - Generated bundles are build artifacts and live under `dist/`, which is
   git-ignored.
+- Tree-sitter remains the transform backend for now. [`TODO.md`](TODO.md)
+  records the planned move to lua-parser for scope-aware transforms.
+- Virtual modules use the reserved namespace `<name>.vendor.nvl.*` and need no
+  manifest entry. Their generated development files live under
+  `lua/<name>/vendor/nvl/`, are ignored by `/nvl/` in `vendor/.gitignore`, are
+  skipped by build discovery, and are rewritten on `install`. Builds and
+  dependency installs evaluate them ahead of time. A development implementation
+  must be real behavior, never a no-op.
+- `TODO.md` also records the planned `hot` and `trace` virtual modules. Do not
+  add them yet.
 - The release task builds `lua/` with `--bin` into the extensionless
   `dist/nvl` asset, and packs it into `dist/nvl.tar.gz` for mise, with `--define` setting the version it reports. The
   self-bundle inlines the vendored parser, keeps the `require 'nvelope'`

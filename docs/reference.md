@@ -109,6 +109,7 @@ Options:
   --bin              Make an executable (needs <entry>)
   --define <k>=<v>   Replace each read of the global name or dotted path <k>
                      with the Lua expression <v> (repeatable)
+  --force            Build even with local overrides or stray files in vendor/
   -h, --help         Show this help
 ```
 
@@ -135,6 +136,7 @@ demo)` or `(registry)`.
 | `--exclude <glob>` | Skips matching files. Repeat the option to add more globs.        |
 | `--bin`            | Adds a shebang and a modeline, and makes the file executable.     |
 | `--define <k>=<v>` | Replaces reads of `<k>` with `<v>`; see [Defines](#defines).      |
+| `--force`          | Builds even with local overrides or stray files in `vendor/`.     |
 | `-h`, `--help`     | Prints the `build` usage without bundling anything.               |
 
 `build` also leaves out the [dev dependencies](#dev-dependencies) listed in the
@@ -148,7 +150,12 @@ is a vendor folder that a merge brought back: the tree no longer matches its
 lock, so a bundle of it would ship code that no dependency accounts for. Run
 `nvl install` to delete the files, then build again. A tree with neither
 `nvelope.json` nor `nvelope.lock.json` does not use nvelope, so its `vendor/`
-is its own and `build` does not check it.
+is its own and `build` does not check it. Pass `--force` to build anyway.
+
+`build` also refuses to run while
+[`nvelope.local.json`](#local-overrides-nvelopelocaljson) overrides a
+dependency, because the vendored files then hold code that the lock does not
+record. Pass `--force` to build the overridden tree.
 
 #### Defines
 
@@ -266,7 +273,9 @@ the files it would delete, and an out-of-date `vendor/.gitignore` as an error,
 and changes nothing, so CI fails on a stale `vendor/` directory. The one
 outcome it carries out is restoring a dev dependency, whose files git ignores,
 so a fresh clone in CI gets its test runner from the same command that checks
-everything else.
+everything else. `--frozen` also fails while
+[`nvelope.local.json`](#local-overrides-nvelopelocaljson) overrides a
+dependency.
 
 When git still tracks files that `vendor/.gitignore` ignores, `install` ends
 with the command that untracks them, for example:
@@ -282,6 +291,22 @@ It only asks git which files those are; running the command is up to you.
 `remove <alias>` deletes `lua/<name>/vendor/<alias>.lua` and its manifest and
 lock entries. Every command that changes `vendor/` then deletes the registry
 files that no `fs` dependency reaches any more.
+
+### `link`
+
+`link <alias> <spec>` sets the override of `<alias>` in
+[`nvelope.local.json`](#local-overrides-nvelopelocaljson) to `<spec>`, in the
+section of `nvelope.json` that lists `<alias>`. It then syncs `vendor/` as
+`install` with no spec does. An alias that `nvelope.json` does not list is an
+error.
+
+### `unlink`
+
+`unlink <alias>` removes the override of `<alias>` from
+[`nvelope.local.json`](#local-overrides-nvelopelocaljson), and deletes the file
+when it overrides nothing else. It then syncs `vendor/` as `install` does,
+which puts back the locked files. An alias that the file does not override is
+an error.
 
 ### `update`
 
@@ -317,6 +342,8 @@ dependency that a bundle carries is never labeled `deduped`.
 
 A dependency whose vendored file is missing is labeled `(not installed)`. An
 example is a dev dependency in a fresh clone, before `nvl install` restores it.
+A dependency that [`nvelope.local.json`](#local-overrides-nvelopelocaljson)
+replaces is labeled `(local)`, wherever it appears in the tree.
 
 ### `migrate`
 
@@ -542,7 +569,7 @@ dev dependency's shim and the registry files that only dev dependencies reach,
 one path per line, anchored to `vendor/`:
 
 ```text
-# Written by `nvl install`: the files only dev dependencies vendor.
+# Written by `nvl install`: the files only development uses.
 /github+com/jrop/test+nvim@ad7f531c963a/test/assert.lua
 /github+com/jrop/test+nvim@ad7f531c963a/test/cli.lua
 …
@@ -551,8 +578,10 @@ one path per line, anchored to `vendor/`:
 
 A file that a runtime dependency also reaches stays tracked. An example is a
 library that both `test` and a runtime dependency vendor at one commit: its
-registry files are not listed, because the plugin needs them at run time. A
-project without dev dependencies has no `vendor/.gitignore`.
+registry files are not listed, because the plugin needs them at run time. When
+the project uses a [virtual module](#virtual-modules), the list also holds
+`/nvl/`, which ignores every generated development implementation. A project
+without dev dependencies or virtual modules has no `vendor/.gitignore`.
 
 The list lives in `vendor/`, which nvelope owns, so it never touches the
 project's own `.gitignore`. Folder names hold commits, so the list changes with
@@ -631,6 +660,43 @@ another added `guard`, and the merged manifest asks for both:
 a change. A manifest with conflict markers is rejected, because it records what
 you asked for, and only you can merge that.
 
+## Local overrides: `nvelope.local.json`
+
+`nvelope.local.json` replaces dependencies for one machine, and changes neither
+`nvelope.json` nor the lock. An example is a test of an edit to `guard.nvim`
+that you did not commit:
+
+```json
+{ "dependencies": { "guard": "../guard.nvim" } }
+```
+
+The file has the same format as [`nvelope.json`](#manifest-nvelopejson), with
+these rules:
+
+- It may set only `dependencies` and `dev_dependencies`. Any other field is an
+  error.
+- Each alias must be in the same section of `nvelope.json`. Any other alias is
+  an error.
+- An entry replaces the `repo` and `ref` of the entry it overrides. It keeps
+  that entry's `entry`, `root`, and `exclude`, unless it sets them itself.
+- An entry without a ref names a folder, and nvelope links the files in it as
+  they are now, without git. Its registry folder ends in `@worktree` instead
+  of a commit.
+- An entry with a ref is checked out with git, like any dependency.
+- The override also replaces the repo where another dependency vendors it. An
+  example is an override of `args`, which `guard` also vendors: both copies
+  then come from the override.
+- The project must use [`fs` storage](#fs-storage).
+
+Every command that changes `vendor/` first makes it match the lock, then
+rebuilds each dependency that an override changes. `install` prints one
+`built <alias> from nvelope.local.json` line for each of them.
+[`unlink`](#unlink) puts back the locked files.
+[`link`](#link) and `unlink` edit the file for you, and you can also edit it
+by hand and run `nvl install`. `build` and `install --frozen` refuse to run
+while an override is in place. Pass `--force` to `nvl build` to build the
+overridden tree. `nvl init` adds the file to `.gitignore`.
+
 ## Module ids
 
 Every `.lua` file below the source root becomes a module. The id is derived by
@@ -651,6 +717,82 @@ init file remains addressable as `foo.init`. A root `lua/init.lua` becomes
 Two files can map to the same id when dots are used in filenames. For example,
 `lua/a/b.lua` and `lua/a.b.lua` both become `a.b`. The bundler rejects that
 layout with `module id collision`.
+
+## Virtual modules
+
+A module id of the form `<name>.vendor.nvl.<kind>` is reserved for nvelope.
+Nvelope supplies both its development implementation and its build-time
+evaluation. The current virtual modules are `build` and `embed`.
+
+Development behavior for either module:
+
+- `nvl install` writes `lua/<name>/vendor/nvl/<kind>.lua` when a source module
+  under `lua/<name>/` names the virtual module.
+- That file is a real development implementation, not a no-op.
+- `vendor/.gitignore` lists `/nvl/`, so the file is never committed.
+- `nvl install` restores the file when it is missing, including under
+  `--frozen`, and removes it when the source stops using the module.
+- `nvl build` skips the generated development file.
+
+No `nvelope.json` entry is needed.
+
+### `build`
+
+`<name>.vendor.nvl.build` exposes build metadata:
+
+```lua
+local build = require 'myplugin.vendor.nvl.build'
+
+return {
+  mode = build.mode,
+  version = build.version,
+  commit = build.commit,
+}
+```
+
+The development implementation reports `mode = 'development'`,
+`version = 'dev'`, and `commit = 'dev'`.
+
+A production build reports `mode = 'production'`. It runs
+`git describe --tags --always --dirty` from the project root for `version`,
+and removes a leading `v` before a digit, so tag `v0.2.0` reports `0.2.0`.
+It reads the full current commit SHA for `commit`. Outside a git repository,
+it reports `version = '0.0.0'` and `commit = 'unknown'`.
+
+The transform follows a local binding such as
+`local build = require 'myplugin.vendor.nvl.build'`. It replaces direct reads
+of `mode`, `version`, and `commit` with string literals before dead-code
+removal, so a branch such as `if build.mode == 'production' then ... end`
+disappears from a production bundle. The build fails when the binding reads an
+unknown field or assigns to a field.
+
+### `embed`
+
+`<name>.vendor.nvl.embed` makes a file available to source code:
+
+```lua
+local embed = require 'myplugin.vendor.nvl.embed'
+local query = embed.text('queries/highlights.scm')
+```
+
+`embed.text(path)` takes one literal string path, relative to the project
+root. The project root is the folder holding the nearest `nvelope.json` above
+the source root, or the parent of a source root named `lua` when there is no
+manifest, or the source root itself otherwise.
+
+The development implementation returns the file contents from disk.
+
+Build and install behavior:
+
+- The build transform follows a local binding such as
+  `local embed = require 'myplugin.vendor.nvl.embed'`.
+- `embed.text('literal')` becomes a Lua string literal with the file contents,
+  encoded on one line so line numbers stay intact.
+- The build fails when the file is missing, the path is not a literal string,
+  or the local binding calls a method other than `text`.
+- Calls inside a branch removed by dead-code elimination do not read assets.
+- Dependencies installed as bundles or `fs` files are evaluated the same way,
+  so a consumer never needs their asset files at runtime.
 
 ## Generated bundle
 
@@ -760,6 +902,8 @@ The bundler stops before writing a bundle when:
 - The output path is inside the source root.
 - Two files map to the same module id.
 - An `--exclude` glob is invalid.
+- A virtual module call has a missing asset, a non-literal path, an unknown
+  method or field, or assigns to a field.
 
 Every command that reads `nvelope.json` or `nvelope.lock.json` stops
 before changing anything when either file is not valid JSON or does not match
@@ -776,8 +920,8 @@ final newline is added.
 - `lua/nvelope/build.lua` — the bundler core.
 - `lua/nvelope/deps.lua` — the `install`, `remove`, `update`, and
   `outdated` commands.
-- `lua/nvelope/git.lua` — the git commands that every dependency goes
-  through.
+- `lua/nvelope/git.lua` — the git commands for dependencies and build
+  metadata.
 - `lua/nvelope/files.lua` — file and JSON I/O.
 - `lua/nvelope/scaffold.lua` — the `init` command and its file templates.
 - `lua/nvelope/transform.lua` — the pipeline of source transforms that
@@ -787,6 +931,10 @@ final newline is added.
   that can never run.
 - `lua/nvelope/transform/require.lua` — the pass that links static
   requires.
+- `lua/nvelope/transform/virtual.lua` — the passes that evaluate virtual
+  modules.
+- `lua/nvelope/virtual.lua` — virtual module names, development sources,
+  asset root resolution, and build metadata.
 - `lua/nvelope/dto.lua` — guard schemas for the manifest, the lock, and
   `build` options.
 - `lua/nvelope/dto.types.lua` — LuaCATS classes generated from those
@@ -801,5 +949,7 @@ final newline is added.
 - `docs/reference.md` — this reference.
 - `docs/explanation.md` — design rationale and limitations.
 - `spec/*_spec.lua` — black-box tests using temporary fixture trees, one file per area.
+- `spec/virtual_spec.lua` — tests for virtual modules, embedding, and build
+  metadata.
 - `spec/helpers.lua` — the fixture, CLI, and git helpers the spec files share.
 - `dist/` — generated bundles; git-ignored.

@@ -285,6 +285,22 @@ describe('fs storage', function()
     assert.equal(vim.uv.fs_stat(project .. '/dist/myplug.lua'), nil)
   end)
 
+  it('builds under --force while vendor/ holds a file the lock does not record', function()
+    local dep = remote()
+    dep.commit(package_files 'dep', 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return require "myplug.vendor.dep"\n' }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    local stray = project .. '/lua/myplug/vendor/stale/old.lua'
+    vim.fn.mkdir(vim.fs.dirname(stray), 'p')
+    vim.fn.writefile({ 'return "old"' }, stray)
+    local out = project .. '/dist/myplug.lua'
+
+    local proc = cli { '-C', project, 'build', 'myplug', '--out', out, '--force' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.ok(vim.uv.fs_stat(out))
+  end)
+
   it('builds a tree without a manifest or lock, whose vendor/ is its own', function()
     local project = fixture {
       ['lua/myplug/init.lua'] = 'return require "myplug.vendor.mine"\n',
@@ -566,5 +582,251 @@ describe('git-ignored dev dependencies', function()
     local after = cli { '-C', project, 'install' }
 
     assert.equal(after.stdout, 'dependencies are up to date\n')
+  end)
+end)
+
+describe('nvelope.local.json', function()
+  --- @return string project, string dep_dir, spec.helpers.Remote dep
+  local function vendored_dep()
+    local dep = remote()
+    dep.commit(package_files 'dep', 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    return project, dep.url:sub(#'file://' + 1), dep
+  end
+
+  --- @param project string
+  --- @return string
+  local function vendored_util(project)
+    return run_in(
+      project,
+      'io.stdout:write(vim.inspect(require("myplug.vendor.dep").util, { newline = " ", indent = "" }))'
+    )
+  end
+
+  --- @param project string
+  --- @param dependencies table<string, string>
+  local function override(project, dependencies)
+    h.write_json(project .. '/nvelope.local.json', { dependencies = dependencies })
+  end
+
+  it('vendors the uncommitted working tree of a folder it names', function()
+    local project, dep_dir = vendored_dep()
+    local manifest, lock = slurp(project .. '/nvelope.json'), slurp(project .. '/nvelope.lock.json')
+    vim.fn.writefile({ 'return { edited = true }' }, dep_dir .. '/lua/dep/util.lua')
+    override(project, { dep = '../' .. vim.fs.basename(dep_dir) })
+
+    install(project, {})
+
+    assert.equal(vendored_util(project), '{ edited = true }')
+    assert.equal(slurp(project .. '/nvelope.json'), manifest)
+    assert.equal(slurp(project .. '/nvelope.lock.json'), lock)
+  end)
+
+  it('restores the locked files once the override is gone', function()
+    local project, dep_dir = vendored_dep()
+    local locked = registry_files(project)
+    vim.fn.writefile({ 'return { edited = true }' }, dep_dir .. '/lua/dep/util.lua')
+    override(project, { dep = '../' .. vim.fs.basename(dep_dir) })
+    install(project, {})
+    os.remove(project .. '/nvelope.local.json')
+
+    install(project, {})
+
+    assert.equal(vendored_util(project), '{}')
+    assert.deep_equal(registry_files(project), locked)
+    install(project, { '--frozen' })
+  end)
+
+  it('fails on an alias that nvelope.json does not list in the same section', function()
+    local project, dep_dir = vendored_dep()
+    h.write_json(project .. '/nvelope.local.json', {
+      dev_dependencies = { dep = '../' .. vim.fs.basename(dep_dir) },
+    })
+
+    local proc = cli { '-C', project, 'install' }
+
+    assert.equal(proc.code, 1, proc.stdout)
+    assert.contains(
+      proc.stderr or '',
+      'nvelope.local.json overrides dep, which nvelope.json does not list in dev_dependencies'
+    )
+  end)
+
+  it('also replaces the copy of the repo that another dependency vendors', function()
+    local inner = remote()
+    inner.commit(package_files 'inner', 'v1.0.0')
+    local outer_dir = fixture {
+      ['lua/outer/init.lua'] = 'return { inner = require "outer.vendor.inner" }\n',
+    }
+    install(outer_dir, { inner.url .. '@v1.0.0', 'inner' })
+    local outer = remote(outer_dir)
+    outer.commit({}, 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { outer.url .. '@v1.0.0', 'outer' })
+    install(project, { inner.url .. '@v1.0.0', 'inner' })
+    local inner_dir = inner.url:sub(#'file://' + 1)
+    vim.fn.writefile({ 'return { edited = true }' }, inner_dir .. '/lua/inner/util.lua')
+    override(project, { inner = '../' .. vim.fs.basename(inner_dir) })
+
+    local proc = cli { '-C', project, 'install' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(
+      proc.stdout,
+      'built inner from nvelope.local.json\nbuilt outer from nvelope.local.json\n'
+    )
+    local stdout = run_in(
+      project,
+      table.concat({
+        'local outer = require "myplug.vendor.outer"',
+        'local inner = require "myplug.vendor.inner"',
+        'io.stdout:write(tostring(outer.inner == inner), " ", tostring(inner.util.edited))',
+      }, '\n')
+    )
+    assert.equal(stdout, 'true true')
+  end)
+
+  it('fails install --frozen while it overrides a dependency', function()
+    local project, dep_dir = vendored_dep()
+    override(project, { dep = '../' .. vim.fs.basename(dep_dir) })
+
+    local proc = cli { '-C', project, 'install', '--frozen' }
+
+    assert.equal(proc.code, 1, proc.stdout)
+    assert.contains(proc.stderr or '', 'install --frozen: nvelope.local.json overrides dep')
+  end)
+
+  it('refuses to build while it overrides a dependency', function()
+    local project, dep_dir = vendored_dep()
+    override(project, { dep = '../' .. vim.fs.basename(dep_dir) })
+    install(project, {})
+
+    local proc = cli { '-C', project, 'build', 'myplug', '--out', project .. '/dist/myplug.lua' }
+
+    assert.equal(proc.code, 1, proc.stdout)
+    assert.contains(
+      proc.stderr or '',
+      'nvelope.local.json overrides dep; run `nvl unlink <alias>` for each before you build'
+    )
+    assert.equal(vim.uv.fs_stat(project .. '/dist/myplug.lua'), nil)
+  end)
+
+  it('builds under --force while it overrides a dependency', function()
+    local project, dep_dir = vendored_dep()
+    vim.fn.writefile({ 'return require "myplug.vendor.dep"' }, project .. '/lua/myplug/init.lua')
+    vim.fn.writefile({ 'return { edited = true }' }, dep_dir .. '/lua/dep/util.lua')
+    override(project, { dep = '../' .. vim.fs.basename(dep_dir) })
+    install(project, {})
+    local out = project .. '/dist/myplug.lua'
+
+    local proc = cli { '-C', project, 'build', 'myplug', '--out', out, '--force' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(load_bundle(out)().util.edited, true)
+  end)
+
+  it('marks each dependency it overrides in ls', function()
+    local project, dep_dir = vendored_dep()
+    override(project, { dep = '../' .. vim.fs.basename(dep_dir) })
+
+    local proc = cli { '-C', project, 'ls' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(proc.stdout, 'myplug\n└── dep@v1.0.0 (local)\n')
+  end)
+
+  it('vendors the ref of an override that names one', function()
+    local project, _, dep = vendored_dep()
+    dep.commit { ['lua/dep/util.lua'] = 'return { edited = true }\n' }
+    dep.branch 'feature'
+    override(project, { dep = dep.url .. '@feature' })
+
+    install(project, {})
+
+    assert.equal(vendored_util(project), '{ edited = true }')
+  end)
+
+  it('fails on a field other than the two dependency sections', function()
+    local project = vendored_dep()
+    h.write_json(project .. '/nvelope.local.json', { storage = 'bundle' })
+
+    local proc = cli { '-C', project, 'install' }
+
+    assert.equal(proc.code, 1, proc.stdout)
+    assert.contains(
+      proc.stderr or '',
+      'nvelope.local.json sets storage; it may set only dependencies and dev_dependencies'
+    )
+  end)
+
+  it('fails in a project that stores bundles', function()
+    local dep = remote()
+    dep.commit(package_files 'dep', 'v1.0.0')
+    local project = fixture {
+      ['lua/myplug/init.lua'] = 'return {}\n',
+      ['nvelope.json'] = vim.json.encode { storage = 'bundle' },
+    }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    override(project, { dep = dep.url .. '@v1.0.0' })
+
+    local proc = cli { '-C', project, 'install' }
+
+    assert.equal(proc.code, 1, proc.stdout)
+    assert.contains(
+      proc.stderr or '',
+      'nvelope.local.json needs fs storage, but nvelope.json stores bundles'
+    )
+  end)
+
+  it('rebuilds only the override when install runs again', function()
+    local project, dep_dir = vendored_dep()
+    override(project, { dep = '../' .. vim.fs.basename(dep_dir) })
+    install(project, {})
+
+    local proc = cli { '-C', project, 'install' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(proc.stdout, 'built dep from nvelope.local.json\n')
+  end)
+
+  it('link writes the override and vendors it', function()
+    local project, dep_dir = vendored_dep()
+    vim.fn.writefile({ 'return { edited = true }' }, dep_dir .. '/lua/dep/util.lua')
+    local path = '../' .. vim.fs.basename(dep_dir)
+
+    local proc = cli { '-C', project, 'link', 'dep', path }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(proc.stdout, 'built dep from nvelope.local.json\n')
+    assert.deep_equal(
+      read_json(project .. '/nvelope.local.json'),
+      { dependencies = { dep = path } }
+    )
+    assert.equal(vendored_util(project), '{ edited = true }')
+  end)
+
+  it('unlink removes the override and restores the locked files', function()
+    local project, dep_dir = vendored_dep()
+    local locked = registry_files(project)
+    vim.fn.writefile({ 'return { edited = true }' }, dep_dir .. '/lua/dep/util.lua')
+    assert.equal(cli({ '-C', project, 'link', 'dep', '../' .. vim.fs.basename(dep_dir) }).code, 0)
+
+    local proc = cli { '-C', project, 'unlink', 'dep' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(proc.stdout, 'restored dep\n')
+    assert.equal(vim.uv.fs_stat(project .. '/nvelope.local.json'), nil)
+    assert.equal(vendored_util(project), '{}')
+    assert.deep_equal(registry_files(project), locked)
+  end)
+
+  it('unlink fails on an alias that nvelope.local.json does not override', function()
+    local project = vendored_dep()
+
+    local proc = cli { '-C', project, 'unlink', 'dep' }
+
+    assert.equal(proc.code, 1, proc.stdout)
+    assert.contains(proc.stderr or '', 'nvelope.local.json does not override dep')
   end)
 end)

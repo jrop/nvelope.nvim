@@ -6,6 +6,7 @@ local dto = require 'nvelope.dto'
 local files = require 'nvelope.files'
 local registry = require 'nvelope.registry'
 local transform = require 'nvelope.transform'
+local virtual = require 'nvelope.virtual'
 
 local M = {}
 
@@ -70,7 +71,7 @@ local function list_lua_files(root, patterns)
   -- math.huge is unbounded, but emmylua types `depth` as integer.
   --- @diagnostic disable-next-line: param-type-mismatch
   for rel, kind in vim.fs.dir(root, { depth = math.huge }) do
-    if kind == 'file' and rel:sub(-4) == '.lua' then
+    if kind == 'file' and rel:sub(-4) == '.lua' and not virtual.is_dev_path(rel) then
       local file = { rel = rel, path = root .. '/' .. rel }
       if not is_excluded(file, patterns) then found[#found + 1] = file end
     end
@@ -202,8 +203,10 @@ end
 --- @param roles table<string, 'entry'|'library'> module id -> role; library when absent
 --- @param define table<string, string>
 --- @param salt string? every module's package; else the first segment of its id
+--- @param virtual_root string
 --- @return nvelope.build.Links
-local function link_modules(sources, roles, define, salt)
+local function link_modules(sources, roles, define, salt, virtual_root)
+  local virtual_build = virtual.build_info(virtual_root)
   local keys, order, by_id = {}, {}, {}
   -- The first link only finds which modules each one calls, so every module
   -- can share one placeholder key until it has a hash.
@@ -220,7 +223,13 @@ local function link_modules(sources, roles, define, salt)
   --- @return string text, table<string, true> links
   local function link(id, render)
     --- @type nvelope.transform.Build
-    local build = { keys_by_id = keys, define = define, link = render or canonical_call }
+    local build = {
+      keys_by_id = keys,
+      define = define,
+      link = render or canonical_call,
+      virtual_root = virtual_root,
+      virtual_build = virtual_build,
+    }
     return transform.run(by_id[id].src, by_id[id].path, build)
   end
   --- @param id string
@@ -300,9 +309,11 @@ end
 --- @param bin boolean?
 --- @param define table<string, string>
 --- @param salt string?
+--- @param virtual_root string
 --- @return string
-local function generate(sources, entry_id, bin, define, salt)
-  local linked = link_modules(sources, entry_id and { [entry_id] = 'entry' } or {}, define, salt)
+local function generate(sources, entry_id, bin, define, salt, virtual_root)
+  local linked =
+    link_modules(sources, entry_id and { [entry_id] = 'entry' } or {}, define, salt, virtual_root)
   local hashes = linked.hashes
   --- @param id string
   --- @return string
@@ -489,7 +500,8 @@ function M.build(opts)
     die('--out must be outside the source root (' .. root .. ')')
   end
 
-  local content = generate(sources, opts.entry, opts.bin, opts.define or {}, opts.salt)
+  local content =
+    generate(sources, opts.entry, opts.bin, opts.define or {}, opts.salt, virtual.asset_root(root))
   local chunk, err = loadstring(content, '@' .. out)
   if not chunk then die('generated bundle has a syntax error: ' .. err) end
   files.write(out, content)
@@ -521,7 +533,9 @@ end
 --- @param opts nvelope.build.LinkOptions
 --- @return nvelope.build.Linked
 function M.link(opts)
-  local sources = discover(opts.root:gsub('/+$', ''), opts.exclude, opts.entry)
+  local root = opts.root:gsub('/+$', '')
+  local sources = discover(root, opts.exclude, opts.entry)
+  local virtual_root = virtual.asset_root(root)
   local paths, names, keys = {}, {}, vim.deepcopy(opts.extern)
   for _, source in ipairs(sources) do
     paths[source.id] = registry.module_path(opts.folder, source.rel)
@@ -533,6 +547,8 @@ function M.link(opts)
     keys_by_id = keys,
     define = {},
     link = function(name) return registry.require_text(registry.PLACEHOLDER, name) end,
+    virtual_root = virtual_root,
+    virtual_build = virtual.build_info(virtual_root),
   }
 
   local by_id, texts, links = {}, {}, {}

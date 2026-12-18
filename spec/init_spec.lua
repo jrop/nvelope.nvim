@@ -137,6 +137,15 @@ describe('init', function()
     assert.ok(vim.uv.fs_stat(dir .. '/.git'), 'no git repository')
   end)
 
+  it('has git ignore nvelope.local.json', function()
+    local dir = project_dir 'foo.nvim'
+    assert.equal(init(dir).code, 0)
+
+    local proc = run_in(dir, { 'git', 'check-ignore', 'nvelope.local.json' })
+
+    assert.equal(proc.code, 0, proc.stderr)
+  end)
+
   it('leaves a project inside a git work tree to that repository', function()
     local parent = fixture {}
     run_in(parent, { 'git', 'init', '-q' })

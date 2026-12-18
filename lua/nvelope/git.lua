@@ -109,7 +109,35 @@ function M.checkout(url, kind, ref, dir)
       ('cannot check out %s from %s'):format(name, url)
     )
   end
-  return vim.trim(run({ '-C', dir, 'rev-parse', 'HEAD' }, 'cannot read the checked-out commit'))
+  local commit =
+    vim.trim(run({ '-C', dir, 'rev-parse', 'HEAD' }, 'cannot read the checked-out commit'))
+  if kind == 'tag' then
+    -- A shallow fetch leaves no local tag for `git describe` to find.
+    run({ '-C', dir, 'tag', ref }, ('cannot tag %s in %s'):format(ref, dir))
+  end
+  return commit
+end
+
+--- The version and commit of the checkout containing `dir`, or nil when `dir`
+--- is outside a git repository.
+--- @param dir string
+--- @return { version: string, commit: string }?
+function M.revision(dir)
+  if vim.fn.executable 'git' == 0 then return nil end
+  --- @param argv string[]
+  --- @return string?
+  local function read(argv)
+    local proc = vim.system(vim.list_extend({ 'git', '-C', dir }, argv), { text = true }):wait()
+    if proc.code ~= 0 then return nil end
+    local text = vim.trim(proc.stdout or '')
+    return text ~= '' and text or nil
+  end
+  local commit = read { 'rev-parse', 'HEAD' }
+  if not commit then return nil end
+  return {
+    version = read { 'describe', '--tags', '--always', '--dirty' } or commit:sub(1, 7),
+    commit = commit,
+  }
 end
 
 --- Rename `from`, through git when it tracks the file, so the rename is staged.

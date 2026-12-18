@@ -80,6 +80,7 @@ describe('arguments', function()
       local help = run_help { 'build', flag }
       assert.contains(help, 'Usage: nvl build [<entry>]')
       assert.contains(help, '--root')
+      assert.contains(help, '--force')
     end
   end)
 

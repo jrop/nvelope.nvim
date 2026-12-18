@@ -349,8 +349,8 @@ bundled copy.
 
 Every bundled module passes through a short pipeline of transforms before it
 is emitted. Each transform, called a pass, takes the module's syntax tree and
-returns a new one. The passes are `--define`, dead-code removal, and linking
-requires, in that order.
+returns a new one. The passes are `--define`, virtual metadata, dead-code
+removal, virtual evaluation, and linking requires, in that order.
 
 ### Why a pass edits text
 
@@ -421,7 +421,10 @@ on the passes before it. An example of this is a development-only branch:
 
 The same order links a define value that contains `require 'dep'`. It is also
 why a defined value is inserted without parentheses wherever the syntax allows
-it: dead-code removal reads the literal itself.
+it: dead-code removal reads the literal itself. Virtual metadata runs before
+dead-code removal, so a branch chosen by `build.mode` disappears. Virtual
+evaluation runs after it, so a removed branch embeds no files. Require linking
+runs last, so the rewritten virtual require is not linked as a host module.
 
 ### Why `--define` replaces expressions
 
@@ -479,6 +482,34 @@ it keep their numbers.
 
 A removed `require` no longer runs, but its module is still bundled, because
 nvelope does not drop unused modules. See [`TODO.md`](../TODO.md).
+
+## Virtual modules have a development implementation
+
+Some modules are supplied by nvelope rather than by a dependency. An example is
+`<name>.vendor.nvl.embed`, which makes a file available to source code and
+embeds its contents in a production build. `<name>.vendor.nvl.build` exposes
+the build mode, version, and commit.
+
+The development files at `lua/<name>/vendor/nvl/build.lua` and
+`lua/<name>/vendor/nvl/embed.lua` are real implementations, not no-ops. The
+build module reports development values. The embed module reads the referenced
+file from disk. Tests and a plugin running from its source tree therefore see
+the same behavior they will ship. `nvl install` generates and restores the
+files, and `vendor/.gitignore` ignores `/nvl/`, so no clone commits them.
+
+At build and install time, the transform resolves the virtual modules ahead of
+time. It replaces `build` fields with literals before dead-code removal, so a
+production branch selected by `build.mode` disappears. It replaces
+`embed.text('...')` with a single-line Lua string literal after dead-code
+removal. The generated development files are skipped during discovery, and an
+installed dependency carries the production values rather than a reference to
+the source files.
+
+The build does not need a manifest entry to recognize these modules. Their
+reserved module ids and literal uses are enough. The transform uses
+tree-sitter queries that follow one local binding. Moving the transform to
+lua-parser will let it handle shadowing and reassignment with real lexical
+scope; see [`TODO.md`](../TODO.md).
 
 ## Why type information survives
 
@@ -757,6 +788,28 @@ missing file is restored by rebuilding that commit, not the tag or branch, and a
 moved tag or an advanced branch cannot change what comes back. When every hash
 already matches, `install` runs no git command at all, so it is fast and works
 offline.
+
+### Why local overrides live in their own file
+
+A quick test of a dependency must not change what the project records. An
+example is a test of an edit to `guard.nvim` that you did not commit:
+
+1. If you edit `nvelope.json` to point at `../guard.nvim`, the manifest and the
+   lock then name a folder that only your machine has.
+2. A commit of either file then breaks every other clone of the project.
+3. So the override goes in `nvelope.local.json`, which git ignores, and the
+   commands never write the override to the manifest or the lock.
+
+An override matches an alias, not a repo, so each override replaces something
+that `nvelope.json` already lists. The alias also gives the repo to replace,
+i.e. the `repo` of the entry in `nvelope.json`. So nvelope also replaces that
+repo where another dependency vendors it, and the project gets one copy of the
+code under test, not two.
+
+The vendored files are the one thing an override changes in the tree, and git
+tracks them. So `build` and `install --frozen` refuse to run while an override
+is in place, and a release or CI run cannot ship code that the lock does not
+record. `build --force` is the explicit exception for a local build.
 
 ### Why the lock records `built_with`
 

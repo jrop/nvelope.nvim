@@ -28,6 +28,12 @@ file calls bundled module functions directly. Calls it cannot resolve stay
 ordinary host `require` calls. The generated file returns the module you name,
 as `require` would, or a registry of lazy loaders when you name none.
 
+Nvelope also supplies virtual modules under `<name>.vendor.nvl.*`. `embed`
+reads a file from disk during development and embeds its contents in a
+production bundle. `build` reports development or production metadata,
+version, and commit. See [Stamp build metadata](docs/how-to.md#stamp-build-metadata)
+and [Embed a file in the bundle](docs/how-to.md#embed-a-file-in-the-bundle).
+
 ## Requirements
 
 - Neovim 0.10 or newer
@@ -140,6 +146,7 @@ For a command-line tool, pass `--bin` to make the file executable. See
 | ------------------------------------------------------------------- | ---------------------------------- |
 | Start a plugin, vendor and update dependencies, or bundle a plugin  | [How-to guides](docs/how-to.md)    |
 | Look up commands, options, the manifest and lock, or module ids     | [Reference](docs/reference.md)     |
+| Embed files, stamp metadata, or learn about virtual modules         | [How-to guides](docs/how-to.md) and [Reference](docs/reference.md#virtual-modules) |
 | Understand why plugins vendor, static linking, and type propagation | [Explanation](docs/explanation.md) |
 
 ## License

@@ -158,6 +158,7 @@ jobs:
 
   ['.gitignore'] = [=[
 dist/
+nvelope.local.json
 ]=],
 
   -- A vendored file's locked hash covers its exact bytes, so formatting it

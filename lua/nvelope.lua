@@ -45,6 +45,9 @@ Commands:
   build [<entry>]    Bundle a source tree into one Lua file
   install [<spec>]   Vendor a dependency, or sync lua/<name>/vendor/
   remove <alias>     Delete a vendored dependency
+  link <alias> <spec>
+                     Override a dependency in nvelope.local.json
+  unlink <alias>     Remove an override from nvelope.local.json
   update [<alias>]   Move dependencies to newer tags or branch heads
   outdated           List dependencies that update would move
   ls                 Print the tree of vendored dependencies
@@ -133,6 +136,7 @@ Options:
       ['--exclude'] = { 'string' },
       ['--bin'] = 'boolean',
       ['--define'] = { 'string' },
+      ['--force'] = 'boolean',
     },
     usage = [[
 Usage: nvl build [<entry>] [options]
@@ -148,6 +152,7 @@ Options:
   --bin              Make an executable (needs <entry>)
   --define <k>=<v>   Replace each read of the global name or dotted path <k>
                      with the Lua expression <v> (repeatable)
+  --force            Build even with local overrides or stray files in vendor/
   -h, --help         Show this help
 
 Examples:
@@ -163,13 +168,23 @@ Examples:
       -- vendored copy does.
       -- A stray in vendor/ means the tree no longer matches its lock, so a
       -- bundle of it would ship code that no dependency accounts for.
-      local stray = deps.strays()
-      if #stray > 0 then
-        die(
-          ('vendor/ holds files the lock does not record; run `nvl install` to delete them: %s'):format(
-            table.concat(stray, ', ')
+      if not parsed['--force'] then
+        local overridden = deps.overridden()
+        if #overridden > 0 then
+          die(
+            ('nvelope.local.json overrides %s; run `nvl unlink <alias>` for each before you build, or pass --force'):format(
+              table.concat(overridden, ', ')
+            )
           )
-        )
+        end
+        local stray = deps.strays()
+        if #stray > 0 then
+          die(
+            ('vendor/ holds files the lock does not record; run `nvl install` to delete them, or pass --force: %s'):format(
+              table.concat(stray, ', ')
+            )
+          )
+        end
       end
       local root = parsed['--root'] or build.DEFAULT_ROOT
       local exclude = vim.list_extend(deps.dev_excludes(root), parsed['--exclude'] or {})
@@ -270,6 +285,46 @@ Options:
       if parsed._[2] then die('unexpected argument ' .. parsed._[2]) end
       deps.remove(alias)
       return 'removed ' .. alias
+    end,
+  },
+
+  link = {
+    options = {},
+    usage = [[
+Usage: nvl link <alias> <spec>
+
+Overrides <alias> with <spec> in nvelope.local.json, then syncs
+lua/<name>/vendor/ as `install` does. A path without a ref, such as
+../guard.nvim, vendors the folder as it is, without a commit.
+
+Options:
+  -h, --help         Show this help
+]],
+    run = function(parsed)
+      local alias, spec = parsed._[1], parsed._[2]
+      if not spec then die 'missing alias or spec (for example: nvl link guard ../guard.nvim)' end
+      if parsed._[3] then die('unexpected argument ' .. parsed._[3]) end
+      return report(deps.link(alias, spec))
+    end,
+  },
+
+  unlink = {
+    options = {},
+    usage = [[
+Usage: nvl unlink <alias>
+
+Removes the override of <alias> from nvelope.local.json, and deletes the file
+when it overrides nothing else. Then syncs lua/<name>/vendor/ as `install`
+does, which restores the locked files.
+
+Options:
+  -h, --help         Show this help
+]],
+    run = function(parsed)
+      local alias = parsed._[1]
+      if not alias then die 'missing alias (for example: nvl unlink guard)' end
+      if parsed._[2] then die('unexpected argument ' .. parsed._[2]) end
+      return report(deps.unlink(alias))
     end,
   },
 

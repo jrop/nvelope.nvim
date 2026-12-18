@@ -5,6 +5,7 @@
 local dead_code = require 'nvelope.transform.dead_code'
 local define = require 'nvelope.transform.define'
 local link = require 'nvelope.transform.require'
+local virtual = require 'nvelope.transform.virtual'
 
 --- @param msg string
 --- @return never
@@ -17,6 +18,8 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- @field link fun(key: string, args: string): string the call that a linked
 ---   require becomes, given the key and the call's arguments (`"<id>"` or `...`)
 --- @field define table<string, string> key -> Lua expression
+--- @field virtual_root string directory that virtual module paths are relative to
+--- @field virtual_build nvelope.virtual.BuildInfo values exposed by the build virtual module
 
 --- @class nvelope.transform.Replacement
 --- @field node TSNode
@@ -193,10 +196,12 @@ local M = {}
 
 -- Each pass sees the source the previous pass produced. Define runs first, so
 -- dead-code removal sees the literals it inserts, and a define value that
--- contains a `require` is still linked. Require runs last, so a require in a
--- removed branch is never linked.
+-- contains a `require` is still linked. Virtual metadata runs before dead-code
+-- removal, so a branch chosen by `build.mode` disappears. Virtual calls run
+-- after it, so a call in a removed branch embeds nothing. Require runs last, so
+-- a require in a removed branch is never linked.
 --- @type nvelope.transform.Pass[]
-local PASSES = { define, dead_code, link }
+local PASSES = { define, virtual.before_dead_code, dead_code, virtual.after_dead_code, link }
 
 --- @param src string
 --- @param path string

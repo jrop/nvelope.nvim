@@ -212,6 +212,65 @@ end
 Lua code, so a string needs its own quotes. See
 [Defines](reference.md#defines) for every rule.
 
+## Stamp build metadata
+
+Use the virtual module `<name>.vendor.nvl.build` to expose the build mode,
+version, and commit:
+
+```lua
+-- lua/myplugin/version.lua
+local build = require 'myplugin.vendor.nvl.build'
+
+return {
+  mode = build.mode,
+  version = build.version,
+  commit = build.commit,
+}
+```
+
+Run `nvl install` once so nvelope generates the development implementation at
+`lua/myplugin/vendor/nvl/build.lua`. In the source tree it reports
+`mode = 'development'`, `version = 'dev'`, and `commit = 'dev'`.
+
+A production build reports `mode = 'production'`. It gets the version from
+`git describe --tags --always --dirty` and the commit from the current HEAD.
+The version drops a leading `v` before a digit, so tag `v0.2.0` reports
+`0.2.0`. Outside a git checkout, it reports `version = '0.0.0'` and
+`commit = 'unknown'`.
+
+Direct field reads become string literals before dead-code removal, so a
+branch such as `if build.mode == 'production' then ... end` disappears from a
+production bundle. See
+[Virtual modules](reference.md#virtual-modules) for details.
+
+## Embed a file in the bundle
+
+Use the virtual module `<name>.vendor.nvl.embed` to read a file in development
+and embed its contents in a production build:
+
+```lua
+-- lua/myplugin/queries.lua
+local embed = require 'myplugin.vendor.nvl.embed'
+
+return {
+  highlights = embed.text('queries/highlights.scm'),
+}
+```
+
+Run `nvl install` once so nvelope generates the development implementation at
+`lua/myplugin/vendor/nvl/embed.lua`. Source tests and Neovim sessions that load
+the project from `lua/` read `queries/highlights.scm` from disk.
+
+`nvl build myplugin` reads the file at build time and replaces the call with a
+string literal. The resulting bundle needs no query file at runtime. The same
+happens when another project runs `nvl install` on a dependency that uses the
+module.
+
+The path must be a literal string and resolves from the project root. The
+generated development file is listed under `/nvl/` in `vendor/.gitignore`, so
+git never tracks it. See
+[Virtual modules](reference.md#virtual-modules) for details.
+
 ## Use the bundler from Lua
 
 When the repository's `lua/` directory is on `package.path`, require the module
@@ -337,8 +396,40 @@ nvl install ../dep.nvim@main dep
 The manifest and lock keep `../dep.nvim` as written, so the project installs on
 any machine that has both checkouts side by side, including CI that checks out
 `dep.nvim` one level up. nvelope builds the branch's newest commit, so commit
-your changes in `dep.nvim` and run `nvl update dep` to vendor them. Once the
-plugin is published, install it as `owner/dep.nvim` instead.
+your changes in `dep.nvim` and run `nvl update dep` to vendor them. To try a
+change before you commit it, see
+[Try a change to a dependency before you commit it](#try-a-change-to-a-dependency-before-you-commit-it).
+Once the plugin is published, install it as `owner/dep.nvim` instead.
+
+## Try a change to a dependency before you commit it
+
+Point the dependency at your checkout in `nvelope.local.json`, a file that only
+your machine has. An example is a change to `guard.nvim` in the folder beside
+your project:
+
+1. Link the alias that `nvelope.json` already lists to the folder:
+
+   ```sh
+   nvl link guard ../guard.nvim
+   ```
+
+   This writes `{ "dependencies": { "guard": "../guard.nvim" } }` to
+   `nvelope.local.json`, and vendors the files in `../guard.nvim` as they are
+   now, including changes that you did not commit.
+2. Edit `../guard.nvim`, then run `nvl install` to vendor the edit.
+3. When you are done, run `nvl unlink guard`. This puts back the version that
+   the lock records.
+
+You can also edit `nvelope.local.json` by hand and run `nvl install`.
+
+`nvelope.json` and the lock do not change, but the vendored files do, so do not
+commit them while the override is in place. `nvl build` and
+`nvl install --frozen` refuse to run until you remove it. Run
+`nvl build --force` to build the overridden tree while you test it.
+
+To try a branch instead of the working tree, give a ref:
+`"guard": "../guard.nvim@my-branch"`. For the rules, see
+[Local overrides](reference.md#local-overrides-nvelopelocaljson).
 
 ## Update dependencies
 
