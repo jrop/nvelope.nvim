@@ -1,4 +1,3 @@
-local files = require 'nvelope.files'
 local git = require 'nvelope.git'
 
 local M = {}
@@ -23,11 +22,13 @@ local M = {}
 ---@param path string
 ---@return string
 function M.text(path)
-  local source = debug.getinfo(1, 'S').source
-  local dir = source:sub(1, 1) == '@' and vim.fs.dirname(source:sub(2)) or vim.uv.cwd()
+  local info = debug.getinfo(1, 'S')
+  local source = info and info.source or ''
+  local cwd = vim.fn.getcwd()
+  local dir = source:sub(1, 1) == '@' and vim.fs.dirname(source:sub(2)) or cwd
   local root
   while dir do
-    if vim.uv.fs_stat(dir .. '/nvelope.json') then
+    if vim.fn.filereadable(dir .. '/nvelope.json') == 1 then
       root = dir
       break
     end
@@ -35,7 +36,7 @@ function M.text(path)
     if parent == dir then break end
     dir = parent
   end
-  local file, err = io.open((root or vim.uv.cwd()) .. '/' .. path, 'rb')
+  local file, err = io.open((root or cwd) .. '/' .. path, 'rb')
   if not file then error(('@MODULE@: cannot read %s: %s'):format(path, err), 2) end
   local content = file:read '*a'
   file:close()
@@ -65,37 +66,24 @@ function M.dev_path(project, kind) return ('lua/%s/vendor/nvl/%s.lua'):format(pr
 function M.is_dev_path(rel) return rel:match '^[^/]+/vendor/nvl/' ~= nil end
 
 --- @param project string
---- @return string[]
-function M.used(project)
-  local root = 'lua/' .. project
-  if not vim.uv.fs_stat(root) then return {} end
-  local found = {}
-  for rel, type in
-    vim.fs.dir(root, {
-      depth = math.huge --[[@as integer]],
-    })
-  do
-    if type == 'file' and rel:match '%.lua$' and not rel:match '^vendor/' then
-      local content = files.read(root .. '/' .. rel)
-      if content then
-        for _, kind in ipairs(NAMES) do
-          if content:find(project .. '.vendor.nvl.' .. kind, 1, true) then found[kind] = true end
-        end
-      end
-    end
-  end
-  local names = vim.tbl_keys(found)
-  table.sort(names)
-  return names
-end
-
---- @param project string
 --- @param kind string
 --- @return string
 function M.dev_source(project, kind)
   local module = ('%s.vendor.nvl.%s'):format(project, kind)
   local template = DEV[kind]
   return (template:gsub('@MODULE@', function() return module end))
+end
+
+--- The development implementations of every virtual module, by path relative
+--- to the project directory.
+--- @param project string
+--- @return table<string, string>
+function M.dev_files(project)
+  local contents = {}
+  for _, kind in ipairs(NAMES) do
+    contents[M.dev_path(project, kind)] = M.dev_source(project, kind)
+  end
+  return contents
 end
 
 --- The directory that embedded paths are relative to: the project holding the

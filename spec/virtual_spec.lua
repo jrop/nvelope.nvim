@@ -3,6 +3,7 @@ local h = require 'spec.helpers'
 local describe, it, after_each = Test.describe, Test.it, Test.after_each
 local assert = Test.assert
 
+local cli = h.cli
 local fixture = h.fixture
 local compile_bundle = h.compile_bundle
 local run_fail = h.run_fail
@@ -157,6 +158,23 @@ describe('virtual modules', function()
     )
   end)
 
+  it('installs development stubs for every virtual module when source uses none', function()
+    local project = fixture {
+      ['nvelope.json'] = vim.json.encode { name = 'myplug' },
+      ['lua/myplug/init.lua'] = 'return {}\n',
+    }
+
+    install(project, {})
+    for _, kind in ipairs { 'build', 'embed' } do
+      assert.ok(vim.uv.fs_stat(('%s/lua/myplug/vendor/nvl/%s.lua'):format(project, kind)))
+    end
+    assert.contains(slurp(project .. '/lua/myplug/vendor/.gitignore'), '\n/nvl/\n')
+    assert.equal(
+      run_in(project, 'local b = require("myplug.vendor.nvl.build"); io.stdout:write(b.mode)'),
+      'development'
+    )
+  end)
+
   it('generates a development build module with development values', function()
     local project = fixture {
       ['nvelope.json'] = vim.json.encode { name = 'myplug' },
@@ -177,6 +195,28 @@ describe('virtual modules', function()
       ),
       'development dev dev'
     )
+  end)
+
+  it('reports restored virtual module files during install', function()
+    local project = fixture {
+      ['nvelope.json'] = vim.json.encode { name = 'myplug' },
+      ['lua/myplug/init.lua'] = 'return {}\n',
+    }
+    install(project, {})
+    local up_to_date = cli { '-C', project, 'install' }
+    assert.equal(up_to_date.code, 0, up_to_date.stderr)
+    assert.equal(up_to_date.stdout, 'dependencies are up to date\n')
+
+    os.remove(project .. '/lua/myplug/vendor/nvl/build.lua')
+    local one = cli { '-C', project, 'install' }
+    assert.equal(one.code, 0, one.stderr)
+    assert.equal(one.stdout, 'restored virtual module build\n')
+
+    os.remove(project .. '/lua/myplug/vendor/nvl/build.lua')
+    os.remove(project .. '/lua/myplug/vendor/nvl/embed.lua')
+    local both = cli { '-C', project, 'install' }
+    assert.equal(both.code, 0, both.stderr)
+    assert.equal(both.stdout, 'restored virtual module build\nrestored virtual module embed\n')
   end)
 
   it('generates and restores a git-ignored development module during install', function()
@@ -214,7 +254,7 @@ describe('virtual modules', function()
     )
   end)
 
-  it('removes the development module when the source stops using it', function()
+  it('keeps development stubs when the source stops using one', function()
     local project = fixture {
       ['nvelope.json'] = vim.json.encode { name = 'myplug' },
       ['lua/myplug/init.lua'] = "local embed = require 'myplug.vendor.nvl.embed'\nreturn embed\n",
@@ -228,8 +268,9 @@ describe('virtual modules', function()
     f:close()
     install(project, {})
 
-    assert.is_nil(vim.uv.fs_stat(dev))
-    assert.is_nil(vim.uv.fs_stat(project .. '/lua/myplug/vendor/.gitignore'))
+    assert.ok(vim.uv.fs_stat(dev))
+    assert.ok(vim.uv.fs_stat(project .. '/lua/myplug/vendor/nvl/build.lua'))
+    assert.contains(slurp(project .. '/lua/myplug/vendor/.gitignore'), '\n/nvl/\n')
   end)
 
   it('evaluates a dependency virtual module during install', function()

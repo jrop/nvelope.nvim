@@ -397,19 +397,6 @@ local function project_name(project)
   return project.name
 end
 
---- The development implementations of the virtual modules the project uses,
---- by path relative to the project directory.
---- @param project nvelope.deps.Project
---- @return table<string, string>
-local function virtual_files(project)
-  local name = project_name(project)
-  local contents = {}
-  for _, kind in ipairs(virtual.used(name)) do
-    contents[virtual.dev_path(name, kind)] = virtual.dev_source(name, kind)
-  end
-  return contents
-end
-
 --- Where a project with module root `name` vendors `alias`, relative to the
 --- project directory.
 --- @param name string
@@ -480,18 +467,15 @@ end
 local function gitignore_of(name) return registry_of(name) .. '/.gitignore' end
 
 --- Dev dependencies are only for developing the project, so git ignores their
---- files, and `install` restores them in a fresh clone. The list sits in
---- `vendor/`, which nvelope owns, so it never touches the project's own
---- ignores. A project without dev dependencies has no list.
+--- files, and `install` restores them in a fresh clone. Generated virtual
+--- modules are also only for development. The list sits in `vendor/`, which
+--- nvelope owns, so it never touches the project's own ignores.
 --- @param project nvelope.deps.Project
---- @return string?
+--- @return string
 local function gitignore(project)
   local name = project_name(project)
   local paths = dev_only(name, project.manifest, project.lock)
-  local used = virtual.used(name)
-  if #paths == 0 and #used == 0 then return nil end
-  local lines = { '# Written by `nvl install`: the files only development uses.' }
-  if #used > 0 then lines[#lines + 1] = '/nvl/' end
+  local lines = { '# Written by `nvl install`: the files only development uses.', '/nvl/' }
   for _, path in ipairs(paths) do
     lines[#lines + 1] = path:sub(#registry_of(name) + 1)
   end
@@ -508,12 +492,7 @@ local function save_project(project)
   if not next(manifest.dev_dependencies) then manifest.dev_dependencies = nil end
   files.write_json(MANIFEST, manifest)
   files.write_json(LOCK, project.lock)
-  local content, path = gitignore(project), gitignore_of(project_name(project))
-  if content then
-    files.write(path, content)
-  else
-    os.remove(path)
-  end
+  files.write(gitignore_of(project_name(project)), gitignore(project))
 end
 
 --- Every file a project in `dir` vendors, as excludes for a build from
@@ -784,7 +763,7 @@ local function strays(project, override_files)
     'keep',
     locked_files(project.lock, vim.tbl_keys(project.lock.dependencies)),
     override_files,
-    virtual_files(project)
+    virtual.dev_files(name)
   )
   kept[gitignore_of(name)] = true
   for alias in pairs(project.lock.dependencies) do
@@ -858,9 +837,10 @@ end
 
 --- @param project nvelope.deps.Project
 --- @return string[] aliases the overrides rebuilt
+--- @return string[] kinds of restored virtual modules
 local function finish_vendor_change(project)
   local deps = dependencies(project.manifest)
-  local written, aliases = {}, {}
+  local written, aliases, restored = {}, {}, {}
   for _, alias in ipairs(sorted_keys(deps)) do
     local dep, entry = deps[alias], project.lock.dependencies[alias]
     if affected_by_override(project, dep, entry) then
@@ -875,12 +855,17 @@ local function finish_vendor_change(project)
       aliases[#aliases + 1] = alias
     end
   end
-  for path, content in pairs(virtual_files(project)) do
-    if files.read(path) ~= content then files.write(path, content) end
+  local virtual_files = virtual.dev_files(project_name(project))
+  for _, path in ipairs(sorted_keys(virtual_files)) do
+    local content = virtual_files[path]
+    if files.read(path) ~= content then
+      files.write(path, content)
+      restored[#restored + 1] = path:match '([^/]+)%.lua$'
+    end
   end
   collect_garbage(project, written)
   save_project(project)
-  return aliases
+  return aliases, restored
 end
 
 --- Resolve and build `dep`, and record the result in both files. A file the
@@ -1294,8 +1279,12 @@ function M.sync(opts)
     changes[#changes + 1] = done[step.action] .. ' ' .. alias
   end
 
-  for _, alias in ipairs(finish_vendor_change(project)) do
+  local built, restored = finish_vendor_change(project)
+  for _, alias in ipairs(built) do
     changes[#changes + 1] = ('built %s from %s'):format(alias, LOCAL_MANIFEST)
+  end
+  for _, kind in ipairs(restored) do
+    changes[#changes + 1] = 'restored virtual module ' .. kind
   end
   local name = project_name(project)
   local vendor_dir = registry_of(name)

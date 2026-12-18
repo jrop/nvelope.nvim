@@ -91,10 +91,11 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
   as `fs`, and its vendored files are excluded. `vendor/` belongs to nvelope:
   every command that changes it deletes each file the lock does not record,
   and the folders that leaves empty, `install --frozen` reports them, and
-  `build` refuses to run while any remain. The one exception is
+  `build` refuses to run while any remain. The exceptions are
   `vendor/.gitignore`, which `save_project` rewrites from `dev_only` (the
-  files only dev dependencies reach, also behind `dev_excludes`), so git
-  ignores dev dependencies. `install --frozen` changes no tracked file: it
+  files only dev dependencies reach, also behind `dev_excludes`) and `/nvl/`,
+  and the virtual module development files under `nvl/`, which `install`
+  writes and `build` skips. `install --frozen` changes no tracked file: it
   still restores dev dependencies, fails on a stale `vendor/.gitignore`, and
   `sync` ends with an untrack hint when git tracks ignored files.
   `nvelope.local.json` (git-ignored, `fs` storage only) overrides manifest
@@ -143,8 +144,7 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
   metadata insert, virtual calls read the paths that survive it, and a require
   in a removed branch is never linked.
 - **`lua/nvelope/virtual.lua`** - virtual module names, generated development
-  sources, asset-root resolution, build metadata, and detection of source files
-  that use a virtual module.
+  sources for every module, asset-root resolution, and build metadata.
 - **`lua/nvelope/transform/virtual.lua`** - evaluates virtual modules at build
   time. It follows a simple local `require` binding in a tree-sitter query.
   Before dead-code removal it replaces direct reads of `build.mode`,

@@ -263,10 +263,12 @@ gets one of these outcomes:
 | The lock has an entry the manifest no longer has               | **remove**: delete the vendored file.                          |
 
 `vendor/` belongs to nvelope, so after those outcomes `install` deletes every
-file there that the lock does not record, besides `vendor/.gitignore`, and each
+file there that the lock does not record, besides `vendor/.gitignore` and the
+generated [virtual module](#virtual-modules) files under `nvl/`, and each
 folder this leaves empty. An example is a folder left behind by an older lock,
 or a module put there by hand: both are deleted. `install` then rewrites
-[`vendor/.gitignore`](#git-ignored-dev-dependencies).
+[`vendor/.gitignore`](#git-ignored-dev-dependencies) and reports each missing
+or edited virtual module file as `restored virtual module <kind>`.
 
 `--frozen` changes no file that git tracks. It reports the planned outcomes,
 the files it would delete, and an out-of-date `vendor/.gitignore` as an error,
@@ -566,10 +568,13 @@ A dev dependency is only for developing the project, so git ignores its files,
 and each developer and CI job restores them with `nvl install`. Every command
 that changes `vendor/` writes `lua/<name>/vendor/.gitignore`, which lists each
 dev dependency's shim and the registry files that only dev dependencies reach,
-one path per line, anchored to `vendor/`:
+one path per line, anchored to `vendor/`. The list also always holds `/nvl/`,
+which ignores every generated [virtual module](#virtual-modules) development
+implementation:
 
 ```text
 # Written by `nvl install`: the files only development uses.
+/nvl/
 /github+com/jrop/test+nvim@ad7f531c963a/test/assert.lua
 /github+com/jrop/test+nvim@ad7f531c963a/test/cli.lua
 …
@@ -578,10 +583,7 @@ one path per line, anchored to `vendor/`:
 
 A file that a runtime dependency also reaches stays tracked. An example is a
 library that both `test` and a runtime dependency vendor at one commit: its
-registry files are not listed, because the plugin needs them at run time. When
-the project uses a [virtual module](#virtual-modules), the list also holds
-`/nvl/`, which ignores every generated development implementation. A project
-without dev dependencies or virtual modules has no `vendor/.gitignore`.
+registry files are not listed, because the plugin needs them at run time.
 
 The list lives in `vendor/`, which nvelope owns, so it never touches the
 project's own `.gitignore`. Folder names hold commits, so the list changes with
@@ -726,13 +728,13 @@ evaluation. The current virtual modules are `build` and `embed`.
 
 Development behavior for either module:
 
-- `nvl install` writes `lua/<name>/vendor/nvl/<kind>.lua` when a source module
-  under `lua/<name>/` names the virtual module.
-- That file is a real development implementation, not a no-op.
-- `vendor/.gitignore` lists `/nvl/`, so the file is never committed.
-- `nvl install` restores the file when it is missing, including under
-  `--frozen`, and removes it when the source stops using the module.
-- `nvl build` skips the generated development file.
+- `nvl install` writes `lua/<name>/vendor/nvl/<kind>.lua` for every current
+  virtual module, even when the source does not use it yet.
+- Each file is a real development implementation, not a no-op.
+- `vendor/.gitignore` lists `/nvl/`, so the files are never committed.
+- `nvl install` restores a missing or edited file, including under `--frozen`,
+  and reports it as `restored virtual module <kind>`.
+- `nvl build` skips the generated development files.
 
 No `nvelope.json` entry is needed.
 

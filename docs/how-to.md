@@ -228,9 +228,9 @@ return {
 }
 ```
 
-Run `nvl install` once so nvelope generates the development implementation at
-`lua/myplugin/vendor/nvl/build.lua`. In the source tree it reports
-`mode = 'development'`, `version = 'dev'`, and `commit = 'dev'`.
+Run `nvl install` once so nvelope generates the development implementations
+under `lua/myplugin/vendor/nvl/`, including `build.lua`. In the source tree it
+reports `mode = 'development'`, `version = 'dev'`, and `commit = 'dev'`.
 
 A production build reports `mode = 'production'`. It gets the version from
 `git describe --tags --always --dirty` and the commit from the current HEAD.
@@ -257,9 +257,10 @@ return {
 }
 ```
 
-Run `nvl install` once so nvelope generates the development implementation at
-`lua/myplugin/vendor/nvl/embed.lua`. Source tests and Neovim sessions that load
-the project from `lua/` read `queries/highlights.scm` from disk.
+Run `nvl install` once so nvelope generates the development implementations
+under `lua/myplugin/vendor/nvl/`, including `embed.lua`. Source tests and
+Neovim sessions that load the project from `lua/` read
+`queries/highlights.scm` from disk.
 
 `nvl build myplugin` reads the file at build time and replaces the call with a
 string literal. The resulting bundle needs no query file at runtime. The same
@@ -267,8 +268,8 @@ happens when another project runs `nvl install` on a dependency that uses the
 module.
 
 The path must be a literal string and resolves from the project root. The
-generated development file is listed under `/nvl/` in `vendor/.gitignore`, so
-git never tracks it. See
+generated development files are listed under `/nvl/` in `vendor/.gitignore`,
+so git never tracks them. See
 [Virtual modules](reference.md#virtual-modules) for details.
 
 ## Use the bundler from Lua

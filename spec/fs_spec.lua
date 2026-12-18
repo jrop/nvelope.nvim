@@ -39,7 +39,11 @@ end
 local function registry_files(project)
   local dir = project .. '/lua/myplug/vendor/'
   local paths = vim.fn.glob(dir .. '*/**/*.lua', false, true)
-  local names = vim.tbl_map(function(path) return path:sub(#dir + 1) end, paths)
+  local names = {}
+  for _, path in ipairs(paths) do
+    local name = path:sub(#dir + 1)
+    if not vim.startswith(name, 'nvl/') then names[#names + 1] = name end
+  end
   table.sort(names)
   return names
 end
@@ -440,7 +444,8 @@ describe('fs storage', function()
 
     local inner_dir = outer_dir .. '/lua/outer/vendor/'
     for _, path in ipairs(vim.fn.glob(inner_dir .. '*/**/*.lua', false, true)) do
-      assert.ok(vim.tbl_contains(with_outer, path:sub(#inner_dir + 1)), path)
+      local rel = path:sub(#inner_dir + 1)
+      if not vim.startswith(rel, 'nvl/') then assert.ok(vim.tbl_contains(with_outer, rel), path) end
     end
     assert.deep_equal(registry_files(project), with_outer)
     local stdout = run_in(
@@ -514,7 +519,9 @@ describe('git-ignored dev dependencies', function()
     install(project, { dep.url .. '@v1.0.0', 'dep' })
     install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
 
-    assert.deep_equal(ignored(project), locked_patterns(project, 'tool'))
+    local expected = locked_patterns(project, 'tool')
+    table.insert(expected, 1, '/nvl/')
+    assert.deep_equal(ignored(project), expected)
   end)
 
   it('keeps tracking a file that a dependency shares with a dev dependency', function()
@@ -525,7 +532,7 @@ describe('git-ignored dev dependencies', function()
     install(project, { dep.url .. '@v1.0.0', 'dep' })
     install(project, { dep.url .. '@v1.0.0', 'dep', '--as', 'again', '--dev' })
 
-    assert.deep_equal(ignored(project), { '/again.lua' })
+    assert.deep_equal(ignored(project), { '/nvl/', '/again.lua' })
   end)
 
   it('passes a later install --frozen, because vendor/.gitignore is not a stray', function()
@@ -545,15 +552,24 @@ describe('git-ignored dev dependencies', function()
     install(project, { dep.url .. '@v1.0.0', 'dep' })
     install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
     for _, pattern in ipairs(ignored(project)) do
-      assert(os.remove(project .. '/lua/myplug/vendor' .. pattern))
+      if pattern ~= '/nvl/' then assert(os.remove(project .. '/lua/myplug/vendor' .. pattern)) end
+    end
+    for _, kind in ipairs { 'build', 'embed' } do
+      assert(os.remove(project .. '/lua/myplug/vendor/nvl/' .. kind .. '.lua'))
     end
 
     local proc = cli { '-C', project, 'install', '--frozen' }
 
     assert.equal(proc.code, 0, proc.stderr)
-    assert.equal(proc.stdout, 'restored tool\n')
+    assert.equal(
+      proc.stdout,
+      'restored tool\nrestored virtual module build\nrestored virtual module embed\n'
+    )
     local stdout = run_in(project, 'io.stdout:write(type(require("myplug.vendor.tool").util))')
     assert.equal(stdout, 'table')
+    for _, kind in ipairs { 'build', 'embed' } do
+      assert.ok(vim.uv.fs_stat(project .. '/lua/myplug/vendor/nvl/' .. kind .. '.lua'))
+    end
   end)
 
   it('fails under install --frozen while vendor/.gitignore is out of date', function()

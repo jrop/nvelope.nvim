@@ -494,8 +494,9 @@ The development files at `lua/<name>/vendor/nvl/build.lua` and
 `lua/<name>/vendor/nvl/embed.lua` are real implementations, not no-ops. The
 build module reports development values. The embed module reads the referenced
 file from disk. Tests and a plugin running from its source tree therefore see
-the same behavior they will ship. `nvl install` generates and restores the
-files, and `vendor/.gitignore` ignores `/nvl/`, so no clone commits them.
+the same behavior they will ship. `nvl install` generates and restores every
+virtual module development file, and `vendor/.gitignore` ignores `/nvl/`, so
+no clone commits them.
 
 At build and install time, the transform resolves the virtual modules ahead of
 time. It replaces `build` fields with literals before dead-code removal, so a
