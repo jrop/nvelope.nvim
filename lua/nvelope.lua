@@ -5,8 +5,8 @@
 --
 -- Resolvable `require` calls are linked directly to the bundled module
 -- functions. Calls that cannot be resolved (computed names, a shadowed
--- `require`, an unparsable module, or a module outside the bundle) remain
--- ordinary host `require` calls.
+-- `require`, or a module outside the bundle) remain ordinary host `require`
+-- calls.
 
 --- @return boolean
 local function is_main()
@@ -31,6 +31,7 @@ end
 local args = require 'nvelope.vendor.args'
 local build = require 'nvelope.build'
 local deps = require 'nvelope.deps'
+local lint = require 'nvelope.lint'
 local scaffold = require 'nvelope.scaffold'
 local self_update = require 'nvelope.self_update'
 local version = require 'nvelope.version'
@@ -51,6 +52,7 @@ Commands:
   update [<alias>]   Move dependencies to newer tags or branch heads
   outdated           List dependencies that update would move
   ls                 Print the tree of vendored dependencies
+  lint               Check the project's own Lua for mistakes
   migrate            Move a project from nvim-bundle to nvelope
   self-update        Replace this nvl with the latest release
 
@@ -96,7 +98,7 @@ end
 --- @class nvelope.Command
 --- @field options table<string, any> an args.nvim spec for this command
 --- @field usage string
---- @field run fun(parsed: table): string
+--- @field run fun(parsed: table): string, integer? the output, then the exit status when it is not 0
 
 --- @type table<string, nvelope.Command>
 local COMMANDS = {
@@ -380,6 +382,27 @@ Options:
       return report(deps.ls())
     end,
   },
+  lint = {
+    options = {},
+    usage = [[
+Usage: nvl lint
+
+Checks every Lua file of the project, except lua/<name>/vendor/, dist/, and
+hidden folders. It reports syntax errors, goto statements and labels, an else
+after branches that all return, an if that wraps a whole function body, blocks
+nested more than 4 deep, locals that are never read, and globals that are not
+LuaJIT's or `vim`. Each finding is a line `<file>:<line>:<column>: <rule>:
+<message>`. Exits 1 when it finds anything.
+
+Options:
+  -h, --help         Show this help
+]],
+    run = function(parsed)
+      if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
+      local report, count = lint.run '.'
+      return report, count > 0 and 1 or 0
+    end,
+  },
   migrate = {
     options = {},
     usage = [[
@@ -481,9 +504,12 @@ local function main(argv)
     return
   end
 
-  local ok, message = pcall(COMMANDS[command].run, opts)
+  local ok, message, status = pcall(COMMANDS[command].run, opts)
   if not ok then exit_error(message) end
   io.stdout:write(message .. '\n')
+  if status and status ~= 0 then
+    os.exit(status --[[@as integer]])
+  end
 end
 
 if running_as_main then main(arg) end

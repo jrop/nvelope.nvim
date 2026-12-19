@@ -553,6 +553,17 @@ describe('validation', function()
       'syntax error in ' .. root .. '/broken.lua'
     )
   end)
+
+  it('names the source file of an error that LuaJIT finds only when it compiles', function()
+    local root = fixture {
+      ['entry.lua'] = 'return 1\n',
+      ['broken.lua'] = 'local x = 1\nbreak\n',
+    }
+    run_fail(
+      { 'build', '--root', root, '--out', root .. '-out/entry.lua', 'entry' },
+      'syntax error in ' .. root .. '/broken.lua: ' .. root .. '/broken.lua:2: no loop to break'
+    )
+  end)
 end)
 
 describe('determinism', function()

@@ -16,6 +16,7 @@ Commands:
   update [<alias>]   Move dependencies to newer tags or branch heads
   outdated           List dependencies that update would move
   ls                 Print the tree of vendored dependencies
+  lint               Check the project's own Lua for mistakes
   migrate            Move a project from nvim-bundle to nvelope
   self-update        Replace this nvl with the latest release
 
@@ -346,6 +347,31 @@ A dependency whose vendored file is missing is labeled `(not installed)`. An
 example is a dev dependency in a fresh clone, before `nvl install` restores it.
 A dependency that [`nvelope.local.json`](#local-overrides-nvelopelocaljson)
 replaces is labeled `(local)`, wherever it appears in the tree.
+
+### `lint`
+
+`lint` checks every Lua file of the project in the current directory, except
+the files under `lua/<name>/vendor/`, `dist/`, and hidden folders. Those
+belong to dependencies, builds, and tools. It has no options yet. It reports:
+
+- syntax errors (`syntax`), and then skips the other rules for that file
+- `goto` statements and labels (`no_goto`)
+- an `else` after branches that all return (`else_after_return`)
+- an `if` that wraps a whole function body (`if_wraps_function_body`)
+- blocks nested more than 4 deep (`nesting_depth`)
+- locals that are never read, except names that start with `_` (`unused_local`)
+- globals that are not LuaJIT's or `vim` (`undefined_global`)
+
+Each finding is one line on stdout, and a summary line follows. An example is a
+project with one unused local:
+
+```text
+lua/myplugin/init.lua:1:7: unused_local: 'unused' is never read
+1 findings in 3 files
+```
+
+`lint` exits with status 1 when it finds anything, and with status 0 when it
+finds nothing.
 
 ### `migrate`
 
@@ -801,6 +827,14 @@ Build and install behavior:
 The generated file defines a module table named `__mods` and returns either the
 named module's value or, with no module, a registry table keyed by module id.
 
+- Every module is written as Lua 5.1, the language every Neovim build loads,
+  in a build and in a vendored dependency alike. LuaJIT's extension syntax is
+  lowered: `continue`, compound assignment (`x += 1`), arrow functions,
+  ternaries, `??`, `?.`, `&&`, `||`, `!=`, `!`, bitwise operators (to the
+  `bit` module, which every Neovim build has), `const`, binary literals,
+  number underscores, and the `\x`, `\z`, and `\u{}` escapes. The module is
+  then re-indented with normalized spaces. Both steps keep each line break, so
+  an error's line still names the source line.
 - Each module is stored as a function named after a hash of its code,
   `__mods._<hash>`, where `<hash>` is 32 hex digits. Identical modules of one
   package share one function; see
@@ -900,7 +934,9 @@ The bundler stops before writing a bundle when:
 - No module is named, no `--out` is given, and the root does not hold exactly
   one package.
 - A module has a syntax error. The error names the source file.
-- The Lua tree-sitter parser is unavailable.
+- A module uses syntax that Lua 5.1 cannot express: `goto`, labels, or
+  64-bit integer (`1LL`) or imaginary (`1i`) literals. The error names the
+  source file.
 - The output path is inside the source root.
 - Two files map to the same module id.
 - An `--exclude` glob is invalid.

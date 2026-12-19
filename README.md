@@ -37,11 +37,10 @@ and [Embed a file in the bundle](docs/how-to.md#embed-a-file-in-the-bundle).
 ## Requirements
 
 - Neovim 0.10 or newer
-- A LuaJIT-based Neovim (the default)
-- Neovim's bundled Lua tree-sitter parser
+- A LuaJIT-based Neovim (the default) to run `nvl`
 
-Official builds include the Lua parser. A custom build with
-`USE_BUNDLED_TS_PARSERS=OFF` needs an ABI-compatible parser on the runtime path.
+The bundles and vendored files that `nvl` writes are plain Lua 5.1, so they
+load in any Neovim build.
 
 ## Install
 

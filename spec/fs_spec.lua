@@ -151,6 +151,27 @@ describe('fs storage', function()
     assert.matches(stdout, '/dep/util%.lua:2: boom')
   end)
 
+  it('lowers each vendored module to Lua 5.1 and formats it, keeping its lines', function()
+    local dep = remote()
+    dep.commit({
+      ['lua/dep/init.lua'] = 'local  t={n=1}\nt.n += 2\nerror(t.n ?? 0)\n',
+    }, 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+
+    local file = registry_files(project)[1]
+    local text = slurp(project .. '/lua/myplug/vendor/' .. file)
+    local lines = vim.split(text, '\n', { plain = true })
+    assert.contains(lines[1] or '', 'function(arg, ...) local t = { n = 1 }')
+    assert.equal(lines[2], 'do local __nvl_object = t; __nvl_object.n = __nvl_object.n + (2) end')
+    assert.contains(lines[3] or '', 'error((function(__nvl_value)')
+    local stdout = run_in(
+      project,
+      'local _, err = pcall(require, "myplug.vendor.dep") io.stdout:write(tostring(err))'
+    )
+    assert.matches(stdout, '/dep/init%.lua:3: 3$')
+  end)
+
   it('runs the entry as the script when its shim is run with nvim -l', function()
     local dep = remote()
     dep.commit({

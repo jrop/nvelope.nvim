@@ -1,10 +1,7 @@
---- The source transforms run on every bundled module: a pipeline of passes
---- that each take a module's tree and return a new one. Tree-sitter trees are
---- read-only, so a pass changes the source text and the tree is parsed again.
---- Passes edit only inside the module source; `build` emits the wrapper.
 local dead_code = require 'nvelope.transform.dead_code'
 local define = require 'nvelope.transform.define'
 local link = require 'nvelope.transform.require'
+local parser = require 'nvelope.parser'
 local virtual = require 'nvelope.transform.virtual'
 
 --- @param msg string
@@ -22,7 +19,7 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- @field virtual_build nvelope.virtual.BuildInfo values exposed by the build virtual module
 
 --- @class nvelope.transform.Replacement
---- @field node TSNode
+--- @field node { start: integer, stop: integer } a node, a token, or a span of either
 --- @field text string
 
 --- @alias nvelope.transform.Pass fun(tree: nvelope.transform.Tree): nvelope.transform.Tree
@@ -33,72 +30,81 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 
 --- @class nvelope.transform.Tree
 --- @field src string
---- @field root TSNode
+--- @field chunk Chunk
 --- @field path string names the module in an error
 --- @field build nvelope.transform.Build
 --- @field links? table<string, true> the module ids the require pass linked
+--- @field private parents? table<Node, Node>
+--- @field private follows? table<integer, boolean>
 local Tree = {}
 Tree.__index = Tree
 
 --- @param src string
 --- @param path string
 --- @param build nvelope.transform.Build
---- @return nvelope.transform.Tree? nil when the source cannot be parsed
+--- @return nvelope.transform.Tree? tree nil when the source cannot be parsed
+--- @return Diagnostic? error the first syntax error
 local function parse(src, path, build)
-  local ok, parser = pcall(vim.treesitter.get_string_parser, src, 'lua')
-  if not ok then return nil end
-  local trees = parser:parse()
-  local tree = trees and trees[1]
-  if not tree then return nil end
-  local root = tree:root()
-  if root:has_error() then return nil end
-  return setmetatable({ src = src, root = root, path = path, build = build }, Tree)
+  local result = parser.parse(src)
+  if #result.errors > 0 then return nil, result.errors[1] end
+  return setmetatable({ src = src, chunk = result.ast, path = path, build = build }, Tree)
 end
 
---- Neovim 0.12 returns each capture as a list of nodes, while 0.10 returns
---- the node directly. Every query captures one node per name, so the first
---- element is the node in both shapes.
---- @param value TSNode|TSNode[]
---- @return TSNode
-local function capture_node(value)
-  -- A capture appears in a match only when it captured a node.
-  if type(value) == 'table' then
-    return value[1] --[[@as TSNode]]
-  end
-  return value
-end
-
---- Iterate the matches of the query `source` as capture name -> node tables.
---- Neovim caches each parsed query, so a pass can keep its query as a string.
---- @param source string a Lua tree-sitter query
---- @return fun(): table<string, TSNode>?
-function Tree:matches(source)
-  local query = vim.treesitter.query.parse('lua', source)
-  local iter = query:iter_matches(self.root, self.src)
-  return function()
-    local _, match = iter()
-    if not match then return nil end
-    local captured = {}
-    for capture, value in pairs(match) do
-      captured[query.captures[capture]] = capture_node(value)
-    end
-    return captured
-  end
-end
-
---- @param node TSNode
+--- @param node { start: integer, stop: integer }
 --- @return string
-function Tree:text(node) return vim.treesitter.get_node_text(node, self.src) end
+function Tree:text(node) return self.src:sub(node.start, node.stop) end
 
 --- The value of a number or string literal. The node is a literal, so
 --- evaluating its text cannot run user code.
---- @param node TSNode
+--- @param node Node
 --- @return boolean known, any value
 function Tree:literal(node)
   local chunk = loadstring('return ' .. self:text(node))
   if not chunk then return false, nil end
   local ok, value = pcall(chunk)
   return ok, value
+end
+
+--- @param node Node
+--- @return Node?
+function Tree:parent(node)
+  if not self.parents then
+    local parents = {}
+    parser.visit(self.chunk, {
+      Node = function(child, parent) parents[child] = parent end,
+    })
+    self.parents = parents
+  end
+  return self.parents[node]
+end
+
+--- @type table<string, boolean>
+local INDEX = { ['.'] = true, ['['] = true }
+
+--- @param node Node
+--- @return boolean
+function Tree:is_assignment_target(node)
+  local target, parent = node, self:parent(node)
+  while
+    parent
+    and parent.kind == 'OperatorExpr'
+    and INDEX[
+      (parent --[[@as OperatorExpr]]).op or ''
+    ]
+    and not (parent --[[@as OperatorExpr]]).arguments
+    and (parent --[[@as OperatorExpr]]).left == target
+  do
+    target, parent = parent, self:parent(parent)
+  end
+  if not parent then return false end
+  if parent.kind == 'FunctionStmt' then
+    return (parent --[[@as FunctionStmt]]).target == target
+  end
+  if parent.kind == 'AssignStmt' then
+    return vim.list_contains((parent --[[@as AssignStmt]]).targets, target)
+  end
+  return parent.kind == 'CompoundAssignStmt'
+    and (parent --[[@as CompoundAssignStmt]]).target == target
 end
 
 --------------------------------------------------------------------------------
@@ -109,29 +115,26 @@ end
 --- @return integer
 local function newlines(s) return select(2, s:gsub('\n', '')) end
 
---- @param node TSNode
---- @return integer
-local function byte_of(node) return select(3, node:start()) end
-
---- Whether `node` begins a statement that follows another statement in its
---- block. A comment between them does not end the earlier statement.
---- @param node TSNode
+--- @param tree nvelope.transform.Tree
+--- @param node { start: integer }
 --- @return boolean
-local function follows_statement(node)
-  local start = byte_of(node)
-  local statement = node
-  local parent = statement:parent()
-  -- Climb while the ancestor begins where the node begins, so `vim.g.env` in
-  -- `vim.g.env:upper()` reaches the call statement it starts.
-  while parent and parent:type() ~= 'chunk' and parent:type() ~= 'block' do
-    if byte_of(parent) ~= start then return false end
-    statement, parent = parent, parent:parent()
+local function follows_unterminated_statement(tree, node)
+  if not tree.follows then
+    local follows = {}
+    parser.visit(tree.chunk, {
+      Block = function(block)
+        for i = 2, #block.body do
+          if
+            (block.body[i - 1] --[[@as Statement]]).kind ~= 'EmptyStmt'
+          then
+            follows[block.body[i].start] = true
+          end
+        end
+      end,
+    })
+    tree.follows = follows
   end
-  local previous = statement:prev_named_sibling()
-  while previous and previous:type() == 'comment' do
-    previous = previous:prev_named_sibling()
-  end
-  return previous ~= nil
+  return tree.follows[node.start] == true
 end
 
 --- The text that actually replaces `node`, made safe wherever it lands. The
@@ -140,7 +143,7 @@ end
 --- padded to the line count of `old`, and text with more lines is a bug in
 --- its pass.
 --- @param tree nvelope.transform.Tree
---- @param node TSNode
+--- @param node { start: integer }
 --- @param old string the text being replaced
 --- @param text string what the pass asked for
 --- @return string
@@ -155,7 +158,9 @@ local function placed(tree, node, old, text)
   -- expression, which LuaJIT rejects as ambiguous. The `;` ends that
   -- statement first. It cannot go before the first statement of a block,
   -- where nothing precedes the `(` to continue.
-  if text:sub(1, 1) == '(' and follows_statement(node) then return ';' .. padded end
+  if text:sub(1, 1) == '(' and follows_unterminated_statement(tree, node) then
+    return ';' .. padded
+  end
   return padded
 end
 
@@ -164,23 +169,17 @@ end
 --- @return nvelope.transform.Tree
 function Tree:replace(replacements)
   if #replacements == 0 then return self end
-  local spans = vim.tbl_map(function(r)
-    local _, _, start_byte, _, _, end_byte = r.node:range(true)
-    return { node = r.node, start_byte = start_byte, end_byte = end_byte, text = r.text }
-  end, replacements)
-  -- Passes produce spans in query-match order, and a pass with two queries
-  -- interleaves them. Spans that share a start overlap, so ties need no order.
-  table.sort(spans, function(a, b) return a.start_byte < b.start_byte end)
+  local sorted = vim.list_slice(replacements)
+  table.sort(sorted, function(a, b) return a.node.start < b.node.start end)
 
-  local pieces, pos = {}, 0 -- `pos` is the byte after the last copied piece
-  for _, span in ipairs(spans) do
-    if span.start_byte < pos then die('overlapping replacements in ' .. self.path) end
-    local old = self.src:sub(span.start_byte + 1, span.end_byte)
-    pieces[#pieces + 1] = self.src:sub(pos + 1, span.start_byte)
-    pieces[#pieces + 1] = placed(self, span.node, old, span.text)
-    pos = span.end_byte
+  local pieces, copied_through = {}, 0
+  for _, r in ipairs(sorted) do
+    if r.node.start <= copied_through then die('overlapping replacements in ' .. self.path) end
+    pieces[#pieces + 1] = self.src:sub(copied_through + 1, r.node.start - 1)
+    pieces[#pieces + 1] = placed(self, r.node, self:text(r.node), r.text)
+    copied_through = r.node.stop
   end
-  pieces[#pieces + 1] = self.src:sub(pos + 1)
+  pieces[#pieces + 1] = self.src:sub(copied_through + 1)
 
   -- A pass that produced invalid Lua has a bug. Failing here names the module,
   -- rather than the generated bundle.
@@ -203,19 +202,34 @@ local M = {}
 --- @type nvelope.transform.Pass[]
 local PASSES = { define, virtual.before_dead_code, dead_code, virtual.after_dead_code, link }
 
+--- @param tree nvelope.transform.Tree
+--- @return nvelope.transform.Tree
+local function lowered(tree)
+  local ok, src, chunk = pcall(parser.compile, tree.src, tree.chunk)
+  if not ok then die(('%s: %s'):format(tree.path, src)) end
+  return setmetatable({ src = src, chunk = chunk, path = tree.path, build = tree.build }, Tree)
+end
+
 --- @param src string
 --- @param path string
 --- @param build nvelope.transform.Build
 --- @return string src, table<string, true> links the module ids it calls
 function M.run(src, path, build)
-  local tree = parse(src, path, build)
-  -- An unparsable module stays as written, so all of its requires stay host
-  -- requires.
-  if not tree then return src, {} end
+  local tree, err = parse(src, path, build)
+  if not tree then
+    ---@cast err -?
+    die(('syntax error in %s: %s:%d:%d: %s'):format(path, path, err.line, err.column, err.message))
+  end
+  tree = lowered(tree)
   for _, pass in ipairs(PASSES) do
     tree = pass(tree)
   end
-  return tree.src, tree.links or {}
+  local out = parser.format(tree.src, tree.chunk)
+  -- The output is Lua 5.1, so this Neovim's LuaJIT can compile it to find
+  -- the errors that LuaJIT reports only then, such as a `break` outside a loop.
+  local chunk, load_err = loadstring(out, '@' .. path)
+  if not chunk then die(('syntax error in %s: %s'):format(path, load_err)) end
+  return out, tree.links or {}
 end
 
 return M

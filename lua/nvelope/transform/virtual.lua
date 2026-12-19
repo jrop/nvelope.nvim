@@ -1,43 +1,6 @@
---- Evaluate virtual modules at build time. `build` fields become string
---- literals before dead-code removal. `embed.text('path')` becomes a Lua
---- string literal holding the file's contents after it, and each virtual
---- module's `require` becomes an inert table because the supported uses are
---- gone.
-
+local parser = require 'nvelope.parser'
+local syntax = require 'nvelope.transform.syntax'
 local virtual = require 'nvelope.virtual'
-
-local BINDINGS = [[
-  ((variable_declaration
-    (assignment_statement
-      (variable_list name: (identifier) @alias)
-      (expression_list
-        value:
-          (function_call
-            name: (identifier) @fn
-            arguments: (arguments (string) @module))
-          @call)))
-   (#eq? @fn "require"))
-]]
-
-local CALLS = [[
-  (function_call
-    name: (dot_index_expression
-      table: (identifier) @alias
-      field: (identifier) @field)
-    arguments: (arguments) @args) @call
-]]
-
-local FIELDS = [[
-  (dot_index_expression
-    table: (identifier) @alias
-    field: (identifier) @field) @read
-]]
-
-local INDEX = {
-  dot_index_expression = true,
-  bracket_index_expression = true,
-  method_index_expression = true,
-}
 
 local M = {}
 
@@ -53,62 +16,48 @@ local function quote(content)
 end
 
 --- @param tree nvelope.transform.Tree
---- @param node TSNode
+--- @param node Node
 --- @param message string
 --- @return never
 local function fail(tree, node, message)
-  local row = node:start()
-  error(('nvl: %s:%d: %s'):format(tree.path, row + 1, message), 0)
+  error(('nvl: %s:%d: %s'):format(tree.path, node.line, message), 0)
 end
 
---- @param parent TSNode
---- @param field string
---- @param node TSNode
---- @return boolean
-local function is_child(parent, field, node)
-  local child = parent:field(field)[1]
-  return child ~= nil and child:equal(node)
-end
-
---- @param node TSNode
---- @return boolean
-local function is_assignment_target(node)
-  local target, parent = node, node:parent()
-  while parent and INDEX[parent:type()] and is_child(parent, 'table', target) do
-    target, parent = parent, parent:parent()
-  end
-  if not parent then return false end
-  if parent:type() == 'function_declaration' then return is_child(parent, 'name', target) end
-  if parent:type() ~= 'variable_list' then return false end
-  local statement = parent:parent()
-  if not statement or statement:type() ~= 'assignment_statement' then return false end
-  local outer = statement:parent()
-  return not outer or outer:type() ~= 'variable_declaration'
+--- @param node Node?
+--- @return string? alias, string? field
+local function field_read(node)
+  if not node or node.kind ~= 'OperatorExpr' then return nil end
+  local read = node --[[@as OperatorExpr]]
+  if read.op ~= '.' or read.arguments then return nil end
+  local alias, field = syntax.name_of(read.left), syntax.name_of(read.right)
+  if not alias or not field then return nil end
+  return alias, field
 end
 
 --- @param tree nvelope.transform.Tree
 --- @param kind string
---- @return { alias: string, module: string, call: TSNode }[]
+--- @return { alias: string, module: string, call: OperatorExpr }[]
 local function bindings(tree, kind)
   local found = {}
-  for captured in tree:matches(BINDINGS) do
-    local list = captured.alias:parent()
-    if list and list:named_child_count() == 1 then
-      local known, module = tree:literal(captured.module)
+  parser.visit(tree.chunk, {
+    LocalStmt = function(node)
+      local call, callee = syntax.plain_call(node.values[1])
+      if #node.names ~= 1 or callee ~= 'require' then return nil end
+      ---@cast call -?
+      local arg = (call.arguments --[[@as Expression[] ]])[1]
+      if not arg or arg.kind ~= 'StringExpr' then return nil end
+      local known, module = tree:literal(arg)
       if known and type(module) == 'string' and virtual.kind(module) == kind then
-        found[#found + 1] = {
-          alias = tree:text(captured.alias),
-          module = module,
-          call = captured.call,
-        }
+        found[#found + 1] = { alias = node.names[1].name.text, module = module, call = call }
       end
-    end
-  end
+      return nil
+    end,
+  })
   return found
 end
 
 --- @param tree nvelope.transform.Tree
---- @param node TSNode
+--- @param node Node
 --- @param path string
 --- @return string
 local function file_contents(tree, node, path)
@@ -120,8 +69,6 @@ local function file_contents(tree, node, path)
   return content
 end
 
---- Evaluate the `build` virtual module before dead-code removal so conditions
---- on `build.mode` become fixed values.
 --- @param tree nvelope.transform.Tree
 --- @return nvelope.transform.Tree
 function M.before_dead_code(tree)
@@ -150,24 +97,24 @@ function M.before_dead_code(tree)
       ),
     }
   end
-  for captured in tree:matches(FIELDS) do
-    if aliases[tree:text(captured.alias)] then
-      local field = tree:text(captured.field)
+  parser.visit(tree.chunk, {
+    OperatorExpr = function(node)
+      local alias, field = field_read(node)
+      if not alias or not aliases[alias] then return nil end
       local text = fields[field]
       if not text then
-        fail(tree, captured.read, ("virtual module 'build' has no field %s"):format(field))
+        fail(tree, node, ("virtual module 'build' has no field %s"):format(field))
       end
-      if is_assignment_target(captured.read) then
-        fail(tree, captured.read, "cannot assign to virtual module 'build'")
+      if tree:is_assignment_target(node) then
+        fail(tree, node, "cannot assign to virtual module 'build'")
       end
-      replacements[#replacements + 1] = { node = captured.read, text = text }
-    end
-  end
+      replacements[#replacements + 1] = { node = node, text = text }
+      return nil
+    end,
+  })
   return tree:replace(replacements)
 end
 
---- Evaluate the `embed` virtual module after dead-code removal, so a removed
---- branch does not read its asset.
 --- @param tree nvelope.transform.Tree
 --- @return nvelope.transform.Tree
 function M.after_dead_code(tree)
@@ -188,27 +135,28 @@ function M.after_dead_code(tree)
       text = ('{ text = function() error(%q, 2) end }'):format(message),
     }
   end
-  for captured in tree:matches(CALLS) do
-    if aliases[tree:text(captured.alias)] then
-      local field = tree:text(captured.field)
+  parser.visit(tree.chunk, {
+    OperatorExpr = function(node)
+      local call = node --[[@as OperatorExpr]]
+      if not call.arguments or (call.op and call.op ~= '(') then return nil end
+      local alias, field = field_read(call.left)
+      if not alias or not aliases[alias] then return nil end
       if field ~= 'text' then
-        fail(tree, captured.call, ("virtual module 'embed' has no method %s"):format(field))
+        fail(tree, call, ("virtual module 'embed' has no method %s"):format(field))
       end
-      local args = captured.args
-      local arg = args:named_child(0)
+      local arg = (call.arguments --[[@as Expression[] ]])[1]
       local known, path = false, nil
-      if arg and arg:type() == 'string' then
+      if arg and arg.kind == 'StringExpr' then
         known, path = tree:literal(arg)
       end
       if not known or type(path) ~= 'string' then
-        fail(tree, captured.call, "virtual module 'embed'.text needs a literal path")
+        fail(tree, call, "virtual module 'embed'.text needs a literal path")
       end
-      replacements[#replacements + 1] = {
-        node = captured.call,
-        text = quote(file_contents(tree, captured.call, path)),
-      }
-    end
-  end
+      replacements[#replacements + 1] =
+        { node = call, text = quote(file_contents(tree, call, path)) }
+      return 'skip'
+    end,
+  })
   return tree:replace(replacements)
 end
 

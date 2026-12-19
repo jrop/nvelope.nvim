@@ -102,10 +102,6 @@ local function read_source(path)
   src = src:gsub('^\239\187\191', '') -- UTF-8 BOM
   src = src:gsub('^#![^\n]*\n', '') -- shebang
   if src == '' or src:sub(-1) ~= '\n' then src = src .. '\n' end
-  -- Compile at build time so syntax errors name the source file, not the
-  -- generated bundle.
-  local chunk, load_err = loadstring(src, '@' .. path)
-  if not chunk then die(('syntax error in %s: %s'):format(path, load_err)) end
   return src
 end
 
@@ -465,15 +461,6 @@ local function discover(root, exclude, entry)
   if entry and not by_id[entry] then
     die(('module %q is not in the bundle (no such file under %s, or excluded)'):format(entry, root))
   end
-
-  -- 0.10 returns no value from language.add on success, while newer versions
-  -- return true, so exercise the parser instead of checking the return value.
-  local has_parser = pcall(function()
-    vim.treesitter.language.add 'lua'
-    local parser = vim.treesitter.get_string_parser('return 1\n', 'lua')
-    parser:parse()
-  end)
-  if not has_parser then die 'Neovim Lua parser is required for static require resolution' end
 
   return read_sources(files, ids)
 end

@@ -64,7 +64,7 @@ state to itself is a good candidate for vendoring.
 
 ## How static linking works
 
-nvelope parses each module with Neovim's Lua tree-sitter parser. When a
+nvelope parses each module with its own Lua parser, `nvelope.parser`. When a
 `require` argument is a string literal that names a bundled module, the bundler
 rewrites the call at build time to call the module's function directly. An
 example is an entry that requires a submodule:
@@ -339,7 +339,6 @@ host's `require`, and their values are typed as `any`:
 - A `require`, `pcall`, or `xpcall` that the module shadows or aliases.
 - A module excluded with `--exclude`.
 - A module outside the source root.
-- A module that the Lua parser cannot parse.
 
 Those calls are external to the bundle. If the generated file is installed as
 `lua/myplugin.lua`, a computed `require 'myplugin.util'` does not reach the
@@ -354,11 +353,11 @@ removal, virtual evaluation, and linking requires, in that order.
 
 ### Why a pass edits text
 
-A tree-sitter tree is a read-only view of its source text, so a pass changes
-the text and the tree is parsed again. An example of this is the require
-pass, which turns one call into another:
+A syntax tree is a read-only view of its source text, so a pass changes the
+text and the tree is parsed again. An example of this is the require pass,
+which turns one call into another:
 
-1. The pass finds `require 'myplugin.util'` with a query, i.e., as a node with
+1. The pass finds `require 'myplugin.util'` in the tree, i.e., as a node with
    a byte range.
 2. It replaces the text in that range with
    `__mods._5f0c2a9e8b7d41c3a6e2f90d1b4c7a38("myplugin.util")`.
@@ -507,10 +506,10 @@ installed dependency carries the production values rather than a reference to
 the source files.
 
 The build does not need a manifest entry to recognize these modules. Their
-reserved module ids and literal uses are enough. The transform uses
-tree-sitter queries that follow one local binding. Moving the transform to
-lua-parser will let it handle shadowing and reassignment with real lexical
-scope; see [`TODO.md`](../TODO.md).
+reserved module ids and literal uses are enough. The transform follows one
+local binding. `nvelope.parser` has scope analysis, so a later version can
+handle shadowing and reassignment with real lexical scope; see
+[`TODO.md`](../TODO.md).
 
 ## Why type information survives
 
