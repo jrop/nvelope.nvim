@@ -115,7 +115,7 @@ describe('defines', function()
     } do
       local root = fixture { ['entry.lua'] = src }
       run_fail({
-        'build',
+        'bundle',
         '--root',
         root,
         '--out',
@@ -138,7 +138,7 @@ describe('defines', function()
     }
     for _, case in ipairs(cases) do
       run_fail({
-        'build',
+        'bundle',
         '--root',
         root,
         '--out',
@@ -149,7 +149,7 @@ describe('defines', function()
       }, case[2])
     end
     run_fail({
-      'build',
+      'bundle',
       '--root',
       root,
       '--out',
@@ -165,7 +165,7 @@ describe('defines', function()
   it('accepts defines from the Lua API', function()
     local root = fixture { ['entry.lua'] = 'return __DEV__\n' }
     local out = root .. '-out/entry.lua'
-    load_module().build { root = root, out = out, entry = 'entry', define = { __DEV__ = '42' } }
+    load_module().bundle { root = root, out = out, entry = 'entry', define = { __DEV__ = '42' } }
     assert.equal(load_bundle(out)(), 42)
   end)
 end)

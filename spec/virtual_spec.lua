@@ -116,7 +116,7 @@ describe('virtual modules', function()
   it('rejects a missing asset, a dynamic path, and an unknown method', function()
     local function build_fails(entry, pattern)
       local root = fixture { ['entry.lua'] = entry }
-      run_fail({ 'build', '--root', root, '--out', root .. '-out/entry.lua', 'entry' }, pattern)
+      run_fail({ 'bundle', '--root', root, '--out', root .. '-out/entry.lua', 'entry' }, pattern)
     end
 
     build_fails(
@@ -146,7 +146,7 @@ describe('virtual modules', function()
         "local build = require 'my.vendor.nvl.build'",
         'return build.arch',
       }, '\n'),
-      "virtual module 'build' has no field arch"
+      'my.vendor.nvl.build has no field arch'
     )
     build_fails(
       table.concat({
@@ -154,7 +154,7 @@ describe('virtual modules', function()
         "build.version = 'changed'",
         'return build',
       }, '\n'),
-      "cannot assign to virtual module 'build'"
+      'cannot assign to my.vendor.nvl.build, a module of constants'
     )
   end)
 
@@ -165,7 +165,7 @@ describe('virtual modules', function()
     }
 
     install(project, {})
-    for _, kind in ipairs { 'build', 'embed' } do
+    for _, kind in ipairs { 'build', 'embed', 'types' } do
       assert.ok(vim.uv.fs_stat(('%s/lua/myplug/vendor/nvl/%s.lua'):format(project, kind)))
     end
     assert.contains(slurp(project .. '/lua/myplug/vendor/.gitignore'), '\n/nvl/\n')
@@ -241,7 +241,7 @@ describe('virtual modules', function()
     )
 
     local out = project .. '-out/myplug.lua'
-    local result = run_ok { '-C', project, 'build', '--out', out, 'myplug' }
+    local result = run_ok { '-C', project, 'bundle', '--out', out, 'myplug' }
     assert.equal(result.modules, 1)
     assert.equal(load_bundle(out)().query, 'development contents\n')
 

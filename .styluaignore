@@ -1,3 +1,7 @@
 dist/
 lua/nvelope/vendor/
-*.types.lua
+
+# Written by `nvl build`.
+/lua/nvelope/dto/checks.lua
+/lua/nvelope/parser/ast.lua
+# End of `nvl build` outputs.

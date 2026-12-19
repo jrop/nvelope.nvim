@@ -1,3 +1,4 @@
+local files = require 'nvelope.files'
 local parser = require 'nvelope.parser'
 
 local M = {}
@@ -15,27 +16,6 @@ local function rules()
   }
 end
 
---- @param rel string a path relative to the project root
---- @return boolean
-local function is_own(rel)
-  return rel:match '%.lua$' ~= nil
-    and not rel:match '^lua/[^/]+/vendor/'
-    and not rel:match '^dist/'
-    and not rel:match '^%.'
-    and not rel:match '/%.'
-end
-
---- @param root string
---- @return string[]
-function M.files(root)
-  local found = {}
-  for rel, kind in vim.fs.dir(root, { depth = 100 }) do
-    if kind == 'file' and is_own(rel) then found[#found + 1] = rel end
-  end
-  table.sort(found)
-  return found
-end
-
 --- @param rel string
 --- @param line integer
 --- @param column integer
@@ -50,9 +30,9 @@ end
 --- @return string report one line per finding, then a summary
 --- @return integer count the number of findings
 function M.run(root)
-  local files = M.files(root)
+  local own = files.own_lua(root)
   local lines = {}
-  for _, rel in ipairs(files) do
+  for _, rel in ipairs(own) do
     local file = assert(io.open(vim.fs.joinpath(root, rel), 'rb'))
     local result = parser.parse(file:read '*a')
     file:close()
@@ -67,8 +47,8 @@ function M.run(root)
       end
     end
   end
-  local noun = #files == 1 and 'file' or 'files'
-  lines[#lines + 1] = ('%d findings in %d %s'):format(#lines, #files, noun)
+  local noun = #own == 1 and 'file' or 'files'
+  lines[#lines + 1] = ('%d findings in %d %s'):format(#lines, #own, noun)
   return table.concat(lines, '\n'), #lines - 1
 end
 

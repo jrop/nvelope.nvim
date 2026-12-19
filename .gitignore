@@ -1,4 +1,3 @@
 dist/
 *.aider*
-*.types.lua
 nvelope.local.json

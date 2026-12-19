@@ -35,7 +35,7 @@ describe('lowering', function()
   it('fails the build on a module that Lua 5.1 cannot express, naming the module', function()
     local root = h.fixture { ['entry.lua'] = 'do goto done end\n::done::\nreturn 1\n' }
     h.run_fail(
-      { 'build', '--root', root, '--out', root .. '-out/entry.lua', 'entry' },
+      { 'bundle', '--root', root, '--out', root .. '-out/entry.lua', 'entry' },
       'entry.lua: cannot compile: 1:4: Lua 5.1 has no goto'
     )
   end)

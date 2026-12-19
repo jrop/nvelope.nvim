@@ -47,7 +47,9 @@ describe('project files', function()
 
   it(
     'rejects a manifest that is not an object',
-    function() rejects({ ['nvelope.json'] = '"x"' }, '`(root)`: Expected table') end
+    function()
+      rejects({ ['nvelope.json'] = '"x"' }, 'nvelope.json: expected nvelope.dto.Manifest, got "x"')
+    end
   )
 
   it(
@@ -55,7 +57,7 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.json'] = manifest { ref = 'v1' } },
-        '`.dependencies["dep"].repo`: Expected string'
+        'nvelope.json: .dependencies.dep.repo: expected string, got nil'
       )
     end
   )
@@ -65,7 +67,7 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.json'] = manifest { repo = 'me/dep', reop = 'x' } },
-        '`.dependencies["dep"].reop`: Unexpected key'
+        'nvelope.json: .dependencies.dep.reop: unexpected key'
       )
     end
   )
@@ -75,7 +77,7 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.json'] = manifest { repo = 'me/dep', storage = 'fs' } },
-        '`.dependencies["dep"].storage`: Unexpected key'
+        'nvelope.json: .dependencies.dep.storage: unexpected key'
       )
     end
   )
@@ -85,7 +87,7 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.json'] = vim.json.encode { storage = 'zip', dependencies = {} } },
-        '`.storage`'
+        "nvelope.json: .storage: expected nvelope.dto.Storage ('bundle'|'fs'), got \"zip\""
       )
     end
   )
@@ -109,7 +111,7 @@ describe('project files', function()
     }
     local stderr = proc.stderr or ''
     assert.equal(proc.code, 1)
-    assert.contains(stderr, '`.dependencies["dep"].exclude`: Expected array')
+    assert.contains(stderr, 'nvelope.json: .dependencies.dep.exclude: expected string[], got "x"')
     assert.is_nil((stderr:find('alt', 1, true)), stderr)
   end)
 
@@ -118,7 +120,8 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.json'] = manifest(42) },
-        '`.dependencies["dep"]`: Expected string or table'
+        'nvelope.json: .dependencies.dep: expected nvelope.dto.ManifestDependency '
+          .. '(string|nvelope.dto.DependencyObject), got 42'
       )
     end
   )
@@ -145,7 +148,7 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.lock.json'] = lock { lock_version = 2 } },
-        'nvelope.lock.json: Validation failed'
+        'nvelope.lock.json: .lock_version: expected 1, got 2'
       )
     end
   )
@@ -155,15 +158,15 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.lock.json'] = lock { entry = { kind = 'commit' } } },
-        '`.dependencies["dep"].kind`: Expected one of'
+        "nvelope.lock.json: .dependencies.dep.kind: expected nvelope.dto.RefKind ('tag'|'branch'|'rev'), got \"commit\""
       )
     end
   )
 
-  it('rejects an unknown build option from the Lua API', function()
+  it('rejects an unknown bundle option from the Lua API', function()
     local root = fixture { ['entry.lua'] = 'return 1\n' }
-    local ok, err = pcall(load_module().build, { root = root, entry = 'entry', exlude = {} })
+    local ok, err = pcall(load_module().bundle, { root = root, entry = 'entry', exlude = {} })
     assert.equal(ok, false)
-    assert.contains(tostring(err), '`.exlude`: Unexpected key')
+    assert.contains(tostring(err), 'bundle options: .exlude: unexpected key')
   end)
 end)

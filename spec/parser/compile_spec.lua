@@ -4,6 +4,10 @@ local assert = Test.assert
 
 local M = require 'nvelope.parser'
 local lua51 = require 'spec.parser.lua51'
+if not lua51 then
+  Test.pending 'compile (Lua 5.1 is not installed)'
+  return
+end
 
 ---@param source string
 ---@return string

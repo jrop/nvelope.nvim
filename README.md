@@ -12,7 +12,7 @@ validates its configuration with guard.nvim:
 2. Your code loads it as `require '<your-plugin>.vendor.guard'`, so your users
    install only your plugin, and another plugin's copy of guard cannot replace
    yours.
-3. `nvl build` links your plugin's modules into one Lua file when you want to
+3. `nvl bundle` links your plugin's modules into one Lua file when you want to
    ship a single file, and the types stay visible to LuaLS and EmmyLua.
 
 `nvl init` starts a plugin with this set up: a spec that runs under a vendored
@@ -31,8 +31,15 @@ as `require` would, or a registry of lazy loaders when you name none.
 Nvelope also supplies virtual modules under `<name>.vendor.nvl.*`. `embed`
 reads a file from disk during development and embeds its contents in a
 production bundle. `build` reports development or production metadata,
-version, and commit. See [Stamp build metadata](docs/how-to.md#stamp-build-metadata)
-and [Embed a file in the bundle](docs/how-to.md#embed-a-file-in-the-bundle).
+version, and commit. `types` checks a value against a LuaCATS class at
+runtime. See [Stamp build metadata](docs/how-to.md#stamp-build-metadata),
+[Embed a file in the bundle](docs/how-to.md#embed-a-file-in-the-bundle), and
+[Check a value against its annotation](docs/how-to.md#check-a-value-against-its-annotation).
+
+`nvl build` runs each build script, a `<module>.build.lua` file, and writes
+the Lua source or data it returns to `<module>.lua`. A bundle folds each read
+of such data into a literal. See
+[Generate a module with a build script](docs/how-to.md#generate-a-module-with-a-build-script).
 
 ## Requirements
 
@@ -98,7 +105,7 @@ generated file. We will use the `nvl` command from `PATH`.
 2. Bundle the entry module:
 
    ```sh
-   nvl build demo
+   nvl bundle demo
    ```
 
    The output should look like:
@@ -133,7 +140,7 @@ generated file. We will use the `nvl` command from `PATH`.
 We have built a bundle from two modules and loaded it without installing the
 plugin.
 
-For a library with several entry points, run `nvl build` with no
+For a library with several entry points, run `nvl bundle` with no
 module to get a registry of every module instead; see
 [Bundle a library with several entry points](docs/how-to.md#bundle-a-library-with-several-entry-points).
 For a command-line tool, pass `--bin` to make the file executable. See

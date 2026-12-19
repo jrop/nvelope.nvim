@@ -4,6 +4,10 @@ local assert = Test.assert
 
 local M = require 'nvelope.parser'
 local lua51 = require 'spec.parser.lua51'
+if not lua51 then
+  pending 'fuzzing with mutated project sources (Lua 5.1 is not installed)'
+  return
+end
 
 local ROOT = vim.fn.fnamemodify(assert(debug.getinfo(1, 'S')).source:sub(2), ':p:h:h:h')
 local SEED = math.floor(tonumber(os.getenv 'FUZZ_SEED') or 1)

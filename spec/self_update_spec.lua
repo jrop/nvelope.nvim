@@ -10,7 +10,7 @@ after_each(h.remove_created)
 --- @param version string
 local function build_nvl(out, version)
   local proc = h.cli {
-    'build',
+    'bundle',
     '--bin',
     '--out',
     out,

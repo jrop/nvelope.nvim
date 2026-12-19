@@ -22,8 +22,8 @@ nvelope moves that work to the plugin's author. `nvl install` copies guard to
 pins its commit. Each plugin then loads `require '<plugin>.vendor.guard'`, so
 the two copies never meet, and the user installs one plugin with nothing else
 to resolve. The rest of nvelope serves the same author: `init` scaffolds the
-project, `update` and `outdated` keep its dependencies current, and `build`
-links it into one file.
+project, `update` and `outdated` keep its dependencies current, `build` runs
+its build scripts, and `bundle` links it into one file.
 
 ### How vendoring fits with vim.pack
 
@@ -349,7 +349,8 @@ bundled copy.
 Every bundled module passes through a short pipeline of transforms before it
 is emitted. Each transform, called a pass, takes the module's syntax tree and
 returns a new one. The passes are `--define`, virtual metadata, dead-code
-removal, virtual evaluation, and linking requires, in that order.
+removal, virtual evaluation, type name validation, and linking requires, in
+that order.
 
 ### Why a pass edits text
 
@@ -420,7 +421,7 @@ on the passes before it. An example of this is a development-only branch:
 
 The same order links a define value that contains `require 'dep'`. It is also
 why a defined value is inserted without parentheses wherever the syntax allows
-it: dead-code removal reads the literal itself. Virtual metadata runs before
+it: dead-code removal reads the literal itself. Constant folding runs before
 dead-code removal, so a branch chosen by `build.mode` disappears. Virtual
 evaluation runs after it, so a removed branch embeds no files. Require linking
 runs last, so the rewritten virtual require is not linked as a host module.
@@ -487,7 +488,8 @@ nvelope does not drop unused modules. See [`TODO.md`](../TODO.md).
 Some modules are supplied by nvelope rather than by a dependency. An example is
 `<name>.vendor.nvl.embed`, which makes a file available to source code and
 embeds its contents in a production build. `<name>.vendor.nvl.build` exposes
-the build mode, version, and commit.
+the build mode, version, and commit. `<name>.vendor.nvl.types` checks a value
+against a LuaCATS class.
 
 The development files at `lua/<name>/vendor/nvl/build.lua` and
 `lua/<name>/vendor/nvl/embed.lua` are real implementations, not no-ops. The
@@ -498,8 +500,9 @@ virtual module development file, and `vendor/.gitignore` ignores `/nvl/`, so
 no clone commits them.
 
 At build and install time, the transform resolves the virtual modules ahead of
-time. It replaces `build` fields with literals before dead-code removal, so a
-production branch selected by `build.mode` disappears. It replaces
+time. A bundle holds the `build` module as a module of constants, whose field
+reads become literals before dead-code removal, so a production branch
+selected by `build.mode` disappears. It replaces
 `embed.text('...')` with a single-line Lua string literal after dead-code
 removal. The generated development files are skipped during discovery, and an
 installed dependency carries the production values rather than a reference to
@@ -510,6 +513,63 @@ reserved module ids and literal uses are enough. The transform follows one
 local binding. `nvelope.parser` has scope analysis, so a later version can
 handle shadowing and reassignment with real lexical scope; see
 [`TODO.md`](../TODO.md).
+
+## Why types come from annotations
+
+A plugin already describes its options in LuaCATS annotations, because the
+editor reads them. A second description, such as a schema library, can drift
+from the annotations. The `types` virtual module therefore reads the
+annotations themselves, so the type the editor shows and the type the runtime
+checks are one text.
+
+The editor still needs to know what `check` returns. An example is
+`types.check(opts, 'myplugin.Opts')`: the generated module declares `check`
+with a generic parameter written in backticks, so the editor reads the string
+`'myplugin.Opts'` as the type of the result. No generated type file is needed.
+
+The development module reads the annotations lazily, on the first call, so a
+plugin that never checks a value pays nothing at load time. It reads them again
+for an unknown name, so a class added during a session is found.
+
+A bundle cannot read the source tree at runtime, so the annotations must
+mostly disappear at bundle time. Both modules therefore hold the same parts:
+the combinators, and a registry of checkers written with them. They differ in
+where the registry comes from. An example is `myplugin.Opts`:
+
+1. The development module reads the annotations, writes the checker source
+   `t.class('myplugin.Opts', { name = t.string() })`, and loads it.
+2. The bundle holds that same source as code, and no annotation reader.
+3. The bundle checks each name at bundle time, so a typo in a class name
+   fails the bundle instead of the first call. A name must be a literal, so
+   the bundle knows which checkers to carry.
+
+The checkers use the LuaCATS words, such as `t.optional` and `t.union`, so a
+reader of the bundle recognizes each annotation in its checker.
+
+## Why build scripts write files beside the source
+
+A module that is computed, such as a table derived from a schema, is
+otherwise written by hand or by a script that each project wires up itself.
+`nvl build` gives every project one place for such scripts: `x.build.lua`
+writes `x.lua`. The output is a plain module, so development, the editor, and
+the bundler all read it as they read any other module.
+
+The output is ignored by git by default, so a generated file does not show
+up in every diff. A project can still commit it, i.e. a plain `git clone` of
+a plugin then works without `nvl`. Committing is the choice: `build` never
+lists a tracked output in `.gitignore`, and `build --check` keeps a committed
+output current.
+
+A script that returns a table returns data, which the bundle can fold. An
+example is `limits.max`, read from a data module: the bundle replaces the
+read with its number, and dead-code removal can then drop a branch that
+tests it. The `build` virtual module uses the same path, as a data module of
+the mode, version, and commit.
+
+A script runs in a separate `nvim --clean`, so it cannot change the state of
+the `nvl` process, and its result passes back as data. It receives no
+arguments yet. A later version can pass a context without breaking a script
+that ignores it.
 
 ## Why type information survives
 
@@ -628,7 +688,7 @@ Files are shared, so `remove` cannot delete a dependency's files by name.
 Instead, every command that changes `vendor/` deletes each file there that no
 lock entry records. `vendor/` belongs to nvelope, so a file the lock does not
 name is a leftover, whether an older lock wrote it or someone put it there by
-hand. For the same reason, `build` refuses to bundle a tree that holds a
+hand. For the same reason, `bundle` refuses to bundle a tree that holds a
 leftover: a commit can carry one past every command that would delete it, as a
 merge can, and the bundle would otherwise ship it.
 
@@ -688,15 +748,19 @@ Every command trusts the manifest and lock values it reads, so both files are
 checked against a schema before any command uses them. An example of this is
 an object entry whose `exclude` is a string:
 
-1. Without a check, `build` would receive the string where it expects a list.
+1. Without a check, `bundle` would receive the string where it expects a list.
 2. The failure would then surface far from its cause, as an error about globs.
 3. With the check, the command stops at load time and names the field, i.e.,
-   `` `.dependencies["dep"].exclude`: Expected array ``.
+   `nvelope.json: .dependencies.dep.exclude: expected string[], got "x"`.
 
-The schemas live in `lua/nvelope/dto.lua` and are written with guard. guard
-also generates LuaCATS classes from the same schemas, so the shapes that are
-validated are exactly the shapes the type checker sees. The generated
-`dto.types.lua` is a build artifact; `mise run generate` creates it.
+The shapes are LuaCATS classes in `lua/nvelope/dto.lua`, so the shapes that
+are validated are exactly the shapes the type checker sees. The build script
+`dto/checks.build.lua` writes their checkers into `dto/checks.lua`, as a
+bundle writes the checkers of the `types` module. nvelope cannot use its own
+`types` virtual module here: `nvl install` writes that module's development
+file, and `install` must read the manifest first. The checkers are therefore
+committed, as `parser/ast.lua` is. A rule that a type cannot state, such as an
+alias listed in only one section, is a few lines of Lua after the check.
 
 The schemas describe only what is in the files. Splitting `repo@ref` and
 choosing a clone URL stay in `deps.lua`, because they turn a valid entry into a
@@ -733,12 +797,12 @@ Ignoring the directory instead would not work with emmylua_check. Its
 analysis, so a module that uses a vendored dependency's types would no longer
 find them.
 
-### Why `install` takes `build`'s arguments
+### Why `install` takes `bundle`'s arguments
 
-Vendoring a repository produces exactly what `nvl build` would produce
+Vendoring a repository produces exactly what `nvl bundle` would produce
 in a checkout of it, with the consumer's arguments. An example is
-`install jrop/args.nvim@v0.1.0 args`, which bundles like `build args` and so
-returns `args`, while `install jrop/args.nvim@v0.1.0` bundles like `build` and
+`install jrop/args.nvim@v0.1.0 args`, which bundles like `bundle args` and so
+returns `args`, while `install jrop/args.nvim@v0.1.0` bundles like `bundle` and
 so returns a registry. So there is one rule for what a bundle returns, and one
 set of options, whichever command builds it.
 
@@ -762,7 +826,7 @@ An example is guard.nvim, which vendors a test runner to run its own specs:
    `install` reads that list and leaves the file out instead.
 
 So `install` reads two fields of the dependency's manifest: `dev_dependencies`,
-and `name`, which locates `lua/<name>/vendor/`. A plain `build` of the project
+and `name`, which locates `lua/<name>/vendor/`. A plain `bundle` of the project
 leaves out the same files, so an author's release and a consumer's vendored
 copy of one commit contain the same modules.
 
@@ -785,7 +849,7 @@ resolve that one entry again, while every other entry is left alone.
 
 The lock records the commit that was built and the file's `sha256`. So a
 missing file is restored by rebuilding that commit, not the tag or branch, and a
-moved tag or an advanced branch cannot change what comes back. When every hash
+moved tag or an advanced branch cannot change the source that comes back. When every hash
 already matches, `install` runs no git command at all, so it is fast and works
 offline.
 
@@ -807,18 +871,32 @@ repo where another dependency vendors it, and the project gets one copy of the
 code under test, not two.
 
 The vendored files are the one thing an override changes in the tree, and git
-tracks them. So `build` and `install --frozen` refuse to run while an override
+tracks them. So `bundle` and `install --frozen` refuse to run while an override
 is in place, and a release or CI run cannot ship code that the lock does not
-record. `build --force` is the explicit exception for a local build.
+record. `bundle --force` is the explicit exception for a local bundle.
 
-### Why the lock records `built_with`
+### Why the lock pins the source, not the bytes
 
-A dependency is built on your machine, so its hash only means something if a
-build is reproducible. Discovery sorts its files, and the bundle records no
-path, so the same commit produces the same bytes from any temporary directory.
-A newer nvelope may still emit slightly different bytes, so the lock
-records the version that built them. A restore that fails its hash check then
-names both versions, rather than reporting a bare mismatch.
+A lock entry records the commit that was built and the hashes of what that
+build wrote. The commit decides what to build. The hashes only witness the
+last build, and they catch a hand edit to a vendored file without a rebuild.
+
+A restore rebuilds the locked commit and accepts the bytes it gets. An
+example is a newer nvelope that formats its output differently:
+
+1. The lock records the hash of a bundle that nvelope 0.6.6 built.
+2. A fresh clone with nvelope 0.6.7 restores the git-ignored dev dependency.
+3. The same commit gives other bytes, so the hash no longer matches.
+
+If the hash had to match, every nvelope upgrade would break every lock. So the
+restore writes the new bytes, and a plain `install` records their hashes and
+`built_with`. `install --frozen` leaves the lock as it is. A committed
+dependency is not rebuilt at all while its files match, so the bytes in git
+are the bytes that ship.
+
+The cost is that two machines can restore an ignored dev dependency to
+different bytes from one commit, when they run different nvelope versions.
+The source is the same, and only the build differs.
 
 ## Dogfooding the argument parser
 

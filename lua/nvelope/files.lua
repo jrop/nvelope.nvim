@@ -26,6 +26,29 @@ function M.write(path, content)
   f:close()
 end
 
+--- @param rel string a path relative to the project root
+--- @return boolean
+local function is_own(rel)
+  return rel:match '%.lua$' ~= nil
+    and not rel:match '^lua/[^/]+/vendor/'
+    and not rel:match '^dist/'
+    and not rel:match '^%.'
+    and not rel:match '/%.'
+end
+
+--- The project's own Lua files, relative to `root` and sorted: every file
+--- except `lua/<name>/vendor/`, `dist/`, and hidden folders.
+--- @param root string
+--- @return string[]
+function M.own_lua(root)
+  local found = {}
+  for rel, kind in vim.fs.dir(root, { depth = 100 }) do
+    if kind == 'file' and is_own(rel) then found[#found + 1] = rel end
+  end
+  table.sort(found)
+  return found
+end
+
 --- `vim.json.encode` escapes `/` on every supported Neovim, which turns each URL
 --- in a hand-edited manifest into `https:\/\/...`, so strings are escaped here.
 --- @param s string

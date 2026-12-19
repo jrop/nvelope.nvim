@@ -302,7 +302,7 @@ describe('fs storage', function()
     vim.fn.mkdir(vim.fs.dirname(stray), 'p')
     vim.fn.writefile({ 'return "old"' }, stray)
 
-    local proc = cli { '-C', project, 'build', 'myplug', '--out', project .. '/dist/myplug.lua' }
+    local proc = cli { '-C', project, 'bundle', 'myplug', '--out', project .. '/dist/myplug.lua' }
 
     assert.not_equal(proc.code, 0)
     assert.contains(proc.stderr or '', 'lua/myplug/vendor/stale/old.lua')
@@ -320,7 +320,7 @@ describe('fs storage', function()
     vim.fn.writefile({ 'return "old"' }, stray)
     local out = project .. '/dist/myplug.lua'
 
-    local proc = cli { '-C', project, 'build', 'myplug', '--out', out, '--force' }
+    local proc = cli { '-C', project, 'bundle', 'myplug', '--out', out, '--force' }
 
     assert.equal(proc.code, 0, proc.stderr)
     assert.ok(vim.uv.fs_stat(out))
@@ -332,7 +332,7 @@ describe('fs storage', function()
       ['lua/myplug/vendor/mine.lua'] = 'return "mine"\n',
     }
 
-    local proc = cli { '-C', project, 'build', 'myplug', '--out', project .. '/dist/myplug.lua' }
+    local proc = cli { '-C', project, 'bundle', 'myplug', '--out', project .. '/dist/myplug.lua' }
 
     assert.equal(proc.code, 0, proc.stderr)
   end)
@@ -402,7 +402,7 @@ describe('fs storage', function()
     install(project, { dep.url .. '@v1.0.0', 'dep' })
     local out = project .. '-out/myplug.lua'
 
-    run_ok { '-C', project, 'build', '--out', out, 'myplug' }
+    run_ok { '-C', project, 'bundle', '--out', out, 'myplug' }
 
     assert.deep_equal(load_bundle(out)(), {})
   end)
@@ -416,7 +416,7 @@ describe('fs storage', function()
     install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
     local out = project .. '-out/myplug.lua'
 
-    local result = run_ok { '-C', project, 'build', '--out', out }
+    local result = run_ok { '-C', project, 'bundle', '--out', out }
 
     local registry = load_bundle(out)()
     assert.equal(type(registry['myplug.vendor.dep']), 'function')
@@ -739,12 +739,12 @@ describe('nvelope.local.json', function()
     override(project, { dep = '../' .. vim.fs.basename(dep_dir) })
     install(project, {})
 
-    local proc = cli { '-C', project, 'build', 'myplug', '--out', project .. '/dist/myplug.lua' }
+    local proc = cli { '-C', project, 'bundle', 'myplug', '--out', project .. '/dist/myplug.lua' }
 
     assert.equal(proc.code, 1, proc.stdout)
     assert.contains(
       proc.stderr or '',
-      'nvelope.local.json overrides dep; run `nvl unlink <alias>` for each before you build'
+      'nvelope.local.json overrides dep; run `nvl unlink <alias>` for each before you bundle'
     )
     assert.equal(vim.uv.fs_stat(project .. '/dist/myplug.lua'), nil)
   end)
@@ -757,7 +757,7 @@ describe('nvelope.local.json', function()
     install(project, {})
     local out = project .. '/dist/myplug.lua'
 
-    local proc = cli { '-C', project, 'build', 'myplug', '--out', out, '--force' }
+    local proc = cli { '-C', project, 'bundle', 'myplug', '--out', out, '--force' }
 
     assert.equal(proc.code, 0, proc.stderr)
     assert.equal(load_bundle(out)().util.edited, true)

@@ -71,52 +71,6 @@ end
 
 --- @param tree nvelope.transform.Tree
 --- @return nvelope.transform.Tree
-function M.before_dead_code(tree)
-  local found = bindings(tree, 'build')
-  if #found == 0 then return tree end
-
-  local info = tree.build.virtual_build
-  --- @type table<string, string>
-  local fields = {
-    mode = quote(info.mode),
-    version = quote(info.version),
-    commit = quote(info.commit),
-  }
-  --- @type table<string, boolean>
-  local aliases = {}
-  --- @type nvelope.transform.Replacement[]
-  local replacements = {}
-  for _, binding in ipairs(found) do
-    aliases[binding.alias] = true
-    replacements[#replacements + 1] = {
-      node = binding.call,
-      text = ('{ mode = %s, version = %s, commit = %s }'):format(
-        fields.mode,
-        fields.version,
-        fields.commit
-      ),
-    }
-  end
-  parser.visit(tree.chunk, {
-    OperatorExpr = function(node)
-      local alias, field = field_read(node)
-      if not alias or not aliases[alias] then return nil end
-      local text = fields[field]
-      if not text then
-        fail(tree, node, ("virtual module 'build' has no field %s"):format(field))
-      end
-      if tree:is_assignment_target(node) then
-        fail(tree, node, "cannot assign to virtual module 'build'")
-      end
-      replacements[#replacements + 1] = { node = node, text = text }
-      return nil
-    end,
-  })
-  return tree:replace(replacements)
-end
-
---- @param tree nvelope.transform.Tree
---- @return nvelope.transform.Tree
 function M.after_dead_code(tree)
   local found = bindings(tree, 'embed')
   if #found == 0 then return tree end
@@ -158,6 +112,50 @@ function M.after_dead_code(tree)
     end,
   })
   return tree:replace(replacements)
+end
+
+--- @type table<string, true>
+local TYPES_FUNCTIONS = { check = true }
+
+--- Check that each class a types module call names can be checked. The calls
+--- themselves stay, and link to the types module the build adds.
+--- @param tree nvelope.transform.Tree
+--- @return nvelope.transform.Tree
+function M.types(tree)
+  local found = bindings(tree, 'types')
+  if #found == 0 then return tree end
+  local problems = assert(tree.build.types, 'a types module is required but the build has none')
+
+  --- @type table<string, boolean>
+  local aliases = {}
+  for _, binding in ipairs(found) do
+    aliases[binding.alias] = true
+  end
+  parser.visit(tree.chunk, {
+    OperatorExpr = function(node)
+      local alias, field = field_read(node)
+      if not alias or not aliases[alias] then return nil end
+      if not TYPES_FUNCTIONS[field] then
+        fail(tree, node, ("virtual module 'types' has no function %s"):format(field))
+      end
+      local call = tree:parent(node)
+      if not call or call.kind ~= 'OperatorExpr' or call.left ~= node or not call.arguments then
+        return nil
+      end
+      local name = (call.arguments --[[@as Expression[] ]])[2]
+      local known, class = false, nil
+      if name and name.kind == 'StringExpr' then
+        known, class = tree:literal(name)
+      end
+      if not known or type(class) ~= 'string' then
+        fail(tree, call, 'types.check takes a literal class name in a bundle')
+      end
+      local problem = problems[class]
+      if problem then fail(tree, call, problem) end
+      return nil
+    end,
+  })
+  return tree
 end
 
 return M

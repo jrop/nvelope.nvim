@@ -146,6 +146,16 @@ describe('init', function()
     assert.equal(proc.code, 0, proc.stderr)
   end)
 
+  it('has lua-language-server read the build outputs git ignores, but not dist', function()
+    local dir = project_dir 'foo.nvim'
+    assert.equal(init(dir).code, 0)
+
+    local luarc = vim.json.decode(slurp(dir .. '/.luarc.json'))
+
+    assert.equal(luarc['workspace.useGitIgnore'], false)
+    assert.deep_equal(luarc['workspace.ignoreDir'], { 'dist', '.git' })
+  end)
+
   it('leaves a project inside a git work tree to that repository', function()
     local parent = fixture {}
     run_in(parent, { 'git', 'init', '-q' })

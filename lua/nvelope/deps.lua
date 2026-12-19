@@ -3,6 +3,7 @@
 --- default) or as one bundle, and the manifest and lock record what was asked
 --- for and what it resolved to.
 local build = require 'nvelope.build'
+local bundle = require 'nvelope.bundle'
 local dto = require 'nvelope.dto'
 local files = require 'nvelope.files'
 local git = require 'nvelope.git'
@@ -250,7 +251,7 @@ local function read_manifest(dir)
     die(('%s has merge conflicts; resolve them first'):format(path))
   end
   local manifest = content and files.decode_json(content, path) or {}
-  return dto.check(dto.Manifest, manifest, path) --[[@as nvelope.dto.Manifest]]
+  return dto.manifest(manifest, path)
 end
 
 --- The project's module root is `lua/<name>/`: the manifest's `name`, else the
@@ -260,7 +261,7 @@ end
 --- @return string
 local function module_name(manifest, dir)
   local hint = ('add "name" to %s'):format(in_project(dir, MANIFEST))
-  return manifest.name or build.package_name(in_project(dir, 'lua'), hint)
+  return manifest.name or bundle.package_name(in_project(dir, 'lua'), hint)
 end
 
 --- The package name the cwd's project declares, which every module of a build
@@ -289,7 +290,7 @@ end
 --- @return nvelope.dto.Lock
 local function check_lock(content, path)
   local lock = content and files.decode_json(content, path) or { lock_version = LOCK_VERSION }
-  return dto.check(dto.Lock, lock, path) --[[@as nvelope.dto.Lock]]
+  return dto.lock(lock, path)
 end
 
 --- @param dir string?
@@ -319,7 +320,7 @@ end
 local function read_local_manifest()
   local content = files.read(LOCAL_MANIFEST)
   local overrides = content and files.decode_json(content, LOCAL_MANIFEST) or {}
-  return dto.check(dto.Manifest, overrides, LOCAL_MANIFEST) --[[@as nvelope.dto.Manifest]]
+  return dto.manifest(overrides, LOCAL_MANIFEST)
 end
 
 --- @param manifest nvelope.dto.Manifest
@@ -525,7 +526,7 @@ local function add_subtree(tree, alias, node, below)
   end
 end
 
---- Check out `ref` and build it exactly as `nvl build` would in that
+--- Check out `ref` and build it exactly as `nvl bundle` would in that
 --- checkout, with the consumer's settings as its arguments. Of the
 --- dependency's own `nvelope.json`, only its dev dependencies are read for
 --- the build, so any Lua repository can be vendored; its runtime dependencies
@@ -544,7 +545,7 @@ local function build_from_source(dep, kind, ref, alias)
   -- The checkout and output are removed whether or not the build succeeds.
   local ok, built = pcall(function()
     local commit = git.checkout(dep.url, kind, ref, checkout)
-    local root = checkout .. '/' .. (dep.root or build.DEFAULT_ROOT)
+    local root = checkout .. '/' .. (dep.root or bundle.DEFAULT_ROOT)
     local exclude = vim.list_extend(M.dev_excludes(root, checkout), dep.exclude or {})
     local tree = {}
     if vim.uv.fs_stat(project_file(checkout, MANIFEST)) then
@@ -554,7 +555,7 @@ local function build_from_source(dep, kind, ref, alias)
         if entry then add_subtree(tree, name, entry, entry.dependencies) end
       end
     end
-    build.build {
+    bundle.bundle {
       entry = dep.entry,
       root = root,
       exclude = exclude,
@@ -563,7 +564,7 @@ local function build_from_source(dep, kind, ref, alias)
     }
     local name = alias
       or dep.entry and dep.entry:match '^[^.]+'
-      or build.package_name(root, 'pass an entry or --as')
+      or bundle.package_name(root, 'pass an entry or --as')
     -- build either wrote `out` or raised, so the file is there to read.
     local bundle = files.read(out) --[[@as string]]
     return { content = VENDORED_HEADER .. bundle, alias = name, commit = commit, tree = tree }
@@ -641,7 +642,7 @@ end
 --- @param overrides nvelope.deps.Overrides
 --- @return nvelope.deps.FsBuild
 function link_fs(dep, dir, commit, alias, overrides)
-  local root = dir .. '/' .. (dep.root or build.DEFAULT_ROOT)
+  local root = dir .. '/' .. (dep.root or bundle.DEFAULT_ROOT)
   local modules, extern, tree = {}, {}, {}
   local exclude = vim.deepcopy(dep.exclude or {})
   if vim.uv.fs_stat(project_file(dir, MANIFEST)) then
@@ -672,7 +673,7 @@ function link_fs(dep, dir, commit, alias, overrides)
 
   local url = canonical_url(dep.url)
   local folder = registry.folder(url, commit)
-  local linked = build.link {
+  local linked = bundle.link {
     root = root,
     exclude = exclude,
     entry = dep.entry,
@@ -699,7 +700,7 @@ function link_fs(dep, dir, commit, alias, overrides)
     tree = tree,
     alias = alias
       or dep.entry and dep.entry:match '^[^.]+'
-      or build.package_name(root, 'pass an entry or --as'),
+      or bundle.package_name(root, 'pass an entry or --as'),
   }
 end
 
@@ -835,12 +836,35 @@ local function affected_by_override(project, dep, entry)
   return false
 end
 
+--- Write each virtual module's development file that differs from its file.
+--- @param project nvelope.deps.Project
+--- @return string[] kinds the kinds of the files written
+local function write_dev_files(project)
+  local written = {}
+  local contents = virtual.dev_files(project_name(project))
+  for _, path in ipairs(sorted_keys(contents)) do
+    if files.read(path) ~= contents[path] then
+      files.write(path, contents[path])
+      written[#written + 1] = path:match '([^/]+)%.lua$'
+    end
+  end
+  return written
+end
+
+--- Write the virtual modules' development files of the cwd's project, and
+--- return the kinds written. A tree without a manifest gets none.
+--- @return string[]
+function M.write_dev_files()
+  if not files.read(MANIFEST) then return {} end
+  return write_dev_files(load_project())
+end
+
 --- @param project nvelope.deps.Project
 --- @return string[] aliases the overrides rebuilt
 --- @return string[] kinds of restored virtual modules
 local function finish_vendor_change(project)
   local deps = dependencies(project.manifest)
-  local written, aliases, restored = {}, {}, {}
+  local written, aliases = {}, {}
   for _, alias in ipairs(sorted_keys(deps)) do
     local dep, entry = deps[alias], project.lock.dependencies[alias]
     if affected_by_override(project, dep, entry) then
@@ -855,17 +879,9 @@ local function finish_vendor_change(project)
       aliases[#aliases + 1] = alias
     end
   end
-  local virtual_files = virtual.dev_files(project_name(project))
-  for _, path in ipairs(sorted_keys(virtual_files)) do
-    local content = virtual_files[path]
-    if files.read(path) ~= content then
-      files.write(path, content)
-      restored[#restored + 1] = path:match '([^/]+)%.lua$'
-    end
-  end
   collect_garbage(project, written)
   save_project(project)
-  return aliases, restored
+  return aliases, write_dev_files(project)
 end
 
 --- Resolve and build `dep`, and record the result in both files. A file the
@@ -924,31 +940,29 @@ local function add(project, dep, alias, force, commit)
 end
 
 --- Rebuild the locked commit, not the ref, so a moved tag or an advanced
---- branch cannot change what is restored. The bytes only match under the
---- nvelope version that built them, so a mismatch names both versions.
+--- branch cannot change what is restored. The lock pins the source, so the
+--- rebuilt bytes may differ from the recorded hashes, which only witness the
+--- last build: a newer nvelope can emit other bytes from the same commit.
 --- @param dep nvelope.deps.Dependency
 --- @param alias string
---- @param entry nvelope.dto.LockEntry
+--- @param entry nvelope.dto.LockEntry updated to witness this build when `record`
 --- @param path string
 --- @param name string the project's module root
-local function restore(dep, alias, entry, path, name)
-  local why = ''
-  if entry.built_with ~= version then
-    why = (' (locked with nvelope %s, rebuilt with %s)'):format(entry.built_with, version)
-  end
+--- @param record boolean
+local function restore(dep, alias, entry, path, name, record)
   if entry.files then
     local contents = fs_layout(name, build_fs(dep, 'rev', entry.commit, alias, {}))
-    if not vim.deep_equal(hashes(contents), entry.files) then
-      die(('%s at %s no longer matches its locked files%s'):format(dep.repo, entry.commit, why))
-    end
     write_all(contents)
+    if record then
+      entry.files, entry.built_with = hashes(contents), version
+    end
     return
   end
   local content = build_from_source(dep, 'rev', entry.commit, alias)
-  if vim.fn.sha256(content) ~= entry.sha256 then
-    die(('%s at %s no longer matches its locked sha256%s'):format(dep.repo, entry.commit, why))
-  end
   files.write(path, content)
+  if record then
+    entry.sha256, entry.built_with = vim.fn.sha256(content), version
+  end
 end
 
 --- @class nvelope.deps.InstallOptions: nvelope.dto.BuildSettings
@@ -1273,7 +1287,8 @@ function M.sync(opts)
       if step.action == 'resolve' then
         add(project, dep, alias, opts and opts.force)
       else
-        restore(dep, alias, project.lock.dependencies[alias], path, project_name(project))
+        local entry = project.lock.dependencies[alias]
+        restore(dep, alias, entry, path, project_name(project), not (opts and opts.frozen))
       end
     end
     changes[#changes + 1] = done[step.action] .. ' ' .. alias
@@ -1286,6 +1301,7 @@ function M.sync(opts)
   for _, kind in ipairs(restored) do
     changes[#changes + 1] = 'restored virtual module ' .. kind
   end
+  vim.list_extend(changes, build.run('.', { frozen = opts and opts.frozen }))
   local name = project_name(project)
   local vendor_dir = registry_of(name)
   local tracked = git.tracked_ignored(vendor_dir)

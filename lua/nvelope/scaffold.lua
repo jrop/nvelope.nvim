@@ -198,6 +198,16 @@ enabled = true
 }
 ]=],
 
+  -- lua-language-server skips the files git ignores, which hides the outputs
+  -- `nvl build` writes and the vendored dependencies.
+  ['.luarc.json'] = [=[
+{
+  "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+  "workspace.useGitIgnore": false,
+  "workspace.ignoreDir": ["dist", ".git"]
+}
+]=],
+
   ['lua/@NAME@.lua'] = [=[
 local M = {}
 

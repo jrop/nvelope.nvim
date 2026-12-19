@@ -1,6 +1,6 @@
 #!/usr/bin/env -S nvim --clean -l
 -- vim: set ft=lua:
--- nvl: build a single-file Lua bundle from lua/**/*.lua, and vendor
+-- nvl: bundle lua/**/*.lua into a single Lua file, and vendor
 -- git dependencies as bundles built from source.
 --
 -- Resolvable `require` calls are linked directly to the bundled module
@@ -30,20 +30,22 @@ end
 
 local args = require 'nvelope.vendor.args'
 local build = require 'nvelope.build'
+local bundle = require 'nvelope.bundle'
 local deps = require 'nvelope.deps'
 local lint = require 'nvelope.lint'
 local scaffold = require 'nvelope.scaffold'
 local self_update = require 'nvelope.self_update'
 local version = require 'nvelope.version'
 
-local M = { build = build.build }
+local M = { bundle = bundle.bundle }
 
 local USAGE = [[
 Usage: nvl <command> [options]
 
 Commands:
   init [<name>]      Scaffold a project in the current directory
-  build [<entry>]    Bundle a source tree into one Lua file
+  build              Run the build scripts (*.build.lua)
+  bundle [<entry>]   Bundle a source tree into one Lua file
   install [<spec>]   Vendor a dependency, or sync lua/<name>/vendor/
   remove <alias>     Delete a vendored dependency
   link <alias> <spec>
@@ -132,6 +134,37 @@ Options:
   },
 
   build = {
+    options = { ['--check'] = 'boolean' },
+    usage = [[
+Usage: nvl build [options]
+
+Runs every build script, a file named <module>.build.lua, and writes its
+result to <module>.lua beside it. A string result is Lua source, and a table
+result is data, written as `return <table>`. The project's .gitignore lists
+each output that git does not track, so commit an output with `git add -f`
+to keep it in the repository.
+
+Options:
+  --check            Fail when an output is stale, and write nothing
+  -h, --help         Show this help
+]],
+    run = function(parsed)
+      if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
+      if parsed['--check'] then
+        local stale = build.check '.'
+        if #stale > 0 then die(table.concat(stale, '\nnvl: ')) end
+        return 'build outputs are up to date'
+      end
+      local lines = build.run '.'
+      for _, kind in ipairs(deps.write_dev_files()) do
+        lines[#lines + 1] = 'wrote virtual module ' .. kind
+      end
+      if #lines == 0 then return 'build outputs are up to date' end
+      return table.concat(lines, '\n')
+    end,
+  },
+
+  bundle = {
     options = {
       ['--root'] = 'string',
       ['--out'] = 'string',
@@ -141,7 +174,7 @@ Options:
       ['--force'] = 'boolean',
     },
     usage = [[
-Usage: nvl build [<entry>] [options]
+Usage: nvl bundle [<entry>] [options]
 
 The bundle returns the module <entry>, like `require '<entry>'` would. With
 no <entry>, it returns a registry of lazy loaders, one per module.
@@ -154,13 +187,13 @@ Options:
   --bin              Make an executable (needs <entry>)
   --define <k>=<v>   Replace each read of the global name or dotted path <k>
                      with the Lua expression <v> (repeatable)
-  --force            Build even with local overrides or stray files in vendor/
+  --force            Bundle even with local overrides or stray files in vendor/
   -h, --help         Show this help
 
 Examples:
-  nvl build myplugin
-  nvl build myplugin --exclude '**/_test/**'
-  nvl build myplugin --define 'vim.g.myplugin_env="production"'
+  nvl bundle myplugin
+  nvl bundle myplugin --exclude '**/_test/**'
+  nvl bundle myplugin --define 'vim.g.myplugin_env="production"'
 ]],
     run = function(parsed)
       local entry = parsed._[1]
@@ -174,7 +207,7 @@ Examples:
         local overridden = deps.overridden()
         if #overridden > 0 then
           die(
-            ('nvelope.local.json overrides %s; run `nvl unlink <alias>` for each before you build, or pass --force'):format(
+            ('nvelope.local.json overrides %s; run `nvl unlink <alias>` for each before you bundle, or pass --force'):format(
               table.concat(overridden, ', ')
             )
           )
@@ -188,9 +221,9 @@ Examples:
           )
         end
       end
-      local root = parsed['--root'] or build.DEFAULT_ROOT
+      local root = parsed['--root'] or bundle.DEFAULT_ROOT
       local exclude = vim.list_extend(deps.dev_excludes(root), parsed['--exclude'] or {})
-      local result = build.build {
+      local result = bundle.bundle {
         entry = entry,
         root = root,
         out = parsed['--out'],
@@ -227,7 +260,7 @@ A <spec> is a git repository with an optional ref, built from source:
 A <ref> is a tag, a branch, or a full commit SHA; a tag wins over a branch of
 the same name. Without one, the newest stable tag (vX.Y.Z or X.Y.Z) is used.
 
-The repository is built as `nvl build [<entry>]` would build it, so
+The repository is bundled as `nvl bundle [<entry>]` would bundle it, so
 <entry>, --root, and --exclude mean what they mean there, and
 nvelope.json records them.
 
@@ -461,7 +494,7 @@ local function exit_error(err)
 end
 
 -- Process boundary: parse argv, run one command, and turn its result into
--- stdout, stderr, and an exit status. `build` is the only public function.
+-- stdout, stderr, and an exit status. `bundle` is the only public function.
 local function main(argv)
   local parse_ok, parsed = pcall(args.parse, ARGS_SPEC, argv)
   if not parse_ok then exit_error('nvl: ' .. tostring(parsed)) end
@@ -494,7 +527,7 @@ local function main(argv)
       io.stdout:write(USAGE)
       return
     end
-    exit_error 'nvl: missing command (for example: nvl build myplugin)'
+    exit_error 'nvl: missing command (for example: nvl bundle myplugin)'
   end
   --- @cast command string
   --- @cast opts table

@@ -71,13 +71,13 @@ For development, install the pinned tools as described in
 To bundle another project from a checkout, point Neovim at the script:
 
 ```sh
-nvim --clean -l /path/to/nvelope/lua/nvelope.lua build myplugin
+nvim --clean -l /path/to/nvelope/lua/nvelope.lua bundle myplugin
 ```
 
 The script is executable, so the direct form also works:
 
 ```sh
-./lua/nvelope.lua build myplugin
+./lua/nvelope.lua bundle myplugin
 ```
 
 ### As a vendored file
@@ -111,7 +111,7 @@ against other Neovim versions, edit `nvim_versions` under `[vars]` in
 From the root of the plugin you want to bundle:
 
 ```sh
-nvl build myplugin
+nvl bundle myplugin
 ```
 
 With the default options, this scans `lua/` and writes `dist/myplugin.lua`,
@@ -131,7 +131,7 @@ cp dist/myplugin.lua ~/.local/share/nvim/site/lua/myplugin.lua
 To use a different module, source root, or output path:
 
 ```sh
-nvl build entry --root src --out build/entry.lua
+nvl bundle entry --root src --out build/entry.lua
 ```
 
 ## Bundle a library with several entry points
@@ -139,7 +139,7 @@ nvl build entry --root src --out build/entry.lua
 Leave out the module name:
 
 ```sh
-nvl build
+nvl bundle
 ```
 
 The output is named after the one package under `lua/`, such as
@@ -160,7 +160,7 @@ Pass `--bin` when the bundle is a program rather than a library. An example is
 a command-line tool whose entry exports `main`:
 
 ```sh
-nvl build mycli --bin --out dist/mycli
+nvl bundle mycli --bin --out dist/mycli
 ./dist/mycli --help
 ```
 
@@ -175,7 +175,7 @@ file returns the entry's exports without running its main path.
 Repeat `--exclude` for each path pattern you want to skip:
 
 ```sh
-nvl build myplugin \
+nvl bundle myplugin \
   --exclude '**/_test/**' \
   --exclude '**/vendor/**'
 ```
@@ -194,7 +194,7 @@ return vim.g.myplugin_env or 'development'
 ```
 
 ```sh
-nvl build myplugin --define 'vim.g.myplugin_env="production"'
+nvl bundle myplugin --define 'vim.g.myplugin_env="production"'
 ```
 
 The source keeps working unbundled, where the module returns `'development'`,
@@ -211,6 +211,36 @@ end
  The value is
 Lua code, so a string needs its own quotes. See
 [Defines](reference.md#defines) for every rule.
+
+## Generate a module with a build script
+
+Write a script named after the module it makes, with `.build.lua` in place
+of `.lua`. It returns the module's data as a table, or its source as a string:
+
+```lua
+-- lua/myplugin/colors.build.lua
+local colors = {}
+for _, name in ipairs { 'red', 'green', 'blue' } do
+  colors[name] = vim.api.nvim_get_color_by_name(name)
+end
+return colors
+```
+
+1. Run `nvl build`. It writes `lua/myplugin/colors.lua`, which returns the
+   table, and lists the file in the project's `.gitignore`, and in its
+   `.styluaignore` when it has one.
+2. Require the module as usual: `require 'myplugin.colors'`.
+3. Run `nvl bundle myplugin`. It runs the scripts first, and each read such
+   as `colors.red` becomes a number in the bundle.
+
+The script runs in its own `nvim --clean -l`, in the project directory, so it
+can require the project's modules and read its files.
+
+To commit the output, so that a plain `git clone` has it, add it with
+`git add -f lua/myplugin/colors.lua`. `nvl build` then leaves it out of
+`.gitignore`. In CI, run `nvl build --check`, which fails when a committed
+output differs from what its script returns. See [`build`](reference.md#build)
+for every rule.
 
 ## Stamp build metadata
 
@@ -262,7 +292,7 @@ under `lua/myplugin/vendor/nvl/`, including `embed.lua`. Source tests and
 Neovim sessions that load the project from `lua/` read
 `queries/highlights.scm` from disk.
 
-`nvl build myplugin` reads the file at build time and replaces the call with a
+`nvl bundle myplugin` reads the file at build time and replaces the call with a
 string literal. The resulting bundle needs no query file at runtime. The same
 happens when another project runs `nvl install` on a dependency that uses the
 module.
@@ -272,15 +302,55 @@ generated development files are listed under `/nvl/` in `vendor/.gitignore`,
 so git never tracks them. See
 [Virtual modules](reference.md#virtual-modules) for details.
 
+## Check a value against its annotation
+
+Use the virtual module `<name>.vendor.nvl.types` to check a value against a
+LuaCATS class at runtime. The annotation is the only definition of the type:
+
+```lua
+-- lua/myplugin/init.lua
+--- @class (exact) myplugin.Opts
+--- @field name string
+--- @field mode? 'n'|'v'
+
+local types = require 'myplugin.vendor.nvl.types'
+
+local M = {}
+
+function M.setup(opts)
+  opts = types.check(opts, 'myplugin.Opts')
+  return opts.name
+end
+
+return M
+```
+
+1. Run `nvl install` once so nvelope generates `lua/myplugin/vendor/nvl/types.lua`.
+2. Call `types.check(value, name)` where a value enters from outside. It
+   returns the value, and the editor types the result as `myplugin.Opts`.
+   Pass a third argument, such as `'setup opts'`, to name the value in the
+   error in place of the class.
+
+A call with a bad value raises an error such as:
+
+```text
+lua/myplugin/init.lua:11: myplugin.Opts: .name: expected string, got 1
+```
+
+`nvl bundle myplugin` adds a checker for each class that a call names to the
+bundle. It fails when the name is not a literal string, or names a class or
+alias it cannot check. See
+[Virtual modules](reference.md#types) for the supported annotations.
+
 ## Use the bundler from Lua
 
 When the repository's `lua/` directory is on `package.path`, require the module
-and call `build`:
+and call `bundle`:
 
 ```lua
 local Nvelope = require 'nvelope'
 
-local result = Nvelope.build {
+local result = Nvelope.bundle {
   entry = 'myplugin',
   root = 'lua',
   out = 'dist/myplugin.lua',
@@ -293,7 +363,7 @@ local result = Nvelope.build {
 -- }
 ```
 
-`build` raises on failure. The process boundary around it is private; the
+`bundle` raises on failure. The process boundary around it is private; the
 script and `--bin` bundles are the supported ways to get the printed summary,
 stderr errors, and exit status 1 on failure. See the
 [Programmatic API](reference.md#programmatic-api).
@@ -358,7 +428,7 @@ manifest lists it under `dev_dependencies`. Run it on your specs:
 nvim --clean -l lua/myplugin/vendor/test.lua spec/a_spec.lua
 ```
 
-`nvl build` leaves the file out of your bundle, and a project that
+`nvl bundle` leaves the file out of your bundle, and a project that
 vendors yours leaves it out of its copy. git ignores it too, so after cloning
 the project, run `nvl install` once to restore it; in CI, run
 `nvl install --frozen`, which restores it and fails if any tracked file differs
@@ -377,7 +447,7 @@ nvl install owner/dep.nvim@3f9c2e1d4b6a8c0e2f4a6b8d0c2e4f6a8b0d2c4e
 `update` moves a branch to its current head, and leaves a SHA where it is.
 
 When the repository keeps its modules outside `lua/`, or ships files you don't
-want, pass the same options `build` takes:
+want, pass the same options `bundle` takes:
 
 ```sh
 nvl install owner/dep.nvim@main dep --root src --exclude '**/_test/**'
@@ -424,9 +494,9 @@ your project:
 You can also edit `nvelope.local.json` by hand and run `nvl install`.
 
 `nvelope.json` and the lock do not change, but the vendored files do, so do not
-commit them while the override is in place. `nvl build` and
+commit them while the override is in place. `nvl bundle` and
 `nvl install --frozen` refuse to run until you remove it. Run
-`nvl build --force` to build the overridden tree while you test it.
+`nvl bundle --force` to bundle the overridden tree while you test it.
 
 To try a branch instead of the working tree, give a ref:
 `"guard": "../guard.nvim@my-branch"`. For the rules, see
@@ -458,9 +528,16 @@ mise exec 'github:jrop/nvelope.nvim@0.6.1' -- nvl migrate
 ```
 
 It renames the manifest and lock, rebuilds the vendored files, and repins
-`mise.toml`. Rewrite each line it lists as still naming nvim-bundle, such as a
-task that runs `nvim-bundle build`, to use `nvl`. Then review the diff and
-commit it.
+`mise.toml`. Rewrite each line it lists as still naming nvim-bundle:
+
+| Old line                     | New line                           |
+| ---------------------------- | ---------------------------------- |
+| `nvim-bundle build <args>`   | `nvl bundle <args>`                |
+| `nvim-bundle <other> <args>` | `nvl <other> <args>`               |
+
+`nvl build` is not the old `build`: it runs build scripts, and `nvl bundle`
+makes the bundle, with the same arguments. Then review the diff and commit
+it.
 
 ## Develop nvelope
 
@@ -470,14 +547,19 @@ Install the pinned tools:
 mise install
 ```
 
+The parser specs that run compiled output need PUC Lua 5.1 as `lua5.1`, or as
+a `lua` that reports 5.1. mise does not install it. Install it from your
+system's packages, such as `lua5.1` on Debian and Ubuntu or `lua51` on Arch.
+Without it, those specs are pending.
+
 Run the checks:
 
 | Command                  | Purpose                                                    |
 | ------------------------ | ---------------------------------------------------------- |
 | `mise run fmt`           | Format Lua sources with stylua.                            |
 | `mise run fmt:check`     | Check formatting without changing files.                   |
-| `mise run generate`      | Generate `dto.types.lua` when `dto.lua` is newer.          |
-| `mise run lint`          | Generate types, then type-check; warnings are errors.      |
+| `nvl build --check`      | Check that `parser/ast.lua` and `dto/checks.lua` are current. |
+| `mise run lint`          | Type-check; warnings are errors.                           |
 | `mise run test`          | Run the specs against Neovim 0.12.6.                       |
 | `mise run test:version`  | Run the specs against one Neovim version, e.g. `0.10.4`.   |
 | `mise run test:all`      | Run the specs against 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly. |

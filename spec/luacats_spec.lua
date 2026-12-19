@@ -1,0 +1,503 @@
+local Test = require 'nvelope.vendor.test'
+local describe, it = Test.describe, Test.it
+local assert = Test.assert
+
+local annotations = require 'nvelope.types.annotations'
+local generate = require 'nvelope.types.generate'
+local lib = require 'nvelope.types.lib'
+
+local MODULE = 'my.vendor.nvl.types'
+
+--- @class spec.luacats.Types
+--- @field check fun(value: any, name: string, what?: string): any
+--- @field loads fun(): integer how many times the annotations were read
+
+--- @param files table<string, string>
+--- @return spec.luacats.Types
+local function types(files)
+  local loads = 0
+  local registry = lib.registry(MODULE, function(ref)
+    loads = loads + 1
+    local sources = {}
+    for path, src in pairs(files) do
+      sources[#sources + 1] = { path = path, src = src }
+    end
+    return generate.entries(lib, ref, annotations.scan(sources))
+  end)
+  return { check = registry.check, loads = function() return loads end }
+end
+
+--- @param lines string[]
+--- @return spec.luacats.Types
+local function types_of(lines) return types { ['my/types.lua'] = table.concat(lines, '\n') .. '\n' } end
+
+--- @param fn fun()
+--- @return string
+local function failure(fn)
+  local ok, err = pcall(fn)
+  assert.ok(not ok, 'expected an error')
+  return tostring(err)
+end
+
+describe('LuaCATS checks', function()
+  local opts = types_of {
+    '---@class my.Opts',
+    '---@field name string',
+    '---@field level? integer',
+  }
+
+  it('returns the value it was given when it matches its class', function()
+    local value = setmetatable({ name = 'a' }, { __index = { greet = function() end } })
+    assert.ok(rawequal(opts.check(value, 'my.Opts'), value))
+  end)
+
+  it("reports one mismatch on one line, naming the class and the caller's line", function()
+    local line = assert(debug.getinfo(1, 'l')).currentline + 1
+    local err = failure(function() opts.check({ name = 1 }, 'my.Opts') end)
+    assert.equal(
+      err,
+      ('spec/luacats_spec.lua:%d: my.Opts: .name: expected string, got 1'):format(line)
+    )
+  end)
+
+  it('lists every mismatch, each with its path', function()
+    local err = failure(function() opts.check({ name = true, level = 1.5 }, 'my.Opts') end)
+    assert.contains(
+      err,
+      'my.Opts: 2 problems:\n  .level: expected integer, got 1.5\n  .name: expected string, got true'
+    )
+  end)
+
+  it('names the value with the optional third argument, in place of its class', function()
+    assert.contains(
+      failure(function() opts.check({ name = 1 }, 'my.Opts', 'opts') end),
+      'opts: .name: expected string, got 1'
+    )
+    assert.contains(
+      failure(function() opts.check('x', 'my.Opts', 'nvelope.json') end),
+      'nvelope.json: expected my.Opts, got "x"'
+    )
+    assert.contains(
+      failure(function() opts.check({ name = true, level = 1.5 }, 'my.Opts', 'opts') end),
+      'opts: 2 problems:\n  .level:'
+    )
+  end)
+
+  it('reports a value that is not a table at all', function()
+    local err = failure(function() opts.check('x', 'my.Opts') end)
+    assert.contains(err, 'my.Opts: expected my.Opts, got "x"')
+  end)
+
+  it('checks the primitive types', function()
+    local t = types_of {
+      '---@class my.All',
+      '---@field s string',
+      '---@field n number',
+      '---@field i integer',
+      '---@field b boolean',
+      '---@field f function',
+      '---@field fn fun(x: integer): string',
+      '---@field t table',
+      '---@field a any',
+      '---@field u unknown',
+      '---@field z nil',
+    }
+    local good =
+      { s = '', n = 1.5, i = 2, b = false, f = print, fn = print, t = {}, a = 1, u = 'x' }
+    assert.ok(rawequal(t.check(good, 'my.All'), good))
+    local expected = {
+      s = '.s: expected string, got 1',
+      n = '.n: expected number, got "1"',
+      i = '.i: expected integer, got 1.5',
+      b = '.b: expected boolean, got 0',
+      f = '.f: expected function, got table',
+      fn = '.fn: expected fun(x: integer): string, got "f"',
+      t = '.t: expected table, got 1',
+      z = '.z: expected nil, got 1',
+    }
+    for field, bad in pairs { s = 1, n = '1', i = 1.5, b = 0, f = {}, fn = 'f', t = 1, z = 1 } do
+      local value = vim.deepcopy(good)
+      value[field] = bad
+      assert.contains(failure(function() t.check(value, 'my.All') end), expected[field])
+    end
+  end)
+
+  it('accepts nil for an optional field, a `?` type, or a union with nil', function()
+    local t = types_of {
+      '---@class my.Maybe',
+      '---@field a? string',
+      '---@field b string?',
+      '---@field c string|nil',
+      '---@field d string',
+    }
+    assert.ok(t.check({ d = '' }, 'my.Maybe'))
+    assert.contains(failure(function() t.check({}, 'my.Maybe') end), '.d: expected string, got nil')
+  end)
+
+  it('checks literal types and unions of them, in the words of the annotation', function()
+    local t = types_of {
+      '---@class my.Lit',
+      "---@field mode 'n'|'v' | \"x\"",
+      '---@field on true',
+      '---@field level 1|2',
+    }
+    assert.ok(t.check({ mode = 'x', on = true, level = 2 }, 'my.Lit'))
+    local err = failure(function() t.check({ mode = 'i', on = false, level = 3 }, 'my.Lit') end)
+    assert.contains(err, ".mode: expected 'n'|'v'|'x', got \"i\"")
+    assert.contains(err, '.on: expected true, got false')
+    assert.contains(err, '.level: expected 1|2, got 3')
+  end)
+
+  it('names the whole union when no alternative has the type of the value', function()
+    local t = types_of { '---@class my.Width', "---@field width 'auto'|integer" }
+    assert.contains(
+      failure(function() t.check({ width = 'wide' }, 'my.Width') end),
+      '.width: expected \'auto\'|integer, got "wide"'
+    )
+  end)
+
+  it('checks a function type without reading the types it names', function()
+    local t = types_of { '---@class my.Hook', '---@field run fun(x: T): other.Thing<T> called' }
+    assert.ok(t.check({ run = print }, 'my.Hook'))
+    assert.contains(
+      failure(function() t.check({ run = 1 }, 'my.Hook') end),
+      '.run: expected fun(x: T): other.Thing<T>, got 1'
+    )
+  end)
+
+  it('checks arrays, maps, tuples, and table shapes', function()
+    local t = types_of {
+      '---@class my.Shapes',
+      '---@field list string[]',
+      '---@field grid integer[][]',
+      '---@field map table<string, integer>',
+      '---@field pair [string, integer]',
+      '---@field point { x: number, y?: number }',
+    }
+    local good = {
+      list = { 'a' },
+      grid = { { 1 }, {} },
+      map = { a = 1 },
+      pair = { 'a', 1 },
+      point = { x = 1 },
+    }
+    assert.ok(t.check(good, 'my.Shapes'))
+    local err = failure(
+      function()
+        t.check({
+          list = { 1 },
+          grid = { { 'x' } },
+          map = { a = 'b', [2] = 1 },
+          pair = { 1, 1, 3 },
+          point = { y = 1 },
+        }, 'my.Shapes')
+      end
+    )
+    assert.contains(err, '.list[1]: expected string, got 1')
+    assert.contains(err, '.grid[1][1]: expected integer, got "x"')
+    assert.contains(err, '.map.a: expected integer, got "b"')
+    assert.contains(err, '.map[2]: key expected string, got 2')
+    assert.contains(err, '.pair[1]: expected string, got 1')
+    assert.contains(err, '.pair[3]: unexpected key')
+    assert.contains(err, '.point.x: expected number, got nil')
+  end)
+
+  it('checks fields whose types are other classes, including the class itself', function()
+    local t = types_of {
+      '---@class my.Node',
+      '---@field value integer',
+      '---@field next? my.Node',
+      '',
+      '---@class my.List',
+      '---@field head my.Node',
+    }
+    assert.ok(t.check({ head = { value = 1, next = { value = 2 } } }, 'my.List'))
+    local err = failure(
+      function() t.check({ head = { value = 1, next = { value = 'x' } } }, 'my.List') end
+    )
+    assert.contains(err, '.head.next.value: expected integer, got "x"')
+  end)
+
+  it('reports the problems of the one alternative that takes the value', function()
+    local t = types_of {
+      '---@class my.Circle',
+      '---@field radius number',
+      '',
+      '---@class my.Shape',
+      '---@field shape my.Circle|string',
+    }
+    assert.ok(t.check({ shape = 'square' }, 'my.Shape'))
+    assert.contains(
+      failure(function() t.check({ shape = { radius = 'x' } }, 'my.Shape') end),
+      '.shape.radius: expected number, got "x"'
+    )
+    assert.contains(
+      failure(function() t.check({ shape = 1 }, 'my.Shape') end),
+      '.shape: expected my.Circle|string, got 1'
+    )
+  end)
+
+  it('rejects unknown keys only in an exact class', function()
+    local t = types_of {
+      '---@class (exact) my.Exact',
+      '---@field name string',
+      '',
+      '---@class my.Open',
+      '---@field name string',
+    }
+    assert.ok(t.check({ name = '', extra = 1 }, 'my.Open'))
+    assert.contains(
+      failure(function() t.check({ name = '', extra = 1 }, 'my.Exact') end),
+      'my.Exact: .extra: unexpected key'
+    )
+  end)
+
+  it(
+    "checks the fields a class inherits, and an exact child accepts its parents' fields",
+    function()
+      local t = types_of {
+        '---@class my.Base',
+        '---@field id integer',
+        '',
+        '---@class my.Named',
+        '---@field name string',
+        '',
+        '---@class (exact) my.Item : my.Base, my.Named',
+        '---@field price number',
+      }
+      assert.ok(t.check({ id = 1, name = 'a', price = 2 }, 'my.Item'))
+      local err = failure(function() t.check({ id = 'x', price = 2, other = 1 }, 'my.Item') end)
+      assert.contains(err, '.id: expected integer, got "x"')
+      assert.contains(err, '.name: expected string, got nil')
+      assert.contains(err, '.other: unexpected key')
+    end
+  )
+
+  it('checks one-line aliases and aliases written as a list of alternatives', function()
+    local t = types_of {
+      "---@alias my.Mode 'n'|'v'",
+      '',
+      '---@alias my.Level',
+      "---| 'low' # the quiet one",
+      "---|>'high'",
+      '---| integer',
+      '',
+      '---@class my.Uses',
+      '---@field mode my.Mode',
+      '---@field level my.Level',
+    }
+    assert.ok(t.check({ mode = 'v', level = 'high' }, 'my.Uses'))
+    assert.ok(t.check({ mode = 'n', level = 3 }, 'my.Uses'))
+    assert.ok(t.check('low', 'my.Level'))
+    local err = failure(function() t.check({ mode = 'x', level = 'mid' }, 'my.Uses') end)
+    assert.contains(err, ".mode: expected my.Mode ('n'|'v'), got \"x\"")
+    assert.contains(err, ".level: expected my.Level ('low'|'high'|integer), got \"mid\"")
+    assert.contains(
+      failure(function() t.check('x', 'my.Mode') end),
+      "my.Mode: expected my.Mode ('n'|'v'), got \"x\""
+    )
+  end)
+
+  it('picks the alternative of a union of tables whose literal fields the value has', function()
+    local t = types_of {
+      '---@class (exact) my.Circle',
+      "---@field kind 'circle'",
+      '---@field r number',
+      '',
+      '---@class (exact) my.Square',
+      "---@field kind 'square'",
+      '---@field side number',
+      '',
+      '---@alias my.Shape my.Circle|my.Square',
+      '',
+      '---@class my.Drawing',
+      '---@field shapes my.Shape[]',
+    }
+    assert.ok(t.check({ kind = 'square', side = 2 }, 'my.Shape'))
+    assert.contains(
+      failure(function() t.check({ kind = 'square', r = 2 }, 'my.Shape') end),
+      'my.Shape: 2 problems:\n  .r: unexpected key\n  .side: expected number, got nil'
+    )
+    assert.contains(
+      failure(function() t.check({ shapes = { { kind = 'circle', r = 'big' } } }, 'my.Drawing') end),
+      '.shapes[1].r: expected number, got "big"'
+    )
+    assert.contains(
+      failure(function() t.check({ kind = 'hexagon' }, 'my.Shape') end),
+      'my.Shape: expected my.Shape (my.Circle|my.Square), got table'
+    )
+  end)
+
+  it('checks the keys and values of an index field', function()
+    local t = types_of {
+      '---@class my.Counts',
+      '---@field total integer',
+      '---@field [string] integer',
+    }
+    assert.ok(t.check({ total = 2, a = 1, b = 1 }, 'my.Counts'))
+    local err = failure(function() t.check({ total = 2, a = 'x', [1] = 1 }, 'my.Counts') end)
+    assert.contains(err, '.a: expected integer, got "x"')
+    assert.contains(err, '[1]: key expected string, got 1')
+  end)
+
+  it('reads both comment spellings, access modifiers, and descriptions after a type', function()
+    local t = types_of {
+      '--- @class my.Styled',
+      '--- @field private id integer the id',
+      '---@field public name string|nil # the name',
+      '---@field ["quoted key"] boolean',
+      '--- @field kind "a"|"b" which kind',
+    }
+    assert.ok(t.check({ id = 1, ['quoted key'] = true, kind = 'a' }, 'my.Styled'))
+    assert.contains(
+      failure(function() t.check({ id = 1, kind = 'a' }, 'my.Styled') end),
+      '["quoted key"]: expected boolean, got nil'
+    )
+  end)
+
+  it('merges the fields of a class declared in two files', function()
+    local t = types {
+      ['my/a.lua'] = '---@class my.Split\n---@field a string\nlocal A = {}\n',
+      ['my/b.lua'] = '---@class my.Split\n---@field b integer\nlocal B = {}\n',
+    }
+    local err = failure(function() t.check({}, 'my.Split') end)
+    assert.contains(err, '.a: expected string, got nil')
+    assert.contains(err, '.b: expected integer, got nil')
+  end)
+
+  it('ignores annotation text in strings and block comments', function()
+    local t = types_of {
+      'local doc = [[',
+      '---@class my.InString',
+      ']]',
+      "local s = '---@class my.InQuotes'",
+      '--[==[',
+      '---@class my.InComment',
+      ']==]',
+    }
+    for _, name in ipairs { 'my.InString', 'my.InQuotes', 'my.InComment' } do
+      assert.contains(
+        failure(function() t.check({}, name) end),
+        ("unknown class or alias '%s'"):format(name)
+      )
+    end
+  end)
+
+  it('attaches fields only to the class in the same comment block', function()
+    local t = types_of {
+      '---@class my.Short',
+      '---@field a string',
+      'local Short = {}',
+      '---@field b string',
+    }
+    assert.ok(t.check({ a = '' }, 'my.Short'))
+  end)
+
+  it('names an unknown class at the call', function()
+    local line = assert(debug.getinfo(1, 'l')).currentline + 1
+    local err = failure(function() opts.check({}, 'my.Nope') end)
+    assert.equal(
+      err,
+      ("spec/luacats_spec.lua:%d: %s: unknown class or alias 'my.Nope'"):format(line, MODULE)
+    )
+  end)
+
+  describe('an @enum', function()
+    local enums = types_of {
+      '---@enum my.Color',
+      "local Color = { RED = 'red', GREEN = 'green' }",
+      '',
+      '---@enum (key) my.Key',
+      'M.Key = {',
+      '  up = 1, -- the arrow up',
+      '  ["page down"] = 2;',
+      '}',
+      '',
+      '---@enum my.Level',
+      'Level = { LOW = 1, HIGH = -2, ON = true }',
+      '',
+      '---@class my.Paint',
+      '---@field color my.Color',
+      '---@field key? my.Key',
+      '---@field level? my.Level',
+    }
+
+    it('accepts the values of its table', function()
+      local value = { color = 'green', key = 'page down', level = -2 }
+      assert.ok(rawequal(enums.check(value, 'my.Paint'), value))
+      assert.equal(enums.check(true, 'my.Level'), true)
+    end)
+
+    it('lists the values of its table, in their order, when it rejects one', function()
+      assert.contains(
+        failure(function() enums.check({ color = 'RED' }, 'my.Paint') end),
+        "my.Paint: .color: expected my.Color ('red'|'green'), got \"RED\""
+      )
+      assert.contains(
+        failure(function() enums.check(3, 'my.Level') end),
+        'my.Level: expected my.Level (1|-2|true), got 3'
+      )
+    end)
+
+    it('accepts the keys of its table when it is a (key) enum', function()
+      assert.contains(
+        failure(function() enums.check({ color = 'red', key = 1 }, 'my.Paint') end),
+        "my.Paint: .key: expected my.Key ('up'|'page down'), got 1"
+      )
+    end)
+
+    it('cannot be checked when a value of its table is not a literal', function()
+      local t = types_of {
+        '---@enum my.Color',
+        "local Color = { RED = 'red', GREEN = green() }",
+        '---@class my.Paint',
+        '---@field color my.Color',
+      }
+      assert.contains(
+        failure(function() t.check({}, 'my.Paint') end),
+        MODULE .. ": my/types.lua:1: my.Color: the value of 'GREEN' is not a literal"
+      )
+    end)
+  end)
+
+  it('names the field and where it is declared when its type cannot be checked', function()
+    local t = types_of {
+      '---@class my.Box<T>',
+      '---@field value T',
+      '',
+      '---@class my.Bad',
+      '---@field inner my.Missing',
+    }
+    assert.contains(
+      failure(function() t.check({}, 'my.Bad') end),
+      MODULE .. ": my/types.lua:5: field 'inner' of my.Bad: unknown type 'my.Missing'"
+    )
+    assert.contains(
+      failure(function() t.check({}, 'my.Box') end),
+      MODULE .. ': my/types.lua:1: my.Box is generic, and generic classes cannot be checked'
+    )
+    local syntax = types_of { '---@class my.Typo', '---@field a string|' }
+    assert.contains(
+      failure(function() syntax.check({}, 'my.Typo') end),
+      "my/types.lua:2: field 'a' of my.Typo: cannot read type 'string|': expected a type after '|'"
+    )
+  end)
+
+  it(
+    'reads the annotations on the first check, and again only for a name it does not know',
+    function()
+      local files = { ['my/a.lua'] = '---@class my.A\n---@field a string\n' }
+      local t = types(files)
+      assert.equal(t.loads(), 0)
+      t.check({ a = '' }, 'my.A')
+      t.check({ a = '' }, 'my.A')
+      assert.equal(t.loads(), 1)
+
+      files['my/b.lua'] = '---@class my.B\n---@field b string\n'
+      t.check({ b = '' }, 'my.B')
+      assert.equal(t.loads(), 2)
+      pcall(t.check, {}, 'my.Never')
+      assert.equal(t.loads(), 3)
+    end
+  )
+end)

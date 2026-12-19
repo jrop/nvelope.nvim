@@ -365,6 +365,48 @@ describe('dev dependencies', function()
     assert.ok(read_json(project .. '/nvelope.json').dev_dependencies.dep)
   end)
 
+  for _, storage in ipairs { 'bundle', 'fs' } do
+    it(
+      ('restores a missing %s dev dependency at its locked commit, whatever output the lock records'):format(
+        storage
+      ),
+      function()
+        local dep = remote()
+        dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
+        local project = fixture {
+          ['nvelope.json'] = vim.json.encode { storage = storage },
+          ['lua/myplug/init.lua'] = 'return {}\n',
+        }
+        install(project, { '--dev', dep.url .. '@v1.0.0' })
+        local lock_path = project .. '/nvelope.lock.json'
+        local built = read_json(lock_path).dependencies.dep
+        local lock = read_json(lock_path)
+        local entry = lock.dependencies.dep
+        entry.built_with = '0.0.1'
+        if entry.files then
+          for path in pairs(entry.files) do
+            entry.files[path] = string.rep('0', 64)
+          end
+        else
+          entry.sha256 = string.rep('0', 64)
+        end
+        write_json(lock_path, lock)
+        local vendor = project .. '/lua/myplug/vendor'
+        for name in vim.fs.dir(vendor) do
+          if name ~= '.gitignore' then vim.fn.delete(vendor .. '/' .. name, 'rf') end
+        end
+
+        local frozen = cli { '-C', project, 'install', '--frozen' }
+        assert.equal(frozen.code, 0, frozen.stderr)
+        assert.contains(frozen.stdout or '', 'restored dep')
+        assert.deep_equal(read_json(lock_path), lock)
+
+        install(project, {})
+        assert.deep_equal(read_json(lock_path).dependencies.dep, built)
+      end
+    )
+  end
+
   it('updates a dev dependency and keeps it under dev_dependencies', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "v0.1.0"\n' }, 'v0.1.0')

@@ -192,7 +192,7 @@ end
 local function compile_bundle(root, entry, opts)
   opts = opts or {}
   local out = root .. '-out/' .. (entry or 'registry') .. '.lua'
-  local argv = { 'build', '--root', root, '--out', out }
+  local argv = { 'bundle', '--root', root, '--out', out }
   if opts.bin then argv[#argv + 1] = '--bin' end
   for _, glob in ipairs(opts.exclude or {}) do
     argv[#argv + 1] = '--exclude'

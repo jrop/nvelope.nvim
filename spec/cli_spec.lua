@@ -13,13 +13,13 @@ local load_module = h.load_module
 after_each(h.remove_created)
 
 describe('public API', function()
-  it('exposes build and not run or main', function()
+  it('exposes bundle and not run or main', function()
     local Nvelope = load_module()
     local keys = vim.tbl_keys(Nvelope)
     table.sort(keys)
 
-    assert.deep_equal(keys, { 'build' })
-    assert.equal(type(Nvelope.build), 'function')
+    assert.deep_equal(keys, { 'bundle' })
+    assert.equal(type(Nvelope.bundle), 'function')
     assert.is_nil(Nvelope.run)
     assert.is_nil(Nvelope.main)
   end)
@@ -27,7 +27,7 @@ describe('public API', function()
   it('builds a fixture through build', function()
     local root = fixture { ['entry.lua'] = 'return 1\n' }
     local out = root .. '-out/entry.lua'
-    local result = load_module().build { root = root, out = out, entry = 'entry' }
+    local result = load_module().bundle { root = root, out = out, entry = 'entry' }
 
     assert.equal(result.out, out)
     assert.equal(result.modules, 1)
@@ -39,46 +39,46 @@ describe('arguments', function()
   it('requires an entry for --bin', function()
     local root = fixture { ['entry.lua'] = 'return 1\n' }
     run_fail(
-      { 'build', '--bin', '--root', root, '--out', root .. '-out/x' },
-      '--bin needs an entry (for example: nvl build mycli --bin)'
+      { 'bundle', '--bin', '--root', root, '--out', root .. '-out/x' },
+      '--bin needs an entry (for example: nvl bundle mycli --bin)'
     )
   end)
 
   it(
     'rejects an unknown option',
-    function() run_fail({ 'build', '--nope', 'entry' }, 'unknown or unexpected option: --nope') end
+    function() run_fail({ 'bundle', '--nope', 'entry' }, 'unknown or unexpected option: --nope') end
   )
 
   it('accepts an inline long-option value', function()
     local root = fixture { ['entry.lua'] = 'return 1\n' }
     local out = root .. '-out/entry.lua'
-    local result = run_ok { 'build', '--root=' .. root, '--out=' .. out, 'entry' }
+    local result = run_ok { 'bundle', '--root=' .. root, '--out=' .. out, 'entry' }
 
     assert.equal(result.out, out)
   end)
 
   it(
     'rejects an option with no value',
-    function() run_fail({ 'build', '--root' }, 'option requires argument: --root') end
+    function() run_fail({ 'bundle', '--root' }, 'option requires argument: --root') end
   )
 
   it(
     'rejects extra positional arguments',
-    function() run_fail({ 'build', 'entry', 'extra' }, 'unexpected argument extra') end
+    function() run_fail({ 'bundle', 'entry', 'extra' }, 'unexpected argument extra') end
   )
 
   it('lists the subcommands in the top-level help', function()
     for _, flag in ipairs { '--help', '-h' } do
       local help = run_help { flag }
       assert.contains(help, 'Usage: nvl <command>')
-      assert.contains(help, 'build')
+      assert.contains(help, 'bundle')
     end
   end)
 
   it('returns build help without bundling', function()
     for _, flag in ipairs { '--help', '-h' } do
-      local help = run_help { 'build', flag }
-      assert.contains(help, 'Usage: nvl build [<entry>]')
+      local help = run_help { 'bundle', flag }
+      assert.contains(help, 'Usage: nvl bundle [<entry>]')
       assert.contains(help, '--root')
       assert.contains(help, '--force')
     end
@@ -92,7 +92,7 @@ describe('arguments', function()
 
   it(
     'requires a subcommand',
-    function() run_fail({}, 'missing command (for example: nvl build myplugin)') end
+    function() run_fail({}, 'missing command (for example: nvl bundle myplugin)') end
   )
 
   it('prints both versions', function()
@@ -106,6 +106,6 @@ describe('arguments', function()
 
   it('reports an entry file that is not on disk', function()
     local root = fixture { ['present.lua'] = 'return 1\n' }
-    run_fail({ 'build', '--root', root, 'missing' }, 'module "missing" is not in the bundle')
+    run_fail({ 'bundle', '--root', root, 'missing' }, 'module "missing" is not in the bundle')
   end)
 end)
