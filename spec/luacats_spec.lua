@@ -355,6 +355,20 @@ describe('LuaCATS checks', function()
     )
   end)
 
+  it('checks fields named after Lua keywords', function()
+    local t = types_of {
+      '---@class my.Span',
+      '---@field start integer',
+      '---@field end integer',
+      '---@field function? string',
+    }
+    assert.ok(t.check({ start = 1, ['end'] = 2 }, 'my.Span'))
+    assert.contains(
+      failure(function() t.check({ start = 1, ['end'] = 'x' }, 'my.Span') end),
+      '.end: expected integer, got "x"'
+    )
+  end)
+
   it('merges the fields of a class declared in two files', function()
     local t = types {
       ['my/a.lua'] = '---@class my.Split\n---@field a string\nlocal A = {}\n',

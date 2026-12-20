@@ -25,10 +25,35 @@ local function quote(text)
   return "'" .. text:gsub("[\\'\n]", { ['\\'] = '\\\\', ["'"] = "\\'", ['\n'] = '\\n' }) .. "'"
 end
 
+local KEYWORDS = {
+  ['and'] = true,
+  ['break'] = true,
+  ['do'] = true,
+  ['else'] = true,
+  ['elseif'] = true,
+  ['end'] = true,
+  ['false'] = true,
+  ['for'] = true,
+  ['function'] = true,
+  ['goto'] = true,
+  ['if'] = true,
+  ['in'] = true,
+  ['local'] = true,
+  ['nil'] = true,
+  ['not'] = true,
+  ['or'] = true,
+  ['repeat'] = true,
+  ['return'] = true,
+  ['then'] = true,
+  ['true'] = true,
+  ['until'] = true,
+  ['while'] = true,
+}
+
 --- @param key string|number|boolean
 --- @return string
 local function key_code(key)
-  if type(key) == 'string' and key:match '^[%a_][%w_]*$' then return key end
+  if type(key) == 'string' and key:match '^[%a_][%w_]*$' and not KEYWORDS[key] then return key end
   if type(key) == 'string' then return '[' .. quote(key) .. ']' end
   return '[' .. tostring(key) .. ']'
 end
