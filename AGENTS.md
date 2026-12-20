@@ -239,6 +239,11 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
   `main` rewrites `nvl nvim@<v> <args>` to `nvl nvim exec <v> -- <args>`
   before parsing. `exec` puts the version's `bin` first on `PATH` and sets
   its `VIMRUNTIME`, so the specs' child `nvim` is the same version.
+- **`skills/nvelope/SKILL.md`** - the agent skill that `nvl skill` prints,
+  through nvelope's own `embed` virtual module, so the bundled `nvl` carries
+  it. Keep it true to the CLI when a command or a message changes. A checkout
+  without development files loads every virtual module from memory
+  (`virtual.NAMES`), because `lua/nvelope.lua` requires `embed` at startup.
 - **`lua/nvelope/self_update.lua`** - `self-update`: downloads the latest
   release with curl, checks it against `nvl.sha256`, and renames it over the
   running file. A copy under mise's installs is refused, because mise owns its

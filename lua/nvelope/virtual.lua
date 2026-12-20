@@ -4,6 +4,7 @@ local git = require 'nvelope.git'
 local M = {}
 
 local NAMES = { 'build', 'embed', 'types' }
+M.NAMES = NAMES
 local BY_NAME = { build = true, embed = true, types = true }
 
 ---@type table<string, string>

@@ -45,6 +45,9 @@ of such data into a literal. See
 its published sha256, and runs them. See
 [Run a specific Neovim version](docs/how-to.md#run-a-specific-neovim-version).
 
+`nvl skill` prints a SKILL.md that teaches a coding agent to use nvelope. See
+[Teach a coding agent to use nvelope](docs/how-to.md#teach-a-coding-agent-to-use-nvelope).
+
 ## Requirements
 
 - Neovim 0.10 or newer

@@ -23,16 +23,18 @@ end
 local running_as_main = is_main()
 if running_as_main and arg and arg[0] then
   local script_dir = vim.fs.dirname(vim.fn.fnamemodify(arg[0], ':p'))
-  local types_file = script_dir .. '/nvelope/vendor/nvl/types.lua'
   if vim.uv.fs_stat(script_dir .. '/nvelope/vendor/args.lua') then
     package.path = script_dir .. '/?.lua;' .. package.path
     -- A fresh clone has no development files until `install` writes them, and
-    -- `install` reads the manifest through the types module, so the checkout
-    -- loads that module's source from memory.
-    if not vim.uv.fs_stat(types_file) then
-      package.preload['nvelope.vendor.nvl.types'] = function()
-        local source = require('nvelope.virtual').dev_source('nvelope', 'types')
-        return assert(loadstring(source, '@' .. types_file))()
+    -- nvl itself requires the virtual modules, so the checkout loads the
+    -- source of each missing one from memory.
+    local virtual = require 'nvelope.virtual'
+    for _, kind in ipairs(virtual.NAMES) do
+      local file = vim.fs.joinpath(vim.fs.dirname(script_dir), virtual.dev_path('nvelope', kind))
+      if not vim.uv.fs_stat(file) then
+        package.preload['nvelope.vendor.nvl.' .. kind] = function()
+          return assert(loadstring(virtual.dev_source('nvelope', kind), '@' .. file))()
+        end
       end
     end
   end
@@ -42,6 +44,7 @@ local args = require 'nvelope.vendor.args'
 local build = require 'nvelope.build'
 local bundle = require 'nvelope.bundle'
 local deps = require 'nvelope.deps'
+local embed = require 'nvelope.vendor.nvl.embed'
 local lint = require 'nvelope.lint'
 local nvim = require 'nvelope.nvim'
 local scaffold = require 'nvelope.scaffold'
@@ -68,6 +71,7 @@ Commands:
   lint               Check the project's own Lua for mistakes
   migrate            Move a project from nvim-bundle to nvelope
   nvim <command>     Install and run Neovim releases
+  skill              Print a SKILL.md that teaches coding agents to use nvl
   self-update        Replace this nvl with the latest release
 
 Options:
@@ -531,6 +535,23 @@ Options:
       end
       if not command then die 'missing command (for example: nvl nvim install 0.11.7)' end
       die('unknown nvim command ' .. command)
+    end,
+  },
+  skill = {
+    options = {},
+    usage = [[
+Usage: nvl skill
+
+Prints SKILL.md, which teaches a coding agent how to use nvelope. Save it as
+a skill, for example as ~/.claude/skills/nvelope/SKILL.md.
+
+Options:
+  -h, --help         Show this help
+]],
+    run = function(parsed)
+      if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
+      io.stdout:write(embed.text 'skills/nvelope/SKILL.md')
+      return nil
     end,
   },
   ['self-update'] = {

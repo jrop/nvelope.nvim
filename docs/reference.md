@@ -20,6 +20,7 @@ Commands:
   lint               Check the project's own Lua for mistakes
   migrate            Move a project from nvim-bundle to nvelope
   nvim <command>     Install and run Neovim releases
+  skill              Print a SKILL.md that teaches coding agents to use nvl
   self-update        Replace this nvl with the latest release
 
 Options:
@@ -556,6 +557,18 @@ cannot be read, for example offline, nvl warns and uses the installed nightly.
 `https://api.github.com/repos/neovim/neovim/releases` by default. When
 `GITHUB_TOKEN` is set, nvl sends it to the GitHub API, which allows more
 requests than an anonymous client gets.
+
+### `skill`
+
+```text
+Usage: nvl skill
+```
+
+`skill` prints the agent skill `skills/nvelope/SKILL.md` to stdout. The file
+teaches a coding agent how to use nvelope in a plugin, a library, or a Lua
+app. It starts with the `name` and `description` frontmatter that agent skill
+folders use. The text is embedded in `nvl`, so the command needs no
+checkout and no network.
 
 ### `self-update`
 

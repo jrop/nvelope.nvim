@@ -555,6 +555,19 @@ It renames the manifest and lock, rebuilds the vendored files, and repins
 makes the bundle, with the same arguments. Then review the diff and commit
 it.
 
+## Teach a coding agent to use nvelope
+
+Save the skill that `nvl` carries in your agent's skill folder. For Claude
+Code:
+
+```sh
+mkdir -p ~/.claude/skills/nvelope
+nvl skill > ~/.claude/skills/nvelope/SKILL.md
+```
+
+Run the command again after `nvl self-update`, so the skill matches the new
+release. See [`skill`](reference.md#skill).
+
 ## Develop nvelope
 
 Install the pinned tools:
