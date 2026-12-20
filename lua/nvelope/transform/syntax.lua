@@ -18,4 +18,31 @@ function M.plain_call(node)
   return call, callee
 end
 
+--- @param node Node?
+--- @param aliases table<string, any> the locals bound to a types module
+--- @return boolean
+local function is_check(node, aliases)
+  if not node or node.kind ~= 'OperatorExpr' then return false end
+  local read = node --[[@as OperatorExpr]]
+  if read.op ~= '.' or read.arguments then return false end
+  return aliases[M.name_of(read.left) or ''] ~= nil and M.name_of(read.right) == 'check'
+end
+
+--- A check through a types module, `alias.check(value, name)` or
+--- `pcall(alias.check, value, name)`, and the argument that names the class.
+--- @param node Node?
+--- @param aliases table<string, any> the locals bound to a types module
+--- @return OperatorExpr? call, Expression? name
+function M.check_call(node, aliases)
+  if not node or node.kind ~= 'OperatorExpr' then return nil end
+  local call = node --[[@as OperatorExpr]]
+  local arguments = call.arguments --[[@as Expression[]? ]]
+  if not arguments then return nil end
+  if is_check(call.left, aliases) then return call, arguments[2] end
+  if M.name_of(call.left) == 'pcall' and is_check(arguments[1], aliases) then
+    return call, arguments[3]
+  end
+  return nil
+end
+
 return M

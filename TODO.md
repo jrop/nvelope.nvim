@@ -66,3 +66,10 @@ named is still emitted. An example of this is a development-only helper:
 Dropping such a module would require finding every module reachable from the
 entry through linked requires. A registry bundle has no entry, and a computed
 `require(name)` can reach any module, so either case would keep every module.
+
+## Fold `vim.fn.has` calls in a bundle (to consider)
+
+A plugin that declares its minimum Neovim version could have a bundle
+replace `vim.fn.has('nvim-0.10')` with `true` when the minimum is 0.10 or
+later. Dead-code removal would then drop the fallback branch. This is not
+decided: the user wants to weigh it before nvelope commits to it.

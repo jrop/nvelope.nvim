@@ -48,7 +48,7 @@ describe('project files', function()
   it(
     'rejects a manifest that is not an object',
     function()
-      rejects({ ['nvelope.json'] = '"x"' }, 'nvelope.json: expected nvelope.dto.Manifest, got "x"')
+      rejects({ ['nvelope.json'] = '"x"' }, 'nvelope.json: expected nvelope.deps.Manifest, got "x"')
     end
   )
 
@@ -87,7 +87,7 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.json'] = vim.json.encode { storage = 'zip', dependencies = {} } },
-        "nvelope.json: .storage: expected nvelope.dto.Storage ('bundle'|'fs'), got \"zip\""
+        "nvelope.json: .storage: expected nvelope.deps.Storage ('bundle'|'fs'), got \"zip\""
       )
     end
   )
@@ -120,8 +120,8 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.json'] = manifest(42) },
-        'nvelope.json: .dependencies.dep: expected nvelope.dto.ManifestDependency '
-          .. '(string|nvelope.dto.DependencyObject), got 42'
+        'nvelope.json: .dependencies.dep: expected nvelope.deps.ManifestDependency '
+          .. '(string|nvelope.deps.DependencyObject), got 42'
       )
     end
   )
@@ -158,7 +158,7 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.lock.json'] = lock { entry = { kind = 'commit' } } },
-        "nvelope.lock.json: .dependencies.dep.kind: expected nvelope.dto.RefKind ('tag'|'branch'|'rev'), got \"commit\""
+        "nvelope.lock.json: .dependencies.dep.kind: expected nvelope.git.RefKind ('tag'|'branch'|'rev'), got \"commit\""
       )
     end
   )

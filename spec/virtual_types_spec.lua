@@ -191,6 +191,32 @@ describe('the types virtual module', function()
       )
     end
 
+    it('checks a call through pcall, which reports no location', function()
+      local project = fixture {
+        ['nvelope.json'] = vim.json.encode { name = 'myplug' },
+        ['lua/myplug/init.lua'] = table.concat({
+          "local types = require 'myplug.vendor.nvl.types'",
+          '---@class myplug.Point',
+          '---@field x number',
+          "return function(value) return pcall(types.check, value, 'myplug.Point', 'point') end",
+          '',
+        }, '\n'),
+      }
+      install(project, {})
+      local out = project .. '-out/myplug.lua'
+      run_ok { '-C', project, 'bundle', '--out', out, 'myplug' }
+      local check = load_bundle(out)() --[[@as fun(value: any): boolean, string]]
+      assert.equal(check { x = 1 }, true)
+      local ok, err = check { x = 'a' }
+      assert.equal(ok, false)
+      assert.equal(err, 'point: .x: expected number, got "a"')
+
+      build_fails(
+        "local types = require 'myplug.vendor.nvl.types'\nreturn pcall(types.check, {}, 'myplug.Nope')\n",
+        "nvl: lua/myplug/init.lua:2: unknown class or alias 'myplug.Nope'"
+      )
+    end)
+
     it(
       'fails on an unknown class, naming the file and line of the check',
       function()

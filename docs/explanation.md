@@ -753,14 +753,17 @@ an object entry whose `exclude` is a string:
 3. With the check, the command stops at load time and names the field, i.e.,
    `nvelope.json: .dependencies.dep.exclude: expected string[], got "x"`.
 
-The shapes are LuaCATS classes in `lua/nvelope/dto.lua`, so the shapes that
-are validated are exactly the shapes the type checker sees. The build script
-`dto/checks.build.lua` writes their checkers into `dto/checks.lua`, as a
-bundle writes the checkers of the `types` module. nvelope cannot use its own
-`types` virtual module here: `nvl install` writes that module's development
-file, and `install` must read the manifest first. The checkers are therefore
-committed, as `parser/ast.lua` is. A rule that a type cannot state, such as an
-alias listed in only one section, is a few lines of Lua after the check.
+The shapes are LuaCATS classes beside the code that reads them, so the shapes that
+are validated are exactly the shapes the type checker sees. nvelope checks
+them with its own `types` virtual module, as a plugin would. A rule that a
+type cannot state, such as an alias listed in only one section, is a few
+lines of Lua after the check.
+
+One step needs care. `nvl install` writes the module's development file, and
+`install` must read the manifest first, so a fresh clone does not have the
+file yet. A checkout of nvelope therefore loads the module's source from
+memory until `install` writes it. The released `nvl` needs no such step,
+because its bundle carries the checkers.
 
 The schemas describe only what is in the files. Splitting `repo@ref` and
 choosing a clone URL stay in `deps.lua`, because they turn a valid entry into a
@@ -897,6 +900,23 @@ are the bytes that ship.
 The cost is that two machines can restore an ignored dev dependency to
 different bytes from one commit, when they run different nvelope versions.
 The source is the same, and only the build differs.
+
+## Why nvl installs Neovim versions itself
+
+A plugin supports a range of Neovim versions, so its specs must run under
+each of them. An example is a plugin that supports 0.10 and also runs on
+nightly: 1. a call that 0.11 added passes under nightly, and 2. the same call
+fails for every user who still runs 0.10. Only a run under 0.10 shows it.
+
+A general tool manager can install Neovim, but each manager has its own rules
+for nightly and for partial versions. So a test grid built on one of them must
+also handle those rules. nvl knows one thing: Neovim's GitHub releases. So it
+takes only exact versions and `nightly`, and every project on a machine shares
+one cache of them.
+
+Nightly changes every day, so nvl compares an installed nightly with its
+release at most once a day. A run of the specs a few times an hour then needs
+no network, and still uses a nightly at most one day old.
 
 ## Dogfooding the argument parser
 

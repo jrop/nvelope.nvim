@@ -23,8 +23,18 @@ end
 local running_as_main = is_main()
 if running_as_main and arg and arg[0] then
   local script_dir = vim.fs.dirname(vim.fn.fnamemodify(arg[0], ':p'))
+  local types_file = script_dir .. '/nvelope/vendor/nvl/types.lua'
   if vim.uv.fs_stat(script_dir .. '/nvelope/vendor/args.lua') then
     package.path = script_dir .. '/?.lua;' .. package.path
+    -- A fresh clone has no development files until `install` writes them, and
+    -- `install` reads the manifest through the types module, so the checkout
+    -- loads that module's source from memory.
+    if not vim.uv.fs_stat(types_file) then
+      package.preload['nvelope.vendor.nvl.types'] = function()
+        local source = require('nvelope.virtual').dev_source('nvelope', 'types')
+        return assert(loadstring(source, '@' .. types_file))()
+      end
+    end
   end
 end
 
@@ -33,6 +43,7 @@ local build = require 'nvelope.build'
 local bundle = require 'nvelope.bundle'
 local deps = require 'nvelope.deps'
 local lint = require 'nvelope.lint'
+local nvim = require 'nvelope.nvim'
 local scaffold = require 'nvelope.scaffold'
 local self_update = require 'nvelope.self_update'
 local version = require 'nvelope.version'
@@ -56,6 +67,7 @@ Commands:
   ls                 Print the tree of vendored dependencies
   lint               Check the project's own Lua for mistakes
   migrate            Move a project from nvim-bundle to nvelope
+  nvim <command>     Install and run Neovim releases
   self-update        Replace this nvl with the latest release
 
 Options:
@@ -100,7 +112,7 @@ end
 --- @class nvelope.Command
 --- @field options table<string, any> an args.nvim spec for this command
 --- @field usage string
---- @field run fun(parsed: table): string, integer? the output, then the exit status when it is not 0
+--- @field run fun(parsed: table): string?, integer? the output, if any, then the exit status when it is not 0
 
 --- @type table<string, nvelope.Command>
 local COMMANDS = {
@@ -456,6 +468,71 @@ Options:
       return table.concat(deps.migrate(), '\n')
     end,
   },
+  nvim = {
+    options = {},
+    usage = [[
+Usage: nvl nvim <command> [<version>...] [-- <args>]
+       nvl nvim@<version> [<args>]
+
+Installs Neovim releases for testing a plugin. A version is exact, such as
+0.11.7, or nightly. Each is downloaded from Neovim's GitHub releases, checked
+against its published sha256, and kept in $XDG_CACHE_HOME/nvelope/nvim
+(~/.cache/nvelope/nvim by default). nightly is compared with its release at
+most once a day.
+
+Commands:
+  install <version>...  Install versions
+  exec <version> [-- <args>]
+                        Run a version's nvim with <args>, installing it first
+  path <version>        Print the path of a version's nvim, installing it first
+  env <version>         Print shell exports that put a version first on PATH
+  ls                    List the installed versions
+  ls-remote             List the versions Neovim released
+  upgrade nightly       Compare nightly with its release now
+  remove <version>...   Delete installed versions
+
+`nvl nvim@<version> <args>` is short for `nvl nvim exec <version> -- <args>`.
+
+Options:
+  -h, --help         Show this help
+]],
+    run = function(parsed)
+      local command = parsed._[1]
+      local versions = vim.list_slice(parsed._, 2) --[[@as string[] ]]
+      if command == 'install' then
+        if #versions == 0 then die 'missing version (for example: nvl nvim install 0.11.7)' end
+        return table.concat(nvim.install(versions), '\n')
+      end
+      --- @param rest_allowed? boolean
+      --- @return string
+      local function the_version(rest_allowed)
+        local version = versions[1]
+        if not version then
+          die(('missing version (for example: nvl nvim %s 0.11.7)'):format(command))
+        end
+        if versions[2] and not rest_allowed then die('unexpected argument ' .. versions[2]) end
+        return version
+      end
+      if command == 'exec' then
+        return nil, nvim.exec(the_version(true), vim.list_slice(versions, 2))
+      end
+      if command == 'path' then return nvim.path(the_version()) end
+      if command == 'env' then return table.concat(nvim.env(the_version()), '\n') end
+      if command == 'upgrade' then return nvim.upgrade(the_version()) end
+      if command == 'ls-remote' then return table.concat(nvim.remote(), '\n') end
+      if command == 'remove' then
+        if #versions == 0 then die 'missing version (for example: nvl nvim remove 0.11.7)' end
+        return table.concat(vim.tbl_map(nvim.remove, versions), '\n')
+      end
+      if command == 'ls' then
+        local installed = nvim.installed()
+        if #installed == 0 then return 'no Neovim version is installed' end
+        return table.concat(installed, '\n')
+      end
+      if not command then die 'missing command (for example: nvl nvim install 0.11.7)' end
+      die('unknown nvim command ' .. command)
+    end,
+  },
   ['self-update'] = {
     options = {},
     usage = [[
@@ -493,9 +570,23 @@ local function exit_error(err)
   os.exit(1)
 end
 
+--- `nvl nvim@<version> <args>`, after any `-C <dir>`, as
+--- `nvl nvim exec <version> -- <args>`, so the parser leaves `<args>` alone.
+--- @param argv string[]
+--- @return string[]
+local function with_nvim_shorthand(argv)
+  local at = argv[1] == '-C' and 3 or 1
+  local version = argv[at] and argv[at]:match '^nvim@(.+)$'
+  if not version then return argv end
+  local rewritten = vim.list_slice(argv, 1, at - 1)
+  vim.list_extend(rewritten, { 'nvim', 'exec', version, '--' })
+  return vim.list_extend(rewritten, vim.list_slice(argv, at + 1))
+end
+
 -- Process boundary: parse argv, run one command, and turn its result into
 -- stdout, stderr, and an exit status. `bundle` is the only public function.
 local function main(argv)
+  argv = with_nvim_shorthand(argv)
   local parse_ok, parsed = pcall(args.parse, ARGS_SPEC, argv)
   if not parse_ok then exit_error('nvl: ' .. tostring(parsed)) end
   --- @cast parsed table
@@ -539,7 +630,7 @@ local function main(argv)
 
   local ok, message, status = pcall(COMMANDS[command].run, opts)
   if not ok then exit_error(message) end
-  io.stdout:write(message .. '\n')
+  if message then io.stdout:write(message .. '\n') end
   if status and status ~= 0 then
     os.exit(status --[[@as integer]])
   end

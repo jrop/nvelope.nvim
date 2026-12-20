@@ -100,6 +100,41 @@ describe('init', function()
     assert.equal(lint.code, 0, (lint.stdout or '') .. (lint.stderr or ''))
   end)
 
+  it('lints with the runtime of the default Neovim, which nvl nvim env gives', function()
+    for _, tool in ipairs { 'mise', 'emmylua_check' } do
+      if vim.fn.executable(tool) == 0 then return Test.pending(tool .. ' is not installed') end
+    end
+    local dir = project_dir 'foo.nvim'
+    assert.equal(init(dir).code, 0)
+    -- The class exists only in the fake release's runtime, so the check passes
+    -- only when lint reads that runtime.
+    local releases = h.fake_neovim {
+      {
+        tag = 'v0.12.6',
+        files = {
+          ['share/nvim/runtime/lua/probe.lua'] = '---@class FakeRuntimeProbe\n',
+          ['share/nvim/runtime/lua/vim.lua'] = '---@type table<string, any>\nvim = {}\n',
+        },
+      },
+    }
+    local file = assert(io.open(dir .. '/lua/foo/probe.lua', 'wb'))
+    file:write '---@type FakeRuntimeProbe?\nlocal probe\nreturn probe\n'
+    file:close()
+    local bin = fixture {
+      nvl = ('#!/bin/sh\nexec nvim --clean -l %s/lua/nvelope.lua "$@"\n'):format(vim.fn.getcwd()),
+    }
+    vim.uv.fs_chmod(bin .. '/nvl', 493)
+    local env = vim.tbl_extend('force', releases.env, {
+      PATH = bin .. ':' .. vim.env.PATH,
+      VIMRUNTIME = '',
+      MISE_TRUSTED_CONFIG_PATHS = dir,
+      MISE_TASK_RUN_AUTO_INSTALL = 'false',
+      MISE_EXEC_AUTO_INSTALL = 'false',
+    })
+    local lint = run_in(dir, { 'mise', 'run', 'lint' }, env)
+    assert.equal(lint.code, 0, (lint.stdout or '') .. (lint.stderr or ''))
+  end)
+
   it('names the project after its directory and vendors test.nvim as a dev dependency', function()
     local dir = project_dir 'foo.nvim'
 
@@ -234,13 +269,13 @@ describe('init', function()
     assert.contains(workflow, 'run: mise run ci')
   end)
 
-  it('writes a mise.toml that pins this nvelope and runs the test grid', function()
+  it('writes a mise.toml that pins this nvelope and runs the test grid through nvl nvim', function()
     local dir = project_dir 'foo.nvim'
     assert.equal(init(dir).code, 0)
 
     local mise_toml = slurp(dir .. '/mise.toml')
     assert.contains(mise_toml, ('"github:jrop/nvelope.nvim" = "%s"'):format(h.cli_version()))
-    assert.contains(mise_toml, 'lua/foo/vendor/test.lua')
+    assert.contains(mise_toml, 'nvl nvim@"$v" --clean -l lua/foo/vendor/test.lua')
     -- mise refuses to read a config it has not been told to trust.
     local proc = run_in(
       dir,
@@ -255,7 +290,7 @@ describe('init', function()
     table.sort(tasks)
     assert.deep_equal(
       tasks,
-      { 'ci', 'fmt', 'fmt:check', 'lint', 'test', 'test:all', 'test:coverage', 'test:version' }
+      { 'ci', 'fmt', 'fmt:check', 'lint', 'test', 'test:all', 'test:coverage' }
     )
   end)
 
@@ -271,7 +306,7 @@ describe('init', function()
       MISE_EXEC_AUTO_INSTALL = 'false',
     }
 
-    for _, task in ipairs { { 'lint' }, { 'test:version', '0.12.6' } } do
+    for _, task in ipairs { { 'lint' }, { 'test' }, { 'test:all' }, { 'test:coverage' } } do
       local proc = run_in(dir, vim.list_extend({ 'mise', 'run' }, task), env)
       assert.ok(proc.code ~= 0, task[1] .. ' passed in a fresh clone')
       assert.contains(proc.stderr or '', 'lua/foo/vendor/test.lua is missing: run `nvl install`')

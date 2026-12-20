@@ -227,8 +227,8 @@ return colors
 ```
 
 1. Run `nvl build`. It writes `lua/myplugin/colors.lua`, which returns the
-   table, and lists the file in the project's `.gitignore`, and in its
-   `.styluaignore` when it has one.
+   table, and lists the file in the project's `.gitignore`. Comments in the
+   file make stylua leave it alone.
 2. Require the module as usual: `require 'myplugin.colors'`.
 3. Run `nvl bundle myplugin`. It runs the scripts first, and each read such
    as `colors.red` becomes a number in the bundle.
@@ -435,6 +435,22 @@ the project, run `nvl install` once to restore it; in CI, run
 from the lock. To make it a regular dependency, install it again without
 `--dev`. See [Dev dependencies](reference.md#dev-dependencies).
 
+## Run a specific Neovim version
+
+Run it through nvl, which installs it first:
+
+```sh
+nvl nvim@0.10.4 --clean -c 'edit README.md'
+```
+
+To make it the `nvim` of the current shell, evaluate its exports:
+
+```sh
+eval "$(nvl nvim env 0.10.4)"
+```
+
+See [`nvim`](reference.md#nvim).
+
 ## Vendor an untagged repository
 
 Name a branch after the `@` to follow it, or a full commit SHA to pin it:
@@ -558,10 +574,10 @@ Run the checks:
 | ------------------------ | ---------------------------------------------------------- |
 | `mise run fmt`           | Format Lua sources with stylua.                            |
 | `mise run fmt:check`     | Check formatting without changing files.                   |
-| `nvl build --check`      | Check that `parser/ast.lua` and `dto/checks.lua` are current. |
+| `nvl build --check`      | Check that `parser/ast.lua` is current.                    |
 | `mise run lint`          | Type-check; warnings are errors.                           |
 | `mise run test`          | Run the specs against Neovim 0.12.6.                       |
-| `mise run test:version`  | Run the specs against one Neovim version, e.g. `0.10.4`.   |
+| `mise run test:version`  | Run the specs against one Neovim version, e.g. `0.10.4`, through `nvl nvim@`. |
 | `mise run test:all`      | Run the specs against 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly. |
 | `mise run test:coverage` | Run the specs with line coverage of `lua/`.                |
 | `mise run ci`            | Run `fmt:check`, `lint`, and `test:all`.                   |

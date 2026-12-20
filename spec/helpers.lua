@@ -360,8 +360,109 @@ local function remove_created()
   created = {}
 end
 
+local ASSET_NAMES = {
+  'nvim-linux-x86_64.tar.gz',
+  'nvim-linux-arm64.tar.gz',
+  'nvim-macos-x86_64.tar.gz',
+  'nvim-macos-arm64.tar.gz',
+}
+
+--- @class spec.NeovimRelease
+--- @field tag string
+--- @field sums? 'digest'|'shasum'|'sha256sum'|'wrong' where the sha256 comes from; `digest` when nil
+--- @field updated_at? string
+--- @field files? table<string, string> more files in the archive, by path under its top folder
+
+--- @param path string
+--- @param content string
+local function write(path, content)
+  vim.fn.mkdir(vim.fs.dirname(path), 'p')
+  local f = assert(io.open(path, 'wb'))
+  f:write(content)
+  f:close()
+end
+
+--- @param path string
+--- @return string
+local function sha256_file(path)
+  local cmd = vim.fn.executable 'sha256sum' == 1 and { 'sha256sum', path }
+    or { 'shasum', '-a', '256', path }
+  return (assert(vim.system(cmd, { text = true }):wait().stdout):match '^%x+')
+end
+
+--- A folder of fake Neovim releases, for `NVL_NEOVIM_RELEASES`. Each release's archive holds a `bin/nvim`
+--- that prints its tag and arguments, and exits with `$FAKE_NVIM_EXIT`.
+--- @param releases spec.NeovimRelease[]
+--- @return { dir: string, env: table<string, string>, cache: string }
+local function fake_neovim(releases)
+  local dir = fixture {}
+  local listed = {}
+  for _, release in ipairs(releases) do
+    local build = ('%s/build/%s'):format(dir, release.tag)
+    local script = build .. '/nvim-fake/bin/nvim'
+    write(
+      script,
+      ('#!/bin/sh\n[ "$1" = --env ] && { command -v nvim; echo "$VIMRUNTIME"; exit; }\necho "nvim %s $*"\nexit ${FAKE_NVIM_EXIT:-0}\n'):format(
+        release.tag
+      )
+    )
+    vim.uv.fs_chmod(script, 493)
+    for path, content in pairs(release.files or {}) do
+      write(build .. '/nvim-fake/' .. path, content)
+    end
+    local archive = ('%s/files/%s.tar.gz'):format(dir, release.tag)
+    vim.fn.mkdir(vim.fs.dirname(archive), 'p')
+    vim.system({ 'tar', '-czf', archive, '-C', build, 'nvim-fake' }):wait()
+    local sha256 = sha256_file(archive)
+    local sums = release.sums or 'digest'
+    local assets, lines = {}, {}
+    for _, name in ipairs(ASSET_NAMES) do
+      local asset = {
+        name = name,
+        browser_download_url = 'file://' .. archive,
+        updated_at = release.updated_at or '2026-01-01T00:00:00Z',
+      }
+      if sums == 'digest' then asset.digest = 'sha256:' .. sha256 end
+      if sums == 'wrong' then asset.digest = 'sha256:' .. string.rep('0', 64) end
+      if sums == 'sha256sum' then
+        local file = ('%s/files/%s-%s.sha256sum'):format(dir, release.tag, name)
+        write(file, sha256 .. '  ' .. name .. '\n')
+        table.insert(assets, {
+          name = name .. '.sha256sum',
+          browser_download_url = 'file://' .. file,
+          updated_at = asset.updated_at,
+        })
+      end
+      lines[#lines + 1] = sha256 .. '  ' .. name
+      table.insert(assets, asset)
+    end
+    if sums == 'shasum' then
+      local file = ('%s/files/%s-shasum.txt'):format(dir, release.tag)
+      write(file, table.concat(lines, '\n') .. '\n')
+      table.insert(assets, {
+        name = 'shasum.txt',
+        browser_download_url = 'file://' .. file,
+        updated_at = '2026-01-01T00:00:00Z',
+      })
+    end
+    listed[#listed + 1] = { tag_name = release.tag, assets = assets }
+  end
+  write(dir .. '/releases', vim.json.encode(listed))
+  local cache = dir .. '-out'
+  return {
+    dir = dir,
+    cache = cache .. '/nvelope/nvim',
+    env = {
+      XDG_CACHE_HOME = cache,
+      NVL_NEOVIM_RELEASES = 'file://' .. dir .. '/releases',
+      GITHUB_TOKEN = '',
+    },
+  }
+end
+
 return {
   fixture = fixture,
+  fake_neovim = fake_neovim,
   slurp = slurp,
   cli = cli,
   run_ok = run_ok,

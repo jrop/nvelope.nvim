@@ -138,11 +138,13 @@ function M.types(tree)
       if not TYPES_FUNCTIONS[field] then
         fail(tree, node, ("virtual module 'types' has no function %s"):format(field))
       end
-      local call = tree:parent(node)
-      if not call or call.kind ~= 'OperatorExpr' or call.left ~= node or not call.arguments then
-        return nil
-      end
-      local name = (call.arguments --[[@as Expression[] ]])[2]
+      return nil
+    end,
+  })
+  parser.visit(tree.chunk, {
+    OperatorExpr = function(node)
+      local call, name = syntax.check_call(node, aliases)
+      if not call then return nil end
       local known, class = false, nil
       if name and name.kind == 'StringExpr' then
         known, class = tree:literal(name)

@@ -44,14 +44,15 @@ All tasks use `mise`:
 - `mise run fmt` - format with stylua
 - `mise run fmt:check` - check formatting
 - `nvim --clean -l lua/nvelope.lua build` - regenerate the committed
-  outputs `lua/nvelope/parser/ast.lua` and `lua/nvelope/dto/checks.lua` from
-  their `*.build.lua` scripts; `build --check` fails when one is stale, and
-  `ci` runs it
-- `mise run lint` - type-check with `emmylua_check` (warnings are errors)
+  output `lua/nvelope/parser/ast.lua` from `parser/ast.build.lua`;
+  `build --check` fails when it is stale, and `ci` runs it
+- `mise run lint` - type-check with `emmylua_check` (warnings are errors),
+  with `VIMRUNTIME` from the checkout's `nvl nvim env` for `vars.nvim_default`,
+  which `.emmyrc.json` reads. mise sets no global `VIMRUNTIME`.
 - `mise run test` - run the specs against Neovim 0.12.6
 - `mise run test:version [--coverage] <version>` - run the specs against one
-  Neovim version, which mise installs first (`nightly` is refreshed when its
-  tag moves)
+  Neovim version through the checkout's `nvl nvim@<version>`, which installs
+  it first (`nightly` is compared with its release once a day)
 - `mise run test:all` - run the specs against every version in
   `vars.nvim_versions` (0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly)
 - `mise run test:coverage` - run the 0.12.6 specs with line coverage of
@@ -76,9 +77,10 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
 - **`lua/nvelope/build.lua`** - `build`: runs each `*.build.lua` (found by
   `files.own_lua`) in a child `nvim --clean -l` with cwd and rtp at the
   project, passes the result back as mpack, renders a string as formatted
-  source with a generated-by line or a table as sorted data, and keeps the
-  ignore blocks (`plan`, `run`, `check`): `.gitignore` lists the untracked
-  outputs, and an existing `.styluaignore` lists every output. `run { frozen = true }` fails
+  source with a generated-by line or a table as sorted data, between
+  `-- stylua: ignore start` and `-- stylua: ignore end` (stylua documents only
+  a range that closes in the scope it opens in), and keeps the `.gitignore`
+  block of untracked outputs (`plan`, `run`, `check`). `run { frozen = true }` fails
   instead of rewriting a tracked file.
 - **`lua/nvelope/bundle.lua`** - module-id resolution, file discovery,
   and static bundle assembly. `discover` runs `build` first, skips
@@ -141,23 +143,23 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
 - **`lua/nvelope/git.lua`** - the git commands every dependency goes
   through: `latest_tag`, `branch_head`, `ref_kind`, and `checkout`, plus
   `init_repository`, which `init` runs.
-- **`lua/nvelope/dto.lua`** - the LuaCATS classes (`nvelope.dto.*`) of
-  every value that enters from outside: the manifest, the lock, and `bundle`
-  options. `manifest`, `lock`, and `bundle_options` fill defaults, check the
-  value against its class, then check the rules a type cannot state (an alias
-  in one section only, the lock entry's sha256 or files, `define` keys and
-  values), and raise `nvl: <what>: ...`. The checkers live in the committed
-  `dto/checks.lua`, which `dto/checks.build.lua` writes from the classes; run
-  `build` after editing a class. It is committed because the CLI reads the
-  manifest through it before it can build anything.
+- **Runtime validation** - every value that enters from outside is checked
+  with `types.check` through nvelope's own `nvelope.vendor.nvl.types`, where
+  it is used: the manifest and lock classes (`nvelope.deps.*`) and their
+  rules in `deps.lua`, `bundle` options (`nvelope.bundle.Options`) and the
+  `define` rules in `bundle.lua`. The call is
+  `pcall(types.check, value, '<class>', what)`, so a bundle validates the name
+  and the error, `nvl: <what>: ...`, has no location. A fresh checkout has no
+  development files, so `lua/nvelope.lua` preloads the types module from
+  `virtual.dev_source` when its file is missing.
 - **`lua/nvelope/parser.lua`, `lua/nvelope/parser/`** - nvelope.parser: a
   lossless, error-recovering LuaJIT parser with
   text edits, patterns, scope analysis, lint rules, a compiler that lowers
   LuaJIT's extension syntax to Lua 5.1 (`compile`), and a formatter that keeps
   line breaks (`format`). `parser/ast.lua` is written by the build script
   `parser/ast.build.lua` and committed, so it bootstraps the parser that
-  `build` itself uses. `build` lists every output in a managed block of
-  `.styluaignore`, because nvelope's formatter does not wrap long lines as
+  `build` itself uses. Its stylua ignore comments keep stylua from
+  rewrapping it, because nvelope's formatter does not wrap long lines as
   stylua does. Its specs live in
   `spec/parser/`, and they run compiled output in PUC Lua 5.1, a system
   `lua5.1` or a `lua` that reports 5.1. mise does not install it. When no
@@ -225,6 +227,18 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
   every own Lua file (not `lua/<name>/vendor/`, `dist/`, or hidden folders),
   and reports one line per finding. A command's `run` may return an exit
   status after its output, which `main` passes to `os.exit`.
+- **`lua/nvelope/nvim.lua`** - `nvl nvim`: installs exact
+  Neovim releases and nightly from the GitHub release list into
+  `$XDG_CACHE_HOME/nvelope/nvim/<version>/`, checked against the published
+  sha256 (asset `digest`, else `shasum.txt`, else `<archive>.sha256sum`). Each
+  version is extracted into a temporary folder and renamed into place.
+  `install.json` records the install (`nvelope.nvim.Install`). Nightly is
+  compared with its release when `checked_at` is a day old or more, and an
+  unreadable release keeps the installed copy. `NVL_NEOVIM_RELEASES` points
+  the specs at a `file://` release list whose archives hold a stub `bin/nvim`.
+  `main` rewrites `nvl nvim@<v> <args>` to `nvl nvim exec <v> -- <args>`
+  before parsing. `exec` puts the version's `bin` first on `PATH` and sets
+  its `VIMRUNTIME`, so the specs' child `nvim` is the same version.
 - **`lua/nvelope/self_update.lua`** - `self-update`: downloads the latest
   release with curl, checks it against `nvl.sha256`, and renames it over the
   running file. A copy under mise's installs is refused, because mise owns its

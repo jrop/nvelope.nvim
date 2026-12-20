@@ -3,6 +3,8 @@
 --- also starts each new project's repository here.
 local M = {}
 
+--- @alias nvelope.git.RefKind 'tag'|'branch'|'rev'
+
 --- @param msg string
 --- @return never
 local function die(msg) error('nvl: ' .. msg, 0) end
@@ -62,7 +64,7 @@ end
 --- name, as it does in git.
 --- @param url string
 --- @param ref string
---- @return nvelope.dto.RefKind
+--- @return nvelope.git.RefKind
 function M.ref_kind(url, ref)
   if (#ref == 40 or #ref == 64) and ref:match '^%x+$' then return 'rev' end
   local tag, branch = 'refs/tags/' .. ref, 'refs/heads/' .. ref
@@ -91,7 +93,7 @@ end
 --- `clone --branch` picks the branch when a tag shares its name. A rev may be
 --- any commit, so it needs the full history.
 --- @param url string
---- @param kind nvelope.dto.RefKind
+--- @param kind nvelope.git.RefKind
 --- @param ref string
 --- @param dir string
 --- @return string commit

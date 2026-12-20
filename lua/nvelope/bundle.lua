@@ -4,13 +4,13 @@
 --- still loading while it runs a command.
 local annotations = require 'nvelope.types.annotations'
 local build = require 'nvelope.build'
-local dto = require 'nvelope.dto'
 local files = require 'nvelope.files'
 local fold = require 'nvelope.transform.fold'
 local parser = require 'nvelope.parser'
 local registry = require 'nvelope.registry'
 local syntax = require 'nvelope.transform.syntax'
 local transform = require 'nvelope.transform'
+local types = require 'nvelope.vendor.nvl.types'
 local types_generate = require 'nvelope.types.generate'
 local virtual = require 'nvelope.virtual'
 
@@ -498,8 +498,9 @@ local function required_virtual_modules(sources, kind)
   return ids
 end
 
---- The class names that `<alias>.check(value, '<name>')` calls pass as a
---- literal, where `<alias>` is a local bound to a types virtual module.
+--- The class names that `<alias>.check(value, '<name>')` calls, direct or
+--- through `pcall`, pass as a literal, where `<alias>` is a local bound to a
+--- types virtual module.
 --- @param sources nvelope.bundle.Source[]
 --- @return string[]
 local function checked_names(sources)
@@ -519,12 +520,7 @@ local function checked_names(sources)
       })
       parser.visit(chunk, {
         OperatorExpr = function(node)
-          local arguments = node.arguments --[[@as Expression[]? ]]
-          local callee = node.left --[[@as OperatorExpr?]]
-          if not arguments or not callee then return nil end
-          if callee.kind ~= 'OperatorExpr' or callee.op ~= '.' then return nil end
-          if not aliases[syntax.name_of(callee.left) or ''] then return nil end
-          local name = arguments[2]
+          local _, name = syntax.check_call(node, aliases)
           local value = name and string_value(source.src, name)
           if value then found[value] = true end
           return nil
@@ -610,10 +606,68 @@ end
 --- `opts.entry` is the module the bundle returns; without one, the bundle
 --- returns a registry. The options are validated because this is the public
 --- Lua API, so a caller's typo must fail rather than be ignored.
---- @param opts nvelope.dto.BundleOptions
+--- The fields that say how a dependency is built. They appear in the manifest,
+--- in the lock, and in `bundle` options.
+--- @class nvelope.bundle.BuildSettings
+--- @field entry? string
+--- @field root? string
+--- @field exclude? string[]
+
+--- Options for the public `bundle` API. Exact, so a misspelled option fails
+--- instead of being silently ignored.
+--- @class (exact) nvelope.bundle.Options: nvelope.bundle.BuildSettings
+--- @field out? string
+--- @field bin? boolean
+--- @field define? table<string, string> each global name or dotted path, and the Lua expression that replaces it
+--- @field salt? string the package every module belongs to, such as a repo URL, which salts each module's hash, so identical code from unrelated packages stays apart
+
+--- The define pass matches only a global name or a dotted path of plain
+--- names, so a key of any other form could never match.
+--- @param key string
+--- @return boolean
+local function is_dotted_name(key)
+  for part in (key .. '.'):gmatch '(.-)%.' do
+    if not part:match '^[%a_][%w_]*$' then return false end
+  end
+  return true
+end
+
+--- A value replaces one expression on one line. `return v` rejects a value
+--- that would leak past the expression, such as `x) (y`, and `return (v)`
+--- rejects a list of values, such as `1, 2`.
+--- @param value string
+--- @return boolean
+local function is_expression(value)
+  if value:find '[\r\n]' then return false end
+  return loadstring('return ' .. value) ~= nil and loadstring('return (' .. value .. ')') ~= nil
+end
+
+--- @param define table<string, string>
+local function check_define(define)
+  for key, expression in pairs(define) do
+    local root = key:match '^[^.]+'
+    if not is_dotted_name(key) then
+      die(
+        ('bundle options: define %q: Expected a global name or a dotted path, such as vim.g.x'):format(
+          key
+        )
+      )
+    end
+    if root == 'require' or root == 'pcall' or root == 'xpcall' then
+      die(('bundle options: define %q: require, pcall, and xpcall cannot be defined'):format(key))
+    end
+    if not is_expression(expression) then
+      die(('bundle options: define %q: Expected one Lua expression on one line'):format(key))
+    end
+  end
+end
+
+--- @param opts nvelope.bundle.Options
 --- @return nvelope.bundle.Result
 function M.bundle(opts)
-  opts = dto.bundle_options(opts)
+  local ok, err = pcall(types.check, opts, 'nvelope.bundle.Options', 'bundle options')
+  if not ok then die(err) end
+  check_define(opts.define or {})
   local root = (opts.root or M.DEFAULT_ROOT):gsub('/+$', '')
   if opts.bin and not opts.entry then
     die '--bin needs an entry (for example: nvl bundle mycli --bin)'

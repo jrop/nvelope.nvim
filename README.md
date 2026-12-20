@@ -41,6 +41,10 @@ the Lua source or data it returns to `<module>.lua`. A bundle folds each read
 of such data into a literal. See
 [Generate a module with a build script](docs/how-to.md#generate-a-module-with-a-build-script).
 
+`nvl nvim` installs exact Neovim releases and nightly, each checked against
+its published sha256, and runs them. See
+[Run a specific Neovim version](docs/how-to.md#run-a-specific-neovim-version).
+
 ## Requirements
 
 - Neovim 0.10 or newer

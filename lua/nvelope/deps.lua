@@ -4,10 +4,10 @@
 --- for and what it resolved to.
 local build = require 'nvelope.build'
 local bundle = require 'nvelope.bundle'
-local dto = require 'nvelope.dto'
 local files = require 'nvelope.files'
 local git = require 'nvelope.git'
 local registry = require 'nvelope.registry'
+local types = require 'nvelope.vendor.nvl.types'
 local version = require 'nvelope.version'
 local virtual = require 'nvelope.virtual'
 
@@ -34,12 +34,90 @@ local VENDORED_HEADER = '---@diagnostic disable\n'
 --- @return never
 local function die(msg) error('nvl: ' .. msg, 0) end
 
+--- How a project vendors every dependency: `fs`, one file per module in a
+--- folder of `vendor/` named after its repository, or `bundle`, one
+--- self-contained file per dependency. A manifest that names neither stores
+--- `fs`. In the lock, an entry without it is a bundle.
+--- @alias nvelope.deps.Storage 'bundle'|'fs'
+
+--- The object form of a manifest entry. It is exact, because a misspelled
+--- setting would otherwise be dropped and the dependency built without it.
+--- @class (exact) nvelope.deps.DependencyObject: nvelope.bundle.BuildSettings
+--- @field repo string
+--- @field ref? string
+
+--- A manifest entry: `repo[@ref]`, or an object when it has build settings.
+--- @alias nvelope.deps.ManifestDependency string|nvelope.deps.DependencyObject
+
+--- Unknown top-level keys pass through, so a rewrite keeps whatever else the
+--- user keeps in the file.
+--- @class nvelope.deps.Manifest
+--- @field name? string
+--- @field storage? nvelope.deps.Storage
+--- @field dependencies table<string, nvelope.deps.ManifestDependency>
+--- @field dev_dependencies table<string, nvelope.deps.ManifestDependency>
+
+--- A dependency that a vendored dependency brings with it, as `ls` prints it.
+--- @class (exact) nvelope.deps.LockedDependency
+--- @field source string
+--- @field ref string
+--- @field commit string
+--- @field storage? nvelope.deps.Storage
+
+--- What one dependency resolved to. The lock is written by nvelope, so an
+--- unknown key means the file was edited or comes from another version.
+--- @class (exact) nvelope.deps.LockEntry: nvelope.bundle.BuildSettings
+--- @field source string
+--- @field ref string
+--- @field kind nvelope.git.RefKind
+--- @field commit string
+--- @field built_with string
+--- @field storage? nvelope.deps.Storage
+--- @field sha256? string
+--- @field files? table<string, string> each file `fs` storage wrote, relative to the project, and its sha256
+--- @field dependencies? table<string, nvelope.deps.LockedDependency> the dependencies this one brings with it, keyed by their alias path below it, such as `inner/leaf`
+
+--- The version is checked, so a lock in a format this release does not know
+--- is rejected rather than misread.
+--- @class nvelope.deps.Lock
+--- @field lock_version 1
+--- @field dependencies table<string, nvelope.deps.LockEntry>
+
+--- The manifest and the lock come from the user, so a problem names the file,
+--- not the line of nvelope that checks it: a check through `pcall` reports no
+--- location.
+--- @param ok boolean
+--- @param err any
+local function rethrow(ok, err)
+  if not ok then die(tostring(err)) end
+end
+
+--- A manifest, with each section it leaves out empty, so no reader handles a
+--- nil that parsing already ruled out.
+--- @param value any the decoded file
+--- @param what string
+--- @return nvelope.deps.Manifest
+local function check_manifest(value, what)
+  if type(value) == 'table' then
+    value.dependencies = value.dependencies or {}
+    value.dev_dependencies = value.dev_dependencies or {}
+  end
+  rethrow(pcall(types.check, value, 'nvelope.deps.Manifest', what))
+  --- @cast value nvelope.deps.Manifest
+  for alias in pairs(value.dev_dependencies) do
+    if value.dependencies[alias] then
+      die(what .. ': An alias is listed in dependencies or dev_dependencies, not both')
+    end
+  end
+  return value
+end
+
 --- One manifest entry, with the string form split into its repo and ref.
---- @class nvelope.deps.Dependency: nvelope.dto.BuildSettings
+--- @class nvelope.deps.Dependency: nvelope.bundle.BuildSettings
 --- @field repo string as written: a git URL or `owner/repo`
 --- @field url string what git clones
 --- @field ref? string a tag, branch, or commit; nil until the newest tag is chosen
---- @field kind? nvelope.dto.RefKind what `ref` names, once resolved
+--- @field kind? nvelope.git.RefKind what `ref` names, once resolved
 --- @field dev? boolean listed under `dev_dependencies`
 --- @field storage? 'fs' the project's storage; nil for a bundle
 
@@ -47,7 +125,7 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- comparing need.
 --- @class nvelope.deps.Resolved: nvelope.deps.Dependency
 --- @field ref string
---- @field kind nvelope.dto.RefKind
+--- @field kind nvelope.git.RefKind
 
 --- `owner/repo` is shorthand for its GitHub URL; anything else is a location
 --- git understands, so it is cloned as written. A GitHub owner never starts
@@ -74,7 +152,7 @@ local function canonical_url(url)
   return (url:gsub('/+$', ''):gsub('%.git$', ''))
 end
 
---- @param entry nvelope.dto.ManifestDependency
+--- @param entry nvelope.deps.ManifestDependency
 --- @return nvelope.deps.Dependency
 local function parse(entry)
   if type(entry) == 'string' then
@@ -97,13 +175,13 @@ end
 
 --- A project stores every dependency one way, `fs` unless its manifest says
 --- `bundle`.
---- @param manifest nvelope.dto.Manifest
+--- @param manifest nvelope.deps.Manifest
 --- @return 'fs'?
 local function storage(manifest) return manifest.storage ~= 'bundle' and 'fs' or nil end
 
 --- Both manifest sections as one table, because every command treats a dev
 --- dependency like any other; only a build of the project tells them apart.
---- @param manifest nvelope.dto.Manifest
+--- @param manifest nvelope.deps.Manifest
 --- @return table<string, nvelope.deps.Dependency>
 local function dependencies(manifest)
   local deps = {}
@@ -122,21 +200,21 @@ end
 
 --- Record `entry` in the section `dev` names. An alias lives in exactly one
 --- section, so this also clears it from the other, and a nil entry clears both.
---- @param manifest nvelope.dto.Manifest
+--- @param manifest nvelope.deps.Manifest
 --- @param alias string
---- @param entry nvelope.dto.ManifestDependency?
+--- @param entry nvelope.deps.ManifestDependency?
 --- @param dev boolean?
 local function record(manifest, alias, entry, dev)
   manifest.dependencies[alias] = not dev and entry or nil
   manifest.dev_dependencies[alias] = dev and entry or nil
 end
 
---- @param dep nvelope.deps.Dependency | nvelope.dto.LockEntry
---- @return nvelope.dto.BuildSettings
+--- @param dep nvelope.deps.Dependency | nvelope.deps.LockEntry
+--- @return nvelope.bundle.BuildSettings
 local function settings(dep) return { entry = dep.entry, root = dep.root, exclude = dep.exclude } end
 
 --- @param dep nvelope.deps.Dependency
---- @return nvelope.dto.ManifestDependency
+--- @return nvelope.deps.ManifestDependency
 local function manifest_entry(dep)
   if not next(settings(dep)) then return dep.repo .. (dep.ref and '@' .. dep.ref or '') end
   return {
@@ -152,7 +230,7 @@ end
 --- ref, build settings, and storage. A dependency with no ref pins nothing
 --- yet, so it never matches.
 --- @param dep nvelope.deps.Dependency
---- @param entry nvelope.dto.LockEntry
+--- @param entry nvelope.deps.LockEntry
 --- @return boolean
 local function locked(dep, entry)
   return dep.ref ~= nil
@@ -166,7 +244,7 @@ end
 --- lock, so only a new or changed ref asks the remote, and a dependency with
 --- no ref gets the newest stable tag.
 --- @param dep nvelope.deps.Dependency
---- @param entry nvelope.dto.LockEntry? the lock entry
+--- @param entry nvelope.deps.LockEntry? the lock entry
 --- @return nvelope.deps.Resolved
 local function resolve(dep, entry)
   if dep.kind then
@@ -243,7 +321,7 @@ end
 --- A missing manifest is valid: `install` creates one. The absent value still
 --- goes through the schema, so its defaults come from one place.
 --- @param dir string?
---- @return nvelope.dto.Manifest
+--- @return nvelope.deps.Manifest
 local function read_manifest(dir)
   local path = project_file(dir, MANIFEST)
   local content = files.read(path)
@@ -251,12 +329,12 @@ local function read_manifest(dir)
     die(('%s has merge conflicts; resolve them first'):format(path))
   end
   local manifest = content and files.decode_json(content, path) or {}
-  return dto.manifest(manifest, path)
+  return check_manifest(manifest, path)
 end
 
 --- The project's module root is `lua/<name>/`: the manifest's `name`, else the
 --- one package under `lua/`.
---- @param manifest nvelope.dto.Manifest
+--- @param manifest nvelope.deps.Manifest
 --- @param dir string?
 --- @return string
 local function module_name(manifest, dir)
@@ -277,24 +355,42 @@ end
 
 --- @class nvelope.deps.Project
 --- @field name? string inferred on first use, so commands that fail early never need it
---- @field manifest nvelope.dto.Manifest
---- @field lock nvelope.dto.Lock
+--- @field manifest nvelope.deps.Manifest
+--- @field lock nvelope.deps.Lock
 --- @field conflicted boolean the lock file holds both sides of an unresolved merge
 --- @field overrides nvelope.deps.Overrides
 
 --- @alias nvelope.deps.Overrides table<string, nvelope.deps.Dependency> each replacement, by the canonical URL of the repo it replaces
 
+--- A bundle is checked by the sha256 of its file, and `fs` storage by the
+--- sha256 of each file it writes, so an entry records the one its storage
+--- needs.
+--- @param entry nvelope.deps.LockEntry
+--- @return boolean
+local function has_its_check(entry)
+  if entry.storage == 'fs' then return entry.files ~= nil and entry.sha256 == nil end
+  return entry.sha256 ~= nil and entry.files == nil
+end
+
 --- A missing lock is valid, as a missing manifest is.
 --- @param content string?
 --- @param path string
---- @return nvelope.dto.Lock
+--- @return nvelope.deps.Lock
 local function check_lock(content, path)
   local lock = content and files.decode_json(content, path) or { lock_version = LOCK_VERSION }
-  return dto.lock(lock, path)
+  if type(lock) == 'table' then lock.dependencies = lock.dependencies or {} end
+  rethrow(pcall(types.check, lock, 'nvelope.deps.Lock', path))
+  --- @cast lock nvelope.deps.Lock
+  for alias, entry in pairs(lock.dependencies) do
+    if not has_its_check(entry) then
+      die(('%s: %s: A bundle records sha256, and fs storage records files'):format(path, alias))
+    end
+  end
+  return lock
 end
 
 --- @param dir string?
---- @return nvelope.dto.Lock
+--- @return nvelope.deps.Lock
 local function read_lock(dir)
   local path = project_file(dir, LOCK)
   return check_lock(files.read(path), path)
@@ -302,7 +398,7 @@ end
 
 --- The files that the `fs` dependencies `aliases` hold, as their lock entries
 --- record them, relative to the project directory.
---- @param lock nvelope.dto.Lock
+--- @param lock nvelope.deps.Lock
 --- @param aliases string[]
 --- @return table<string, true>
 local function locked_files(lock, aliases)
@@ -316,14 +412,14 @@ local function locked_files(lock, aliases)
   return found
 end
 
---- @return nvelope.dto.Manifest
+--- @return nvelope.deps.Manifest
 local function read_local_manifest()
   local content = files.read(LOCAL_MANIFEST)
   local overrides = content and files.decode_json(content, LOCAL_MANIFEST) or {}
-  return dto.manifest(overrides, LOCAL_MANIFEST)
+  return check_manifest(overrides, LOCAL_MANIFEST)
 end
 
---- @param manifest nvelope.dto.Manifest
+--- @param manifest nvelope.deps.Manifest
 --- @return nvelope.deps.Overrides
 local function read_overrides(manifest)
   local overrides = read_local_manifest()
@@ -435,8 +531,8 @@ end
 --- directory: each dev dependency's vendored file, and the registry files that
 --- no other dependency reaches.
 --- @param name string the project's module root
---- @param manifest nvelope.dto.Manifest
---- @param lock nvelope.dto.Lock
+--- @param manifest nvelope.deps.Manifest
+--- @param lock nvelope.deps.Lock
 --- @return string[] sorted
 local function dev_only(name, manifest, lock)
   local aliases = sorted_keys(manifest.dev_dependencies)
@@ -501,7 +597,7 @@ end
 --- records. `fs` storage builds those dependencies on their own instead.
 --- @param root string
 --- @param dir string
---- @param manifest nvelope.dto.Manifest
+--- @param manifest nvelope.deps.Manifest
 --- @return string[]
 local function vendored_excludes(root, dir, manifest)
   local aliases = sorted_keys(dependencies(manifest))
@@ -514,10 +610,10 @@ end
 
 --- Record `node` under `alias` in `tree`, and the tree below it under paths
 --- that start with `alias`, e.g. `inner/leaf` for `leaf` below `inner`.
---- @param tree table<string, nvelope.dto.LockedDependency>
+--- @param tree table<string, nvelope.deps.LockedDependency>
 --- @param alias string
---- @param node nvelope.dto.LockedDependency|nvelope.dto.LockEntry
---- @param below table<string, nvelope.dto.LockedDependency>?
+--- @param node nvelope.deps.LockedDependency|nvelope.deps.LockEntry
+--- @param below table<string, nvelope.deps.LockedDependency>?
 local function add_subtree(tree, alias, node, below)
   tree[alias] =
     { source = node.source, ref = node.ref, commit = node.commit, storage = node.storage }
@@ -535,10 +631,10 @@ end
 --- package, else the root's one package), the commit that was built, and the
 --- dependencies it brings, by alias path.
 --- @param dep nvelope.deps.Dependency
---- @param kind nvelope.dto.RefKind
+--- @param kind nvelope.git.RefKind
 --- @param ref string
 --- @param alias string?
---- @return string content, string alias, string commit, table<string, nvelope.dto.LockedDependency> tree
+--- @return string content, string alias, string commit, table<string, nvelope.deps.LockedDependency> tree
 local function build_from_source(dep, kind, ref, alias)
   local checkout = vim.fn.tempname()
   local out = checkout .. '.bundle.lua'
@@ -585,10 +681,10 @@ local link_fs
 --- @field main string the registry name the shim returns: the entry, else a table of loaders
 --- @field commit string
 --- @field alias string
---- @field tree table<string, nvelope.dto.LockedDependency> what it brings, by alias path
+--- @field tree table<string, nvelope.deps.LockedDependency> what it brings, by alias path
 
 --- @param dep nvelope.deps.Dependency
---- @param kind nvelope.dto.RefKind
+--- @param kind nvelope.git.RefKind
 --- @param ref string
 --- @param alias string?
 --- @param overrides nvelope.deps.Overrides
@@ -826,7 +922,7 @@ function M.overridden() return overridden_aliases(load_project()) end
 
 --- @param project nvelope.deps.Project
 --- @param dep nvelope.deps.Dependency
---- @param entry nvelope.dto.LockEntry?
+--- @param entry nvelope.deps.LockEntry?
 --- @return boolean
 local function affected_by_override(project, dep, entry)
   if project.overrides[canonical_url(dep.url)] then return true end
@@ -945,7 +1041,7 @@ end
 --- last build: a newer nvelope can emit other bytes from the same commit.
 --- @param dep nvelope.deps.Dependency
 --- @param alias string
---- @param entry nvelope.dto.LockEntry updated to witness this build when `record`
+--- @param entry nvelope.deps.LockEntry updated to witness this build when `record`
 --- @param path string
 --- @param name string the project's module root
 --- @param record boolean
@@ -965,7 +1061,7 @@ local function restore(dep, alias, entry, path, name, record)
   end
 end
 
---- @class nvelope.deps.InstallOptions: nvelope.dto.BuildSettings
+--- @class nvelope.deps.InstallOptions: nvelope.bundle.BuildSettings
 --- @field as? string overrides the package name as the file name
 --- @field force? boolean overwrite a file that install did not create
 --- @field dev? boolean record it under `dev_dependencies`
@@ -1033,7 +1129,7 @@ function M.remove(alias)
   finish_vendor_change(project)
 end
 
---- @param overrides nvelope.dto.Manifest
+--- @param overrides nvelope.deps.Manifest
 local function write_local_manifest(overrides)
   if not next(overrides.dependencies) and not next(overrides.dev_dependencies) then
     os.remove(LOCAL_MANIFEST)
@@ -1081,7 +1177,7 @@ local function short(commit) return commit and commit:sub(1, 7) or '(unlocked)' 
 --- or a rev. A tag moves to the newest stable tag, and a branch to its remote
 --- head, compared with the locked commit.
 --- @param dep nvelope.deps.Resolved
---- @param entry nvelope.dto.LockEntry? the lock entry
+--- @param entry nvelope.deps.LockEntry? the lock entry
 --- @return { from: string, to: string, ref: string }?
 local function newer(dep, entry)
   if dep.kind == 'rev' then return nil end
@@ -1152,7 +1248,7 @@ function M.ls()
   local lines = { project_name(project) }
   local seen = {}
 
-  --- @param nodes table<string, nvelope.dto.LockedDependency> alias path -> dependency
+  --- @param nodes table<string, nvelope.deps.LockedDependency> alias path -> dependency
   --- @param path string the parent's alias path, or '' for the project
   --- @param indent string
   --- @param shared boolean whether the parent's files are the project's own
@@ -1200,7 +1296,7 @@ end
 --- Whether the vendored files of `alias` still match its lock entry.
 --- @param name string
 --- @param alias string
---- @param entry nvelope.dto.LockEntry
+--- @param entry nvelope.deps.LockEntry
 --- @return boolean
 local function intact(name, alias, entry)
   if entry.files then return fs_intact(entry.files) end

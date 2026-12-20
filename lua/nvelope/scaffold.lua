@@ -57,23 +57,24 @@ nvim_default = "0.12.6"
 nvim_versions = "0.10.4 0.11.7 {{vars.nvim_default}} 0.13.0 nightly"
 
 ################################################################################
-# Env
-################################################################################
-
-[env]
-# .emmyrc.json loads Neovim's runtime as a type library through $VIMRUNTIME. An
-# editor sets it for its language server, but a shell running `emmylua_check`
-# does not.
-VIMRUNTIME = { value = "{{ exec(command='nvim --clean --headless +\"lua io.stdout:write(vim.env.VIMRUNTIME)\" +qa') }}", tools = true }
-
-################################################################################
 # Tasks
 ################################################################################
 
 [tasks]
 fmt = "stylua ."
 "fmt:check" = "stylua --check ."
-lint = { depends = ["installed"], run = "emmylua_check --warnings-as-errors ." }
+
+# .emmyrc.json loads Neovim's runtime as a type library through $VIMRUNTIME.
+# Neovim sets it for the language server it starts, but a shell does not, so
+# lint takes the runtime of the default version from `nvl nvim env`.
+[tasks.lint]
+depends = ["installed"]
+run = '''
+set -e
+exports=$(nvl nvim env {{vars.nvim_default}})
+eval "$exports"
+emmylua_check --warnings-as-errors .
+'''
 
 # git ignores the dev dependencies, so a fresh clone needs `nvl install` before
 # the tasks that use them.
@@ -81,36 +82,23 @@ lint = { depends = ["installed"], run = "emmylua_check --warnings-as-errors ." }
 hide = true
 run = '[ -f lua/@NAME@/vendor/test.lua ] || { echo "lua/@NAME@/vendor/test.lua is missing: run \`nvl install\`" >&2; exit 1; }'
 
-[tasks."test:version"]
-depends = ["installed"]
-usage = '''
-arg "<version>"
-flag "--coverage"
-'''
-run = '''
-tool="aqua:neovim/neovim@$usage_version"
-[ "$usage_version" = nightly ] && tool='vfox:jdx/vfox-neovim@nightly'
-# With auto-install off, `mise exec` on a missing version warns and runs the
-# default `nvim` from PATH, so the suite would pass under the wrong version.
-# Installing first makes a missing version an error instead.
-mise install "$tool"
-# The nightly tag moves, so refresh it when its checksum changed.
-[ "$usage_version" = nightly ] && { mise upgrade "$tool" >/dev/null 2>&1 || true; }
-mise exec "$tool" -- nvim --clean -l lua/@NAME@/vendor/test.lua ${usage_coverage:+--coverage}
-'''
-
 [tasks.test]
-run = "mise run test:version {{vars.nvim_default}}"
+depends = ["installed"]
+run = "nvl nvim@{{vars.nvim_default}} --clean -l lua/@NAME@/vendor/test.lua"
 
+# `nvl nvim@<version>` installs a missing version first, and checks its sha256.
 [tasks."test:all"]
+depends = ["installed"]
 run = '''
+set -e
 for v in {{vars.nvim_versions}}; do
-  mise run test:version "$v"
+  nvl nvim@"$v" --clean -l lua/@NAME@/vendor/test.lua
 done
 '''
 
 [tasks."test:coverage"]
-run = "mise run test:version --coverage {{vars.nvim_default}}"
+depends = ["installed"]
+run = "nvl nvim@{{vars.nvim_default}} --clean -l lua/@NAME@/vendor/test.lua --coverage"
 
 [tasks.ci]
 run = '''

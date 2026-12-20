@@ -35,6 +35,26 @@ describe('public API', function()
   end)
 end)
 
+describe('a checkout without development files', function()
+  it('checks the manifest without writing them', function()
+    local checkout = fixture {}
+    vim.system({ 'cp', '-r', 'lua', checkout }):wait()
+    vim.fn.delete(checkout .. '/lua/nvelope/vendor/nvl', 'rf')
+    local project = fixture { ['nvelope.json'] = '{"name": 3}' }
+
+    local proc = vim
+      .system(
+        { 'nvim', '--clean', '-l', checkout .. '/lua/nvelope.lua', '-C', project, 'remove', 'dep' },
+        { text = true }
+      )
+      :wait()
+
+    assert.equal(proc.code, 1)
+    assert.equal(proc.stderr, 'nvl: nvelope.json: .name: expected string, got 3\n')
+    assert.is_nil(vim.uv.fs_stat(checkout .. '/lua/nvelope/vendor/nvl'))
+  end)
+end)
+
 describe('arguments', function()
   it('requires an entry for --bin', function()
     local root = fixture { ['entry.lua'] = 'return 1\n' }
