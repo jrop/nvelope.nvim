@@ -166,6 +166,59 @@ describe('the types virtual module', function()
       assert.contains(tostring(err), want)
     end)
 
+    it('checks a list in development and in a bundle, which carries its class', function()
+      local project = fixture {
+        ['nvelope.json'] = vim.json.encode { name = 'myplug' },
+        ['lua/myplug/init.lua'] = (SETUP:gsub(
+          "types.check%(opts, 'myplug.Opts'%)",
+          "types.check_list(opts, 'myplug.Opts')[1]"
+        )),
+      }
+      install(project, {})
+      local want = 'myplug.Opts[]: [2].name: expected string, got 1'
+      assert.contains(run_in(project, CALL_SETUP:format "{ { name = 'a' }, { name = 1 } }"), want)
+      local out = project .. '-out/myplug.lua'
+      run_ok { '-C', project, 'bundle', '--out', out, 'myplug' }
+      vim.fn.delete(project .. '/lua', 'rf')
+      local myplug = load_bundle(out)()
+      local ok, err = pcall(function() return myplug.setup { { name = 'a' }, { name = 1 } } end)
+      assert.ok(not ok)
+      assert.contains(tostring(err), want)
+      assert.equal(myplug.setup { { name = 'a' } }, 'a')
+    end)
+
+    it('decodes JSON in development and in a bundle, which carries its classes', function()
+      local project = fixture {
+        ['nvelope.json'] = vim.json.encode { name = 'myplug' },
+        ['lua/myplug/init.lua'] = table.concat({
+          "local types = require 'myplug.vendor.nvl.types'",
+          '---@class myplug.Point',
+          '---@field x number',
+          'return {',
+          "  one = function(text) return types.check_json(text, 'myplug.Point').x end,",
+          "  all = function(text) return #types.check_json_list(text, 'myplug.Point') end,",
+          '}',
+          '',
+        }, '\n'),
+      }
+      install(project, {})
+      local script = [[
+local myplug = require 'myplug'
+io.stdout:write(myplug.one '{"x": 1}', ' ', myplug.all '[{"x": 1}, {"x": 2}]', ' ')
+io.stdout:write(select(2, pcall(myplug.one, '{"x": "a"}')), ' ')
+io.stdout:write(select(2, pcall(myplug.all, '[{"x": 1}, {"x": "b"}]')))
+]]
+      local want =
+        '1 2 myplug.Point: .x: expected number, got "a" myplug.Point[]: [2].x: expected number, got "b"'
+      local function located(out) return (out:gsub('[^ ]*:%d+: ', '')) end
+      assert.equal(located(run_in(project, script)), want)
+      local out = project .. '-out/myplug.lua'
+      run_ok { '-C', project, 'bundle', '--out', out, 'myplug' }
+      vim.fn.delete(project .. '/lua', 'rf')
+      write(project .. '/lua/myplug.lua', h.slurp(out))
+      assert.equal(located(run_in(project, script)), want)
+    end)
+
     it('adds no module to a bundle that does not check types', function()
       local project = fixture {
         ['nvelope.json'] = vim.json.encode { name = 'myplug' },
@@ -256,6 +309,26 @@ describe('the types virtual module', function()
             '',
           }, '\n'),
           'nvl: lua/myplug/init.lua:4: types.check takes a literal class name in a bundle'
+        )
+      end
+    )
+
+    it(
+      'fails a bundle whose list check names an unknown class',
+      function()
+        build_fails(
+          "local types = require 'myplug.vendor.nvl.types'\n\nreturn types.check_list({}, 'myplug.Nope')\n",
+          "nvl: lua/myplug/init.lua:3: unknown class or alias 'myplug.Nope'"
+        )
+      end
+    )
+
+    it(
+      'fails a bundle whose JSON decode names an unknown class',
+      function()
+        build_fails(
+          "local types = require 'myplug.vendor.nvl.types'\n\nreturn types.check_json_list('[]', 'myplug.Nope')\n",
+          "nvl: lua/myplug/init.lua:3: unknown class or alias 'myplug.Nope'"
         )
       end
     )

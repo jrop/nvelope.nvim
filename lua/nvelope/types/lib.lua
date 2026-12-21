@@ -176,7 +176,7 @@ function M.array(item)
     text = text,
     check = function(value, path, problems)
       if type(value) ~= 'table' then return mismatch(problems, path, text, value) end
-      for i = 1, #value do
+      for i = 1, table.maxn(value) do
         item.check(value[i], path .. '[' .. i .. ']', problems)
       end
     end,
@@ -355,6 +355,9 @@ end
 
 --- @class nvelope.types.Registry
 --- @field check fun(value: any, name: string, what?: string): any `value`, or an error that lists each mismatch, which starts with `what` or else `name`
+--- @field check_list fun(value: any, name: string, what?: string): any[] `value`, when each item matches `name`, or an error that starts with `what` or else `name[]`
+--- @field check_json fun(text: string?, name: string, what?: string): any the JSON `text`, with null as nil, checked as `check` does; text that is not JSON is an error of the same form
+--- @field check_json_list fun(text: string?, name: string, what?: string): any[] the JSON `text`, with null as nil, checked as `check_list` does
 
 --- The classes and aliases `load` returns, by name. `load` runs on the first
 --- check, and again for a name it did not return. It receives `ref`, which
@@ -386,17 +389,58 @@ function M.registry(module, load)
     return entries[name]
   end
 
+  --- @param name string
+  --- @return nvelope.types.Checker
+  local function resolve(name)
+    local checker = lookup(name)
+    if not checker then error(("%s: unknown class or alias '%s'"):format(module, name), 3) end
+    return checker
+  end
+
+  --- @param checker nvelope.types.Checker
+  --- @param value any
+  --- @param label string
+  local function verify(checker, value, label)
+    local problems = {}
+    local ok, err = pcall(checker.check, value, '', problems)
+    if not ok then
+      if type(err) == 'table' and err.invalid then error(module .. ': ' .. err.invalid, 3) end
+      error(err, 0)
+    end
+    if #problems > 0 then error(report(label, problems), 3) end
+  end
+
+  --- @param text string?
+  --- @param label string
+  --- @return any
+  local function parse(text, label)
+    if type(text) ~= 'string' then
+      error(('%s: expected JSON text, got %s'):format(label, vim.inspect(text)), 3)
+    end
+    local ok, value = pcall(vim.json.decode, text, { luanil = { object = true, array = true } })
+    if not ok then error(('%s: invalid JSON: %s'):format(label, value), 3) end
+    return value
+  end
+
   return {
     check = function(value, name, what)
-      local checker = lookup(name)
-      if not checker then error(("%s: unknown class or alias '%s'"):format(module, name), 2) end
-      local problems = {}
-      local ok, err = pcall(checker.check, value, '', problems)
-      if not ok then
-        if type(err) == 'table' and err.invalid then error(module .. ': ' .. err.invalid, 2) end
-        error(err, 0)
-      end
-      if #problems > 0 then error(report(what or name, problems), 2) end
+      verify(resolve(name), value, what or name)
+      return value
+    end,
+    check_list = function(value, name, what)
+      verify(M.array(resolve(name)), value, what or name .. '[]')
+      return value
+    end,
+    check_json = function(text, name, what)
+      local checker, label = resolve(name), what or name
+      local value = parse(text, label)
+      verify(checker, value, label)
+      return value
+    end,
+    check_json_list = function(text, name, what)
+      local checker, label = M.array(resolve(name)), what or name .. '[]'
+      local value = parse(text, label)
+      verify(checker, value, label)
       return value
     end,
   }

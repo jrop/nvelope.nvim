@@ -1031,6 +1031,22 @@ because `pcall` is the caller.
 name. An example is `types.check(opts, 'myplugin.Opts', 'setup opts')`, whose
 error reads `setup opts: .name: expected string, got 1`.
 
+`types.check_list(value, name, what)` checks that `value` is a list whose
+items each match `name`, and returns `value`. For the editor, it returns a
+list of the type that `name` names, so a list needs no alias of its own. An
+error names the value `name[]` when `what` is not given, as in
+`myplugin.Item[]: [2].id: expected integer, got "x"`. Like `check`, it can be
+called through `pcall`.
+
+`types.check_json(text, name, what)` decodes the JSON `text` and checks the
+result as `check` does. JSON `null` becomes nil, so an optional field accepts
+it. Text that is not JSON raises an error of the same form, as in
+`gh output: invalid JSON: Expected value but found T_END at character 1`.
+When `text` is nil, such as the output of a command that wrote nothing, the
+error reads `gh output: expected JSON text, got nil`.
+`types.check_json_list(text, name, what)` does the same and checks the result
+as `check_list` does, so a `null` item is reported as a hole.
+
 A mismatch error starts with the location of the call, then the type name. One
 problem fits on one line. Several problems are sorted by path, one per line:
 
@@ -1078,6 +1094,9 @@ Supported annotations:
   (`{ k: T, k?: T, [K]: V }`), tuples (`[A, B]`), string, number, and boolean
   literals, parentheses, and `fun(...)`. A function type checks only that the
   value is a function.
+- An array checks each index from 1 to the largest, as `table.maxn` gives
+  it, so a hole such as `{ [1] = 'a', [3] = 'c' }` reports
+  `[2]: expected string, got nil`.
 
 These forms cannot be checked, so `check` raises when it reaches one:
 a generic class or alias, an `@enum` whose table holds a value that is not a

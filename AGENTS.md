@@ -69,6 +69,31 @@ nvim --clean -l lua/nvelope/vendor/test.lua spec/define_spec.lua
 nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
 ```
 
+### Try an unreleased change in a consumer project
+
+A consumer project runs the `nvl` release that its `mise.toml` pins. To try a
+change before it is released, run this checkout's CLI from the consumer's
+root. An example is a new function in the `types` virtual module, which
+tuis.nvim needs before the next release:
+
+1. Go to the consumer's root, for example `cd ../tuis.nvim`.
+2. Run `nvim --clean -l ../nvelope.nvim/lua/nvelope.lua build`. It runs the
+   consumer's `*.build.lua` scripts and rewrites its virtual modules, such as
+   `lua/<name>/vendor/nvl/types.lua`, from this checkout.
+3. Run the consumer's lint and tests.
+
+Any other command works the same way, for example `install`. The virtual
+modules are git-ignored, so the consumer's diff does not show them. The
+pinned `nvl` writes them again on its next `nvl install`, including
+`install --frozen`, and then the consumer loses the change. If that happens,
+do step 2 again. Do not change the consumer's pin until the release exists.
+After the release, set the pin to the new version and run `nvl install`.
+
+To try an unreleased change in a dependency of a consumer, use `nvl link`
+in the consumer, for example `nvl link test ../test.nvim`. It vendors the
+dependency's working tree. Run `nvl unlink test` when you are done, which
+deletes `nvelope.local.json` when it has no other link.
+
 ## Architecture
 
 - **`lua/nvelope.lua`** - the CLI: one `COMMANDS` entry per subcommand

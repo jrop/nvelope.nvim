@@ -114,9 +114,6 @@ function M.after_dead_code(tree)
   return tree:replace(replacements)
 end
 
---- @type table<string, true>
-local TYPES_FUNCTIONS = { check = true }
-
 --- Check that each class a types module call names can be checked. The calls
 --- themselves stay, and link to the types module the build adds.
 --- @param tree nvelope.transform.Tree
@@ -135,7 +132,7 @@ function M.types(tree)
     OperatorExpr = function(node)
       local alias, field = field_read(node)
       if not alias or not aliases[alias] then return nil end
-      if not TYPES_FUNCTIONS[field] then
+      if not syntax.TYPES_FUNCTIONS[field] then
         fail(tree, node, ("virtual module 'types' has no function %s"):format(field))
       end
       return nil

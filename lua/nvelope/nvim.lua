@@ -19,8 +19,6 @@ local DAY_S = 24 * 60 * 60
 --- @field tag_name string such as `v0.11.7` or `nightly`
 --- @field assets nvelope.nvim.Asset[]
 
---- @alias nvelope.nvim.Releases nvelope.nvim.Release[]
-
 --- What the cache holds for one version, in `<version>/install.json`.
 --- @class (exact) nvelope.nvim.Install
 --- @field tag string
@@ -95,9 +93,8 @@ local function fetch_releases()
   ) .. '?per_page=100'
   local body, err = curl(url)
   if not body then return nil, err end
-  local releases = files.decode_json(body, url)
-  local ok, problem = pcall(types.check, releases, 'nvelope.nvim.Releases', url)
-  if not ok then die(tostring(problem)) end
+  local ok, releases = pcall(types.check_json_list, body, 'nvelope.nvim.Release', url)
+  if not ok then die(tostring(releases)) end
   return releases
 end
 
@@ -171,9 +168,8 @@ local function read_install(version)
   local path = vim.fs.joinpath(dir_of(version), 'install.json')
   local content = files.read(path)
   if not content then return nil end
-  local install = files.decode_json(content, path)
-  local ok, problem = pcall(types.check, install, 'nvelope.nvim.Install', path)
-  if not ok then die(tostring(problem)) end
+  local ok, install = pcall(types.check_json, content, 'nvelope.nvim.Install', path)
+  if not ok then die(tostring(install)) end
   return install
 end
 

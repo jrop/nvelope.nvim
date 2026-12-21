@@ -197,6 +197,11 @@ local types = require 'myplugin.vendor.nvl.types'
   `setup opts: .name: expected string, got 1`. The third argument is optional
   and names the value in the error. Use `pcall(types.check, value, 'Name')`
   to get the error in place of a raise. `(exact)` classes reject unknown keys.
+  `types.check_list(value, 'myplugin.Item')` checks each item of a list, and
+  the editor types its result as `myplugin.Item[]`.
+  `types.check_json(text, 'myplugin.Opts')` and
+  `types.check_json_list(text, 'myplugin.Item')` decode JSON, with `null` as
+  nil, then check the result the same way.
 
 ```lua
 --- @class (exact) myplugin.Opts

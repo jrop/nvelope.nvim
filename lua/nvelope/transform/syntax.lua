@@ -18,6 +18,11 @@ function M.plain_call(node)
   return call, callee
 end
 
+--- The functions of a types module. Each takes the class name as its second
+--- argument.
+--- @type table<string, true>
+M.TYPES_FUNCTIONS = { check = true, check_list = true, check_json = true, check_json_list = true }
+
 --- @param node Node?
 --- @param aliases table<string, any> the locals bound to a types module
 --- @return boolean
@@ -25,10 +30,11 @@ local function is_check(node, aliases)
   if not node or node.kind ~= 'OperatorExpr' then return false end
   local read = node --[[@as OperatorExpr]]
   if read.op ~= '.' or read.arguments then return false end
-  return aliases[M.name_of(read.left) or ''] ~= nil and M.name_of(read.right) == 'check'
+  return aliases[M.name_of(read.left) or ''] ~= nil
+    and M.TYPES_FUNCTIONS[M.name_of(read.right) or ''] ~= nil
 end
 
---- A check through a types module, `alias.check(value, name)` or
+--- A call of a types module function, `alias.check(value, name)` or
 --- `pcall(alias.check, value, name)`, and the argument that names the class.
 --- @param node Node?
 --- @param aliases table<string, any> the locals bound to a types module

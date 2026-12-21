@@ -10,6 +10,9 @@ local MODULE = 'my.vendor.nvl.types'
 
 --- @class spec.luacats.Types
 --- @field check fun(value: any, name: string, what?: string): any
+--- @field check_list fun(value: any, name: string, what?: string): any[]
+--- @field check_json fun(text: string?, name: string, what?: string): any
+--- @field check_json_list fun(text: string?, name: string, what?: string): any[]
 --- @field loads fun(): integer how many times the annotations were read
 
 --- @param files table<string, string>
@@ -24,7 +27,13 @@ local function types(files)
     end
     return generate.entries(lib, ref, annotations.scan(sources))
   end)
-  return { check = registry.check, loads = function() return loads end }
+  return {
+    check = registry.check,
+    check_list = registry.check_list,
+    check_json = registry.check_json,
+    check_json_list = registry.check_json_list,
+    loads = function() return loads end,
+  }
 end
 
 --- @param lines string[]
@@ -80,6 +89,87 @@ describe('LuaCATS checks', function()
     assert.contains(
       failure(function() opts.check({ name = true, level = 1.5 }, 'my.Opts', 'opts') end),
       'opts: 2 problems:\n  .level:'
+    )
+  end)
+
+  it('checks each item of a list against the class, naming the list after it', function()
+    local list = { { name = 'a' }, { name = 'b' } }
+    assert.ok(rawequal(opts.check_list(list, 'my.Opts'), list))
+    assert.ok(opts.check_list({}, 'my.Opts'))
+    local line = assert(debug.getinfo(1, 'l')).currentline + 1
+    local err = failure(function() opts.check_list({ { name = 'a' }, { name = 1 } }, 'my.Opts') end)
+    assert.equal(
+      err,
+      ('spec/luacats_spec.lua:%d: my.Opts[]: [2].name: expected string, got 1'):format(line)
+    )
+    assert.contains(
+      failure(function() opts.check_list({ { name = 1 } }, 'my.Opts', 'opts') end),
+      'opts: [1].name: expected string, got 1'
+    )
+    assert.contains(
+      failure(function() opts.check_list('x', 'my.Opts') end),
+      'my.Opts[]: expected my.Opts[], got "x"'
+    )
+  end)
+
+  it('reports a hole in a list, up to its largest index', function()
+    local list = { [1] = { name = 'a' }, [3] = { name = 'c' } }
+    assert.contains(
+      failure(function() opts.check_list(list, 'my.Opts') end),
+      'my.Opts[]: [2]: expected my.Opts, got nil'
+    )
+    local t = types_of { '---@class my.Names', '---@field names string[]' }
+    assert.contains(
+      failure(function() t.check({ names = { [1] = 'a', [3] = 'c' } }, 'my.Names') end),
+      '.names[2]: expected string, got nil'
+    )
+  end)
+
+  it('decodes JSON text, reading null as nil, and checks the value', function()
+    assert.deep_equal(opts.check_json('{"name": "a", "level": null}', 'my.Opts'), { name = 'a' })
+    local line = assert(debug.getinfo(1, 'l')).currentline + 1
+    local err = failure(function() opts.check_json('{"name": 1}', 'my.Opts', 'opts.json') end)
+    assert.equal(
+      err,
+      ('spec/luacats_spec.lua:%d: opts.json: .name: expected string, got 1'):format(line)
+    )
+  end)
+
+  it('reports text that is not JSON, or no text, like a mismatch', function()
+    local line = assert(debug.getinfo(1, 'l')).currentline + 1
+    local err = failure(function() opts.check_json('{x', 'my.Opts') end)
+    assert.equal(
+      err,
+      ('spec/luacats_spec.lua:%d: my.Opts: invalid JSON: Expected object key string but found invalid token at character 2'):format(
+        line
+      )
+    )
+    assert.contains(
+      failure(function() opts.check_json(nil, 'my.Opts', 'gh output') end),
+      'gh output: expected JSON text, got nil'
+    )
+  end)
+
+  it('decodes a JSON list and checks each item, reporting a null item', function()
+    assert.deep_equal(opts.check_json_list('[{"name": "a"}]', 'my.Opts'), { { name = 'a' } })
+    assert.contains(
+      failure(
+        function() opts.check_json_list('[{"name": "a"}, null, {"name": "c"}]', 'my.Opts') end
+      ),
+      'my.Opts[]: [2]: expected my.Opts, got nil'
+    )
+    assert.contains(
+      failure(function() opts.check_json_list('[', 'my.Opts') end),
+      'my.Opts[]: invalid JSON: '
+    )
+  end)
+
+  it('names an unknown class at a list check', function()
+    local line = assert(debug.getinfo(1, 'l')).currentline + 1
+    local err = failure(function() opts.check_list({}, 'my.Nope') end)
+    assert.equal(
+      err,
+      ("spec/luacats_spec.lua:%d: %s: unknown class or alias 'my.Nope'"):format(line, MODULE)
     )
   end)
 
