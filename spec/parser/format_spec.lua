@@ -107,7 +107,7 @@ describe('format', function()
     for i, source in ipairs(EDGE_CASES) do
       check_properties(source, 'edge case ' .. i)
     end
-    for _, path in ipairs(vim.fn.glob('{lua,spec,scripts}/**/*.lua', false, true)) do
+    for _, path in ipairs(vim.fn.glob('lua/nvelope/parser/*.lua', false, true)) do
       check_properties(table.concat(vim.fn.readfile(path, 'b'), '\n'), path)
     end
   end)

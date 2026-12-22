@@ -112,11 +112,13 @@ describe('init', function()
     assert.ok(vim.uv.fs_stat(dir .. '/lua/foo/vendor/test.lua'), 'test.nvim is not vendored')
   end)
 
-  it('strips a leading nvim- from the directory, unless a name is given', function()
+  it('strips a leading nvim- from the directory', function()
     local prefixed = project_dir 'nvim-bar'
     assert.equal(init(prefixed).code, 0)
     assert.equal(read_json(prefixed .. '/nvelope.json').name, 'bar')
+  end)
 
+  it('takes the name it is given over the directory', function()
     local named = project_dir 'whatever.nvim'
     local proc = init(named, { 'baz' })
     assert.equal(proc.code, 0, proc.stderr)

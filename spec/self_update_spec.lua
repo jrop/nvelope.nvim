@@ -1,26 +1,23 @@
 local Test = require 'nvelope.vendor.test'
+local files = require 'nvelope.files'
 local h = require 'spec.helpers'
 local describe, it, after_each = Test.describe, Test.it, Test.after_each
 local assert = Test.assert
 
 after_each(h.remove_created)
 
---- Build the CLI as the release script does, stamped with `version`.
+--- The checkout's CLI, stamped with `version` as a release is. A real bundle
+--- takes seconds to build, and `bundle_spec` builds one.
 --- @param out string
 --- @param version string
 local function build_nvl(out, version)
-  local proc = h.cli {
-    'bundle',
-    '--bin',
-    '--out',
-    out,
-    '--exclude',
-    '**/*.types.lua',
-    '--define',
-    ("vim.g.nvelope_version='%s'"):format(version),
-    'nvelope',
-  }
-  assert.equal(proc.code, 0, proc.stderr)
+  local entry = h.slurp 'lua/nvelope.lua'
+  local prelude = ('#!/usr/bin/env -S nvim --clean -l\nvim.g.nvelope_version = %q; package.path = %q .. package.path\n'):format(
+    version,
+    vim.fn.getcwd() .. '/lua/?.lua;'
+  )
+  files.write(out, prelude .. entry:gsub('^#![^\n]*\n', ''))
+  assert(vim.uv.fs_chmod(out, 493)) -- 0755
 end
 
 --- An installed nvl at `version`, and a release directory whose latest is

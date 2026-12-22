@@ -38,6 +38,8 @@ end
 --- @param src string
 --- @return table?
 function M.constant(src)
+  -- Few modules start with `return`, and one token is faster to read than a module.
+  if parser.Lexer.new(src):peek().kind ~= parser.TokenKind.Return then return nil end
   local result = parser.parse(src)
   if #result.errors > 0 then return nil end
   local body = result.ast.body.body

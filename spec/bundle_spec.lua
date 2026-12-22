@@ -226,12 +226,19 @@ describe('bin bundles', function()
   end)
 
   it('bundles nvelope itself into a working executable', function()
-    local out = fixture {} .. '-out/nvelope'
+    local elsewhere = fixture {}
+    local out = elsewhere .. '-out/nvelope'
     run_ok { 'bundle', '--root', 'lua', '--out', out, '--bin', 'nvelope' }
 
     local proc = vim.system({ 'nvim', '--clean', '-l', out, '--version' }, { text = true }):wait()
     assert.equal(proc.code, 0, proc.stderr)
     assert.ok((proc.stdout or ''):match '^nvelope %d+%.%d+%.%d+ %(Neovim %d+%.%d+%.%d+')
+
+    local skill = vim
+      .system({ 'nvim', '--clean', '-l', out, 'skill' }, { cwd = elsewhere, text = true })
+      :wait()
+    assert.equal(skill.code, 0, skill.stderr)
+    assert.equal(skill.stdout, h.slurp 'skills/nvelope/SKILL.md')
 
     local entry = load_bundle(out)()
     assert.equal(type(entry.bundle), 'function')

@@ -216,31 +216,49 @@ end
 --- @param known nvelope.bundle.Known
 --- @return nvelope.bundle.Links
 local function link_modules(sources, roles, define, salt, virtual_root, known)
-  local keys, order, by_id = {}, {}, {}
-  -- The first link only finds which modules each one calls, so every module
-  -- can share one placeholder key until it has a hash.
+  local keys, order = {}, {}
+  -- A module is linked under several keys, and only the text of its links
+  -- changes between them. So each module is transformed once, with a marker
+  -- call in place of each link, and `render` then replaces the markers.
+  --- @type table<string, { text: string, calls: { id: string, args: string }[] }>
+  local transformed = {}
+  local ids = {}
   for _, source in ipairs(sources) do
-    keys[source.id] = '_'
-    order[#order + 1] = source.id
-    by_id[source.id] = source
+    ids[source.id] = source.id
   end
-  --- @param key string
-  --- @return string
-  local function canonical_call(key) return registry.require_text(registry.PLACEHOLDER, key) end
-  --- @param id string
-  --- @param render? fun(key: string, args: string): string how a linked require reads
-  --- @return string text, table<string, true> links
-  local function link(id, render)
-    --- @type nvelope.transform.Build
-    local build = {
-      keys_by_id = keys,
+  local links = {}
+  for _, source in ipairs(sources) do
+    --- @type { id: string, args: string }[]
+    local calls = {}
+    local text, linked = transform.run(source.src, source.path, {
+      keys_by_id = ids,
       define = define,
-      link = render or canonical_call,
+      link = function(id, args)
+        calls[#calls + 1] = { id = id, args = args }
+        return ('__nvl_link_%d_()'):format(#calls)
+      end,
       virtual_root = virtual_root,
       constants = known.constants,
-    }
-    local source = assert(by_id[id])
-    return transform.run(source.src, source.path, build)
+    })
+    transformed[source.id] = { text = text, calls = calls }
+    links[source.id] = linked
+    order[#order + 1] = source.id
+  end
+  --- @param key string
+  --- @param _ string
+  --- @return string
+  local function canonical_call(key, _) return registry.require_text(registry.PLACEHOLDER, key) end
+  --- @param id string
+  --- @param render? fun(key: string, args: string): string how a linked require reads
+  --- @return string
+  local function link(id, render)
+    render = render or canonical_call
+    local module = assert(transformed[id])
+    local text = module.text:gsub('__nvl_link_(%d+)_%(%)', function(index)
+      local call = module.calls[tonumber(index)]
+      return call and render(assert(keys[call.id]), call.args)
+    end)
+    return text
   end
   --- @param id string
   --- @return 'entry'|'library'
@@ -248,12 +266,6 @@ local function link_modules(sources, roles, define, salt, virtual_root, known)
   --- @param id string
   --- @return string
   local function salt_of(id) return salt or id:match '^[^.]*' or id end
-
-  local links = {}
-  for _, id in ipairs(order) do
-    local _, linked = link(id)
-    links[id] = linked
-  end
 
   --- @type table<string, string>, table<string, string>, table<string, string>
   local hashes, cycles, canonical = {}, {}, {}
@@ -268,7 +280,7 @@ local function link_modules(sources, roles, define, salt, virtual_root, known)
       end
       local members = {}
       for _, id in ipairs(component) do
-        members[#members + 1] = { salt = salt_of(id), role = role(id), text = (link(id)) }
+        members[#members + 1] = { salt = salt_of(id), role = role(id), text = link(id) }
       end
       local cycle = cycle_hash(members)
       for i, id in ipairs(component) do
@@ -296,7 +308,7 @@ local function link_modules(sources, roles, define, salt, virtual_root, known)
     cycles = cycles,
     canonical = canonical,
     links = links,
-    relink = function(id, render) return (link(id, render)) end,
+    relink = link,
   }
 end
 
