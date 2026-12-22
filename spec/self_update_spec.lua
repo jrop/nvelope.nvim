@@ -5,7 +5,7 @@ local assert = Test.assert
 
 after_each(h.remove_created)
 
---- Build the CLI as the release task does, stamped with `version`.
+--- Build the CLI as the release script does, stamped with `version`.
 --- @param out string
 --- @param version string
 local function build_nvl(out, version)
@@ -45,7 +45,10 @@ end
 --- @return vim.SystemCompleted
 local function self_update(nvl, release)
   return vim
-    .system({ nvl, 'self-update' }, { text = true, env = { NVL_RELEASES_URL = 'file://' .. release } })
+    .system(
+      { nvl, 'self-update' },
+      { text = true, env = { NVL_RELEASES_URL = 'file://' .. release } }
+    )
     :wait()
 end
 

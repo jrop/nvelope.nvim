@@ -16,7 +16,7 @@ local function in_source_order(edits)
   table.sort(sorted, function(a, b)
     if a.start ~= b.start then return a.start < b.start end
     if a.stop ~= b.stop then return a.stop < b.stop end
-    return order[a] < order[b]
+    return assert(order[a]) < assert(order[b])
   end)
   return sorted
 end

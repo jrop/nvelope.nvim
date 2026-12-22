@@ -336,13 +336,19 @@ Some calls cannot be resolved safely at build time. Those calls keep using the
 host's `require`, and their values are typed as `any`:
 
 - A computed module name, such as `require(name)`.
-- A `require`, `pcall`, or `xpcall` that the module shadows or aliases.
+- A call through a name that can hold another function. An example is a local
+  that a later line assigns, or a table field.
 - A module excluded with `--exclude`.
 - A module outside the source root.
 
 Those calls are external to the bundle. If the generated file is installed as
 `lua/myplugin.lua`, a computed `require 'myplugin.util'` does not reach the
 bundled copy.
+
+The build follows the function, not its name. So `local load = require` links
+`load 'myplugin.util'`, and a method that is only named `require` changes
+nothing. A local named `require` with another value affects only its own scope.
+A module that assigns the global `require` keeps all of its requires.
 
 ## Source transforms
 
@@ -437,7 +443,7 @@ is:
 - A module that declares the key's first name, for example
   `local __DEV__ = true`, reads its own variable there. Telling those reads
   apart from reads of the global needs scope analysis, so the module keeps
-  all of them, as a module that shadows `require` keeps all of its requires.
+  all of them.
 - A module that assigns a defined key contradicts the define, because the
   build fixes a value the code means to change. So the build fails rather
   than guess which one should win.
@@ -488,16 +494,19 @@ nvelope does not drop unused modules. See [`TODO.md`](../TODO.md).
 Some modules are supplied by nvelope rather than by a dependency. An example is
 `<name>.vendor.nvl.embed`, which makes a file available to source code and
 embeds its contents in a production build. `<name>.vendor.nvl.build` exposes
-the build mode, version, and commit. `<name>.vendor.nvl.types` checks a value
-against a LuaCATS class.
+the build mode, version, and commit. What makes them virtual is that one
+`require` gets different code in development and in a bundle. A types module
+gets the same code in both, so it is an ordinary module that a build script
+writes.
 
 The development files at `lua/<name>/vendor/nvl/build.lua` and
 `lua/<name>/vendor/nvl/embed.lua` are real implementations, not no-ops. The
 build module reports development values. The embed module reads the referenced
 file from disk. Tests and a plugin running from its source tree therefore see
 the same behavior they will ship. `nvl install` generates and restores every
-virtual module development file, and `vendor/.gitignore` ignores `/nvl/`, so
-no clone commits them.
+virtual module development file, and git tracks them. The source requires
+these files at run time, so a clone straight from the repository runs without
+`nvl install`.
 
 At build and install time, the transform resolves the virtual modules ahead of
 time. A bundle holds the `build` module as a module of constants, whose field
@@ -518,7 +527,7 @@ handle shadowing and reassignment with real lexical scope; see
 
 A plugin already describes its options in LuaCATS annotations, because the
 editor reads them. A second description, such as a schema library, can drift
-from the annotations. The `types` virtual module therefore reads the
+from the annotations. A types module is therefore written from the
 annotations themselves, so the type the editor shows and the type the runtime
 checks are one text.
 
@@ -527,21 +536,29 @@ The editor still needs to know what `check` returns. An example is
 with a generic parameter written in backticks, so the editor reads the string
 `'myplugin.Opts'` as the type of the result. No generated type file is needed.
 
-The development module reads the annotations lazily, on the first call, so a
-plugin that never checks a value pays nothing at load time. It reads them again
-for an unknown name, so a class added during a session is found.
+Development and a bundle run the same generated module, so the annotations are
+read ahead of time in both. An example is `myplugin.Opts`:
 
-A bundle cannot read the source tree at runtime, so the annotations must
-mostly disappear at bundle time. Both modules therefore hold the same parts:
-the combinators, and a registry of checkers written with them. They differ in
-where the registry comes from. An example is `myplugin.Opts`:
+1. The build script `lua/myplugin/types.build.lua` calls
+   `require('myplugin.vendor.nvl.types').generate()`.
+2. That reads the annotations under `lua/` and the literal names that the
+   checks through `myplugin.types` pass.
+3. It writes each reached class as the calls that make its checker, such as
+   `t.record('myplugin.Opts', { name = t.string })`, and `nvl build`
+   writes the result to `lua/myplugin/types.lua`.
 
-1. The development module reads the annotations, writes the checker source
-   `t.class('myplugin.Opts', { name = t.string() })`, and loads it.
-2. The bundle holds that same source as code, and no annotation reader.
-3. The bundle checks each name at bundle time, so a typo in a class name
-   fails the bundle instead of the first call. A name must be a literal, so
-   the bundle knows which checkers to carry.
+The annotation reader therefore stays in `nvl` and never reaches a user, and
+an annotation that cannot be checked fails the build, not the first call.
+The module follows the annotations whenever `nvl build` runs, i.e. in the
+test scripts, `install`, `bundle`, and the `.nvim.lua` save hook, and
+`install --frozen` fails in CI on a module that does not match them.
+
+The build script reaches the generator through a plain `require` of a
+virtual module, so the editor checks the script against the module's stub.
+The stub's `generate()` raises: only `nvl build` implements it, as a
+compiler implements an intrinsic. A virtual module is therefore either real
+code that a build evaluates ahead of time, such as `build` and `embed`, or a
+stub that a build resolves to its own code, such as `types`.
 
 The checkers use the LuaCATS words, such as `t.optional` and `t.union`, so a
 reader of the bundle recognizes each annotation in its checker.
@@ -755,7 +772,7 @@ an object entry whose `exclude` is a string:
 
 The shapes are LuaCATS classes beside the code that reads them, so the shapes that
 are validated are exactly the shapes the type checker sees. nvelope checks
-them with its own `types` virtual module, as a plugin would. A rule that a
+them with its own types module, `nvelope.checks`, as a plugin would. A rule that a
 type cannot state, such as an alias listed in only one section, is a few
 lines of Lua after the check.
 
@@ -918,11 +935,31 @@ Nightly changes every day, so nvl compares an installed nightly with its
 release at most once a day. A run of the specs a few times an hour then needs
 no network, and still uses a nightly at most one day old.
 
+## Why scripts are plain shell commands
+
+A project needs a few commands, such as one that runs its specs on every
+Neovim version it supports. A general task runner can hold them, but it does
+not know what nvl knows: 1. which files `nvl install` still has to write,
+2. where each Neovim version is, and 3. which runtime the type checker must
+read. So every project repeated that setup in its own configuration, and the
+copies drifted apart. `nvl run` supplies those three, and the command itself
+stays the project's own, i.e. nvl does not know which test runner or formatter
+it runs.
+
+A script is one string, with no list of dependencies, no environment table, and
+no cache. The shell already joins steps with `&&`, and stops at the first one
+that fails. A project that needs more can put the steps in a file, such as
+`sh scripts/release.sh`, or use a task runner beside nvl. The key is named
+`scripts`, as in npm's `package.json`.
+
+nvl does not install the tools that a script runs, with Neovim as the exception
+described above. mise does that.
+
 ## Dogfooding the argument parser
 
 nvelope parses its own command line with a vendored copy of args.nvim, and
-the release task builds nvelope with nvelope. An example is the release
-asset: the task runs the checkout's own `lua/nvelope.lua` over `lua/` with
+the release script builds nvelope with nvelope. An example is the release
+asset: the script runs the checkout's own `lua/nvelope.lua` over `lua/` with
 `--bin`, and `--define` sets the version it reports. The `--bin` output inlines the
 vendored module, so the published asset remains one file even though the source
 tree now contains a `require`.

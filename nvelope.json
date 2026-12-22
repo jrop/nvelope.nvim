@@ -14,5 +14,16 @@
     }
   },
   "name": "nvelope",
-  "storage": "fs"
+  "storage": "fs",
+  "scripts": {
+    "ci": "nvl build --check && nvl run fmt:check && nvl run lint:all && nvl run test:all",
+    "fmt": "nvl fmt",
+    "fmt:check": "nvl fmt --check",
+    "lint": "nvl check",
+    "lint:all": "printf '%s\\n' 0.10.4 0.11.7 0.12.6 0.13.0 nightly | xargs -P 5 -I {} nvl run --neovim {} lint",
+    "release": "sh scripts/release.sh",
+    "test": "nvim --clean -l lua/nvelope/vendor/test.lua --isolate=case",
+    "test:all": "printf '%s\\n' 0.10.4 0.11.7 0.12.6 0.13.0 nightly | xargs -P 5 -I {} nvl run --neovim {} test -- --jobs 4",
+    "test:coverage": "nvl run test -- --coverage"
+  }
 }

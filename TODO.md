@@ -73,3 +73,32 @@ A plugin that declares its minimum Neovim version could have a bundle
 replace `vim.fn.has('nvim-0.10')` with `true` when the minimum is 0.10 or
 later. Dead-code removal would then drop the fallback branch. This is not
 decided: the user wants to weigh it before nvelope commits to it.
+
+## Infer types from schemas, as zod does (to consider)
+
+A type checker of our own could infer a value's type from the schema that
+parses it. An example of this is a guard.nvim object:
+
+1. `g.object { name = g.string(), age = g.integer():optional() }` is a table of
+   guards.
+2. The checker solves one field at a time, so `name` is `string` and `age` is
+   `integer?`.
+3. So the parsed value is `{ name: string, age: integer? }`, with no class
+   written by hand.
+
+This needs ordinary generics plus one feature, which is to solve a mapped type
+in reverse:
+
+```lua
+---@generic S
+---@param spec { [K in keyof S]: guard.Guard<S[K]> }
+---@return guard.Guard<S>
+```
+
+`emmylua_check` 0.25.1 parses this form but does not solve it, so an editor that
+runs emmylua would report false errors on such calls.
+
+For now, `types.check(value, 'myplugin.User')` stays the way to give an unknown
+value a type. Schemas would add two things: 1. output that differs from the
+input, such as a string parsed into a date, and 2. schemas built at runtime from
+smaller ones.

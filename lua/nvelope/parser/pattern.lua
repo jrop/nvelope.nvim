@@ -29,15 +29,17 @@ end
 ---@return boolean is_list
 local function placeholder(node)
   if node.kind == 'CallStmt' then
-    local call = (node --[[@as CallStmt]]).expression
+    local call = node.expression
     local callee = call.left --[[@as Expression]]
-    if callee.kind ~= 'NameExpr' or #call.arguments ~= 0 then return nil, false end
-    local text = (callee --[[@as NameExpr]]).name.text
+    if callee.kind ~= 'NameExpr' or call.arguments and #call.arguments ~= 0 then
+      return nil, false
+    end
+    local text = callee.name.text
     local form, name = text:match(STATEMENT_PLACEHOLDER:format('(%a+)', '(.+)'))
     return name, form == 'list'
   end
   if node.kind ~= 'NameExpr' then return nil, false end
-  local text = (node --[[@as NameExpr]]).name.text
+  local text = node.name.text
   local form, name = text:match(PLACEHOLDER:format('(%a+)', '(.+)'))
   if form ~= 'one' and form ~= 'list' then return nil, false end
   return name, form == 'list'
@@ -60,19 +62,11 @@ local match
 ---@param b Capture
 ---@return boolean
 local function same_code(a, b)
-  if a.kind or b.kind then
-    return a.kind ~= nil and b.kind ~= nil and match(a --[[@as Node]], b --[[@as Node]], nil)
-  end
-  local items, others =
-    a, --[[@as Node[] ]]
-    b --[[@as Node[] ]]
+  if a.kind or b.kind then return a.kind ~= nil and b.kind ~= nil and match(a, b, nil) end
+  local items, others = a, --[[@as Node[] ]] b
   if #items ~= #others then return false end
   for i, node in ipairs(items) do
-    if
-      not match(node, others[i] --[[@as Node]], nil)
-    then
-      return false
-    end
+    if not match(node, others[i] --[[@as Node]], nil) then return false end
   end
   return true
 end
@@ -82,7 +76,7 @@ end
 ---@param code Capture
 ---@return boolean
 local function bind_or_compare(captures, name, code)
-  local bound = captures[name] --[[@as Capture?]]
+  local bound = captures[name]
   if bound then return same_code(bound, code) end
   captures[name] = code
   return true
@@ -199,8 +193,7 @@ local function parse_pattern(text)
   local returns, return_errors = parse_statements('return ' .. source)
   local returned = returns[1] --[[@as ReturnStmt?]]
   if #return_errors == 0 and #returns == 1 and returned and #returned.values == 1 then
-    return returned.values[1], --[[@as Node]]
-      'return ' .. source
+    return returned.values[1], --[[@as Node]] 'return ' .. source
   end
 
   local statements, errors = parse_statements(source)
@@ -243,11 +236,9 @@ local LOWEST, HIGHEST = 0, math.huge
 ---@return BinaryOperator?
 local function binary_operator(node)
   if node.kind ~= 'OperatorExpr' then return nil end
-  local operator = node --[[@as OperatorExpr]]
+  local operator = node
   if not operator.left or not operator.op then return nil end
-  return Parser.BINARY_OPERATORS[
-    operator.op --[[@as string]]
-  ]
+  return Parser.BINARY_OPERATORS[operator.op --[[@as string]]]
 end
 
 ---@param node Node
@@ -257,11 +248,7 @@ local function reach(node)
   if node.kind == 'ConditionalExpr' then return LOWEST, LOWEST end
   if node.kind == 'ArrowFunctionExpr' then return HIGHEST, LOWEST end
   if node.kind ~= 'OperatorExpr' then return HIGHEST, HIGHEST end
-  if
-    not (node --[[@as OperatorExpr]]).left
-  then
-    return HIGHEST, Parser.UNARY_BINDING_POWER
-  end
+  if not node.left then return HIGHEST, Parser.UNARY_BINDING_POWER end
   local binary = binary_operator(node)
   if not binary then return HIGHEST, HIGHEST end
   return binary.left, binary.right
@@ -272,7 +259,7 @@ end
 local function can_be_indexed(node)
   if node.kind == 'NameExpr' or node.kind == 'ParenExpr' then return true end
   if node.kind ~= 'OperatorExpr' then return false end
-  return (node --[[@as OperatorExpr]]).left ~= nil and not binary_operator(node)
+  return node.left ~= nil and not binary_operator(node)
 end
 
 ---@param code Node
@@ -281,7 +268,7 @@ end
 ---@return boolean
 local function needs_parentheses(code, slot, parent)
   if not parent or parent.kind ~= 'OperatorExpr' then return false end
-  local operator = parent --[[@as OperatorExpr]]
+  local operator = parent
   local binary = binary_operator(parent)
   local left, right = reach(code)
   if operator.left == slot then
@@ -298,10 +285,10 @@ end
 ---@return string
 local function source_of(source, capture)
   if capture.kind then
-    local node = capture --[[@as Node]]
+    local node = capture
     return source:sub(node.start, node.stop)
   end
-  local items = capture --[[@as Node[] ]]
+  local items = capture
   local first, last = items[1], items[#items]
   if not first or not last then return '' end
   return source:sub(first.start, last.stop)
@@ -323,9 +310,7 @@ local function render(root, text, captures, source)
         error(('the template uses $%s, which the pattern does not capture'):format(name), 0)
       end
       local filled = source_of(source, capture)
-      if
-        capture.kind and needs_parentheses(capture --[[@as Node]], node, parent)
-      then
+      if capture.kind and needs_parentheses(capture, node, parent) then
         filled = '(' .. filled .. ')'
       end
       edits[#edits + 1] = { start = node.start, stop = node.stop, text = filled }

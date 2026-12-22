@@ -8,17 +8,13 @@ local REMOVED_STATEMENT = 'do end'
 local function static_value(tree, node)
   if not node then return false, nil end
   local kind = node.kind
-  if kind == 'BooleanExpr' then
-    return true, (node --[[@as BooleanExpr]]).token.text == 'true'
-  end
+  if kind == 'BooleanExpr' then return true, node.token.text == 'true' end
   if kind == 'NilExpr' then return true, nil end
   if kind == 'NumberExpr' or kind == 'StringExpr' then return tree:literal(node) end
-  if kind == 'ParenExpr' then
-    return static_value(tree, (node --[[@as ParenExpr]]).expression)
-  end
+  if kind == 'ParenExpr' then return static_value(tree, node.expression) end
   if kind ~= 'OperatorExpr' then return false, nil end
 
-  local operator = node --[[@as OperatorExpr]]
+  local operator = node
   if operator.arguments then return false, nil end
   local op = operator.op
   if not operator.left then
@@ -124,8 +120,8 @@ local function fold_if(tree, statement, out)
     if not vim.list_contains(kept, clause) then put(out, clause.own, '') end
   end
 
-  local first = kept[1] --[[@as nvelope.transform.dead_code.Clause]]
-  local last = kept[#kept] --[[@as nvelope.transform.dead_code.Clause]]
+  local first = kept[1]
+  local last = kept[#kept]
   if first.truth == 'true' then
     unconditional(first, 'do', out)
   else

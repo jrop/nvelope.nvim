@@ -64,7 +64,9 @@ local function text_of(source, node) return source:sub(node.start, node.stop) en
 ---@param node Node
 ---@param text string
 ---@return Edit[]
-local function replace(node, text) return { { start = node.start, stop = node.stop, text = text } } end
+local function replace(node, text)
+  return { { start = node.start, stop = node.stop, text = text } }
+end
 
 ---@param source string
 ---@param base string
@@ -119,14 +121,9 @@ local INDEX_OPS =
 ---@return boolean
 local function is_suffix(node)
   if not node or node.kind ~= 'OperatorExpr' then return false end
-  local operator = node --[[@as OperatorExpr]]
+  local operator = node
   return operator.left ~= nil
-    and (
-      operator.arguments ~= nil
-      or INDEX_OPS[
-        operator.op --[[@as string]] or ''
-      ] == true
-    )
+    and (operator.arguments ~= nil or INDEX_OPS[operator.op --[[@as string]] or ''] == true)
 end
 
 ---@param node OperatorExpr
@@ -147,9 +144,7 @@ end
 ---@return boolean
 local function is_method_call(guard)
   local base = guard.left --[[@as Expression]]
-  return guard.arguments ~= nil
-    and base.kind == 'OperatorExpr'
-    and (base --[[@as OperatorExpr]]).op == ':'
+  return guard.arguments ~= nil and base.kind == 'OperatorExpr' and base.op == ':'
 end
 
 ---@param guard OperatorExpr a call through `?.`
@@ -160,7 +155,7 @@ local function arguments_of(guard, source)
   if not guard.close then
     return text_of(source, arguments[1] --[[@as Expression]])
   end
-  local open = guard.op_tokens[#guard.op_tokens]
+  local open = assert(guard.op_tokens[#guard.op_tokens])
   local text = source:sub(open.stop + 1, guard.close.start - 1)
   if text:find '^%s*$' then return '' end
   return text
@@ -228,13 +223,13 @@ local function lower_operator(node, parent, source)
 
   local bit_function = BIT_FUNCTIONS[node.op]
   if not bit_function or not node.right or node.arguments then return nil end
-  local right = node.right --[[@as Expression]]
+  local right = node.right
   local operand = source:sub(token.stop + 1, right.stop)
   if not node.left then
     local text = ('bit.bnot(%s)'):format(operand:gsub('^[ \t]+', ''))
     return replace(node, text)
   end
-  local left = node.left --[[@as Expression]]
+  local left = node.left
   local first = text_of(source, left) .. gap_unless_spaces(source, left.stop + 1, token.start - 1)
   local text = ('%s(%s,%s)'):format(bit_function, first, operand)
   return replace(node, text)
@@ -246,7 +241,7 @@ end
 local function lower_compound(node, source)
   local target = node.target
   local op_start = (node.op_tokens[1] --[[@as Token]]).start
-  local value = source:sub(node.op_tokens[#node.op_tokens].stop + 1, node.value.stop)
+  local value = source:sub(assert(node.op_tokens[#node.op_tokens]).stop + 1, node.value.stop)
 
   ---@param read string
   ---@return string
@@ -353,15 +348,11 @@ local function body_local_read_by_until(loop)
   local declared = {}
   for _, statement in ipairs(loop.body.body) do
     if statement.kind == 'LocalStmt' then
-      for _, name in
-        ipairs((statement --[[@as LocalStmt]]).names)
-      do
+      for _, name in ipairs(statement.names) do
         declared[name.name.text] = true
       end
     elseif statement.kind == 'LocalFunctionStmt' then
-      declared[
-        (statement --[[@as LocalFunctionStmt]]).name.name.text
-      ] = true
+      declared[statement.name.name.text] = true
     end
   end
   local read = nil
@@ -382,7 +373,7 @@ local function lower_continues(loop, source)
   local continues, breaks = own_exits(loop)
   if #continues == 0 then return nil end
   if loop.kind == 'RepeatStmt' then
-    local read = body_local_read_by_until(loop --[[@as RepeatStmt]])
+    local read = body_local_read_by_until(loop)
     if read then
       fail(
         continues[1] --[[@as ContinueStmt]],
@@ -391,8 +382,8 @@ local function lower_continues(loop, source)
     end
   end
 
-  local opener = (loop.kind == 'RepeatStmt' and loop.keyword or loop.do_token) --[[@as Token]]
-  local closer = (loop.kind == 'RepeatStmt' and loop.until_token or loop.end_token) --[[@as Token]]
+  local opener = (loop.kind == 'RepeatStmt' and loop.keyword or loop.do_token)
+  local closer = (loop.kind == 'RepeatStmt' and loop.until_token or loop.end_token)
   local open, close = ' repeat', 'until true '
   local exit = 'do break end'
   if #breaks > 0 then
@@ -435,7 +426,7 @@ end
 ---@return Edit[]?
 local function lower_assignment_skipped_on_nil(statement, target, source)
   if target.kind ~= 'OperatorExpr' then return nil end
-  local guard = deepest_guard(target --[[@as OperatorExpr]])
+  local guard = deepest_guard(target)
   if not guard then return nil end
   local base = guard.left --[[@as Expression]]
   if is_method_call(guard) then
@@ -447,7 +438,7 @@ local function lower_assignment_skipped_on_nil(statement, target, source)
     text_of(source, base),
     value,
     value,
-    unguarded_chain(guard, target --[[@as OperatorExpr]], source),
+    unguarded_chain(guard, target, source),
     source:sub(target.stop + 1, statement.stop)
   )
   return replace(statement, text)
@@ -472,9 +463,7 @@ local function lowerings(chunk, source)
     LocalFunctionStmt = function(node) return take(lower_const(node)) end,
     AssignStmt = function(node)
       if #node.targets ~= 1 then return nil end
-      return take(
-        lower_assignment_skipped_on_nil(node, node.targets[1] --[[@as Expression]], source)
-      )
+      return take(lower_assignment_skipped_on_nil(node, node.targets[1], source))
     end,
     CompoundAssignStmt = function(node)
       return take(
@@ -541,7 +530,7 @@ local function lowered_escapes(text)
     parts[#parts + 1] = text:sub(index, slash - 1)
     local escape = text:sub(slash + 1, slash + 1)
     if escape == 'x' then
-      parts[#parts + 1] = ('\\%03d'):format(tonumber(text:sub(slash + 2, slash + 3), 16))
+      parts[#parts + 1] = ('\\%03d'):format(assert(tonumber(text:sub(slash + 2, slash + 3), 16)))
       index = slash + 4
     elseif escape == 'z' then
       index = text:find('%S', slash + 2) --[[@as integer]]

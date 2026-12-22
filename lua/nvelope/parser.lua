@@ -5,6 +5,7 @@ local compile = require 'nvelope.parser.compile'
 local format = require 'nvelope.parser.format'
 local linting = require 'nvelope.parser.lint'
 local patterns = require 'nvelope.parser.pattern'
+local pretty = require 'nvelope.parser.pretty'
 local scope = require 'nvelope.parser.scope'
 local stringify = require 'nvelope.parser.stringify'
 local token_module = require 'nvelope.parser.token'
@@ -29,6 +30,7 @@ local M = {
   rules = linting.rules,
   compile = compile,
   format = format,
+  pretty = pretty,
 }
 
 ---Parse LuaJIT source into an AST plus any recovered syntax diagnostics.

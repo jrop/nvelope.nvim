@@ -37,12 +37,14 @@ local function is_own(rel)
 end
 
 --- The project's own Lua files, relative to `root` and sorted: every file
---- except `lua/<name>/vendor/`, `dist/`, and hidden folders.
+--- except `lua/<name>/vendor/`, `dist/`, hidden folders, and git submodules.
 --- @param root string
 --- @return string[]
 function M.own_lua(root)
   local found = {}
-  for rel, kind in vim.fs.dir(root, { depth = 100 }) do
+  --- @param dir string
+  local function enter(dir) return not vim.uv.fs_stat(vim.fs.joinpath(root, dir, '.git')) end
+  for rel, kind in vim.fs.dir(root, { depth = 100, skip = enter }) do
     if kind == 'file' and is_own(rel) then found[#found + 1] = rel end
   end
   table.sort(found)
@@ -59,7 +61,7 @@ local function encode_string(s)
     if c == '\\' then return '\\\\' end
     if c == '\n' then return '\\n' end
     if c == '\t' then return '\\t' end
-    return ('\\u%04x'):format(c:byte())
+    return ('\\u%04x'):format(assert(c:byte()))
   end)
   return '"' .. escaped .. '"'
 end

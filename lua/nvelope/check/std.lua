@@ -1,0 +1,643 @@
+--- The annotations of LuaJIT's own library, which Neovim does not ship.
+return [==[
+--- @class file*
+local file = {}
+function file:close() end
+function file:flush() end
+--- @param ... string|number
+--- @return fun(): string?
+function file:lines(...) end
+--- @param format? string|number
+--- @return string?
+--- @overload fun(self: file*, format: '*n'): number?
+--- @overload fun(self: file*, format: '*a'|'a'): string
+function file:read(format) end
+--- @param whence? 'set'|'cur'|'end'
+--- @param offset? integer
+--- @return integer? position
+--- @return string? err
+function file:seek(whence, offset) end
+--- @param mode 'no'|'full'|'line'
+--- @param size? integer
+function file:setvbuf(mode, size) end
+--- @param ... string|number
+--- @return file*? file
+--- @return string? err
+function file:write(...) end
+
+--- @class debuglib.DebugInfo
+--- @field name? string
+--- @field namewhat string
+--- @field source string
+--- @field short_src string
+--- @field linedefined integer
+--- @field lastlinedefined integer
+--- @field what string
+--- @field currentline integer
+--- @field nups integer
+--- @field func function
+--- @field activelines table<integer, boolean>
+
+--- @class string.buffer
+local buffer = {}
+--- @param ... string|number
+--- @return string.buffer
+function buffer:put(...) end
+--- @param format string
+--- @param ... any
+--- @return string.buffer
+function buffer:putf(format, ...) end
+--- @param size? integer
+--- @return string
+function buffer:get(size) end
+--- @return string
+function buffer:tostring() end
+--- @return string.buffer
+function buffer:reset() end
+
+--- @type table<integer, string>
+arg = {}
+--- @type string
+_VERSION = ''
+--- @type table<string, any>
+_G = {}
+--- @generic T
+--- @param value T
+--- @param message? any
+--- @param ... any
+--- @return T
+function assert(value, message, ...) end
+--- @param option? string
+--- @param value? number
+--- @return any
+function collectgarbage(option, value) end
+--- @param path? string
+--- @return any ...
+function dofile(path) end
+--- @param message any
+--- @param level? integer
+--- @return never
+function error(message, level) end
+--- @param target? function|integer
+--- @return table
+function getfenv(target) end
+--- @param value any
+--- @return any
+function getmetatable(value) end
+--- @generic T
+--- @param list T[]
+--- @return fun(list: T[], i?: integer): integer, T
+--- @return T[]
+--- @return integer
+function ipairs(list) end
+--- @param chunk string|fun(): string?
+--- @param name? string
+--- @param mode? string
+--- @param env? table
+--- @return function? chunk
+--- @return string? err
+function load(chunk, name, mode, env) end
+--- @param path? string
+--- @param mode? string
+--- @param env? table
+--- @return function? chunk
+--- @return string? err
+function loadfile(path, mode, env) end
+--- @param source string
+--- @param name? string
+--- @return function? chunk
+--- @return string? err
+function loadstring(source, name) end
+--- @generic K, V
+--- @param map table<K, V>
+--- @param key? any
+--- @return K?
+--- @return V?
+function next(map, key) end
+--- @generic K, V
+--- @param map table<K, V>
+--- @return fun(map: table<K, V>, key?: K): K, V
+--- @return table<K, V>
+--- @return nil
+function pairs(map) end
+--- @generic R...
+--- @param fn fun(...: any): R...
+--- @param ... any
+--- @return boolean
+--- @return R...
+function pcall(fn, ...) end
+--- @param ... any
+function print(...) end
+--- @param a any
+--- @param b any
+--- @return boolean
+function rawequal(a, b) end
+--- @param value table
+--- @param key any
+--- @return any
+function rawget(value, key) end
+--- @param value table|string
+--- @return integer
+function rawlen(value) end
+--- @param value table
+--- @param key any
+--- @param item any
+--- @return table
+function rawset(value, key, item) end
+--- @param name string
+--- @return any
+function require(name) end
+--- @param first integer|'#'
+--- @param ... any
+--- @return any ...
+function select(first, ...) end
+--- @param target function|integer
+--- @param env table
+--- @return function
+function setfenv(target, env) end
+--- @generic T: table
+--- @param value T
+--- @param meta table?
+--- @return T
+function setmetatable(value, meta) end
+--- @overload fun(value: any, base: integer): integer?
+--- @param value any
+--- @return number?
+function tonumber(value) end
+--- @param value any
+--- @return string
+function tostring(value) end
+--- @param value any
+--- @return 'nil'|'number'|'string'|'boolean'|'table'|'function'|'thread'|'userdata'|'cdata'
+function type(value) end
+--- @generic T
+--- @param list T[]
+--- @param from? integer
+--- @param to? integer
+--- @return T ...
+function unpack(list, from, to) end
+--- @generic R...
+--- @param fn fun(...: any): R...
+--- @param handler fun(err: any): any
+--- @param ... any
+--- @return boolean
+--- @return R...
+function xpcall(fn, handler, ...) end
+
+string = {}
+--- @param s string|number
+--- @param from? integer
+--- @param to? integer
+--- @return integer ...
+function string.byte(s, from, to) end
+--- @param ... integer
+--- @return string
+function string.char(...) end
+--- @param fn function
+--- @param strip? boolean|string
+--- @return string
+function string.dump(fn, strip) end
+--- @param s string|number
+--- @param pattern string|number
+--- @param from? integer
+--- @param plain? boolean
+--- @return integer? start
+--- @return integer? stop
+--- @return any ...
+--- @return_overload integer, integer, any...
+--- @return_overload nil, nil
+function string.find(s, pattern, from, plain) end
+--- @param format string|number
+--- @param ... any
+--- @return string
+function string.format(format, ...) end
+--- @param s string|number
+--- @param pattern string|number
+--- @return fun(): string, string...
+function string.gmatch(s, pattern) end
+--- @param s string|number
+--- @param pattern string|number
+--- @param replacement string|number|table|fun(capture: string, ...: string): string|number|false|nil
+--- @param limit? integer
+--- @return string
+--- @return integer count
+function string.gsub(s, pattern, replacement, limit) end
+--- @param s string|number
+--- @return integer
+function string.len(s) end
+--- @param s string|number
+--- @return string
+function string.lower(s) end
+--- @param s string|number
+--- @param pattern string|number
+--- @param from? integer
+--- @return string? ...
+function string.match(s, pattern, from) end
+--- @param s string|number
+--- @param count integer
+--- @param separator? string
+--- @return string
+function string.rep(s, count, separator) end
+--- @param s string|number
+--- @return string
+function string.reverse(s) end
+--- @param s string|number
+--- @param from integer
+--- @param to? integer
+--- @return string
+function string.sub(s, from, to) end
+--- @param s string|number
+--- @return string
+function string.upper(s) end
+
+table = {}
+--- @param narray? integer
+--- @param nhash? integer
+--- @return table
+table.new = function(narray, nhash) end
+--- @param value table
+table.clear = function(value) end
+--- @param list (string|number)[]
+--- @param separator? string|number
+--- @param from? integer
+--- @param to? integer
+--- @return string
+function table.concat(list, separator, from, to) end
+--- @generic T
+--- @param list T[]
+--- @param position integer
+--- @param value T
+--- @overload fun<T>(list: T[], value: T)
+function table.insert(list, position, value) end
+--- @param list table
+--- @return integer
+function table.maxn(list) end
+--- @generic T
+--- @param list T[]
+--- @param position? integer
+--- @return T?
+function table.remove(list, position) end
+--- @generic T
+--- @param list T[]
+--- @param before? fun(a: T, b: T): boolean
+function table.sort(list, before) end
+
+io = {}
+--- @type file*
+io.stdin = nil
+--- @type file*
+io.stdout = nil
+--- @type file*
+io.stderr = nil
+--- @param file? file*
+function io.close(file) end
+--- @param path? string|file*
+--- @return file*
+function io.input(path) end
+--- @param path? string
+--- @param ... string|number
+--- @return fun(): string?
+function io.lines(path, ...) end
+--- @param path string
+--- @param mode? string
+--- @return file*? file
+--- @return string? err
+--- @return integer? code
+--- @return_overload file*
+--- @return_overload nil, string, integer
+function io.open(path, mode) end
+--- @param path? string|file*
+--- @return file*
+function io.output(path) end
+--- @param command string
+--- @param mode? string
+--- @return file*? file
+--- @return string? err
+--- @return_overload file*
+--- @return_overload nil, string
+function io.popen(command, mode) end
+--- @param format? string|number
+--- @return string?
+--- @overload fun(format: '*n'): number?
+--- @overload fun(format: '*a'): string
+function io.read(format) end
+--- @return file*
+function io.tmpfile() end
+--- @param value any
+--- @return 'file'|'closed file'|nil
+function io.type(value) end
+--- @param ... string|number
+--- @return file*
+function io.write(...) end
+
+os = {}
+--- @return number
+function os.clock() end
+--- @param format? string
+--- @param time? number
+--- @return string
+--- @overload fun(format: '*t'|'!*t', time?: number): { year: integer, month: integer, day: integer, hour: integer, min: integer, sec: integer, wday: integer, yday: integer, isdst: boolean }
+function os.date(format, time) end
+--- @param a number
+--- @param b number
+--- @return number
+function os.difftime(a, b) end
+--- @param command? string
+--- @return integer
+function os.execute(command) end
+--- @param code? integer|boolean
+--- @param close? boolean
+--- @return never
+function os.exit(code, close) end
+--- @param name string
+--- @return string?
+function os.getenv(name) end
+--- @param path string
+--- @return boolean? ok
+--- @return string? err
+--- @return integer? code
+--- @return_overload true
+--- @return_overload nil, string, integer
+function os.remove(path) end
+--- @param from string
+--- @param to string
+--- @return boolean? ok
+--- @return string? err
+--- @return integer? code
+--- @return_overload true
+--- @return_overload nil, string, integer
+function os.rename(from, to) end
+--- @param locale? string
+--- @param category? string
+--- @return string?
+function os.setlocale(locale, category) end
+--- @param at? table
+--- @return integer
+function os.time(at) end
+--- @return string
+function os.tmpname() end
+
+math = {}
+--- @type number
+math.huge = 0
+--- @type number
+math.pi = 0
+--- @generic N: number
+--- @param x N
+--- @return N
+function math.abs(x) end
+--- @param x number
+--- @return number
+function math.acos(x) end
+--- @param x number
+--- @return number
+function math.asin(x) end
+--- @param x number
+--- @return number
+function math.atan(x) end
+--- @param y number
+--- @param x number
+--- @return number
+function math.atan2(y, x) end
+--- @param x number
+--- @return integer
+function math.ceil(x) end
+--- @param x number
+--- @return number
+function math.cos(x) end
+--- @param x number
+--- @return number
+function math.deg(x) end
+--- @param x number
+--- @return number
+function math.exp(x) end
+--- @param x number
+--- @return integer
+function math.floor(x) end
+--- @param x number
+--- @param y number
+--- @return number
+function math.fmod(x, y) end
+--- @param x number
+--- @return number, integer
+function math.frexp(x) end
+--- @param x number
+--- @param exponent integer
+--- @return number
+function math.ldexp(x, exponent) end
+--- @param x number
+--- @param base? number
+--- @return number
+function math.log(x, base) end
+--- @param x number
+--- @return number
+function math.log10(x) end
+--- @generic N: number
+--- @param x N
+--- @param ... N
+--- @return N
+function math.max(x, ...) end
+--- @generic N: number
+--- @param x N
+--- @param ... N
+--- @return N
+function math.min(x, ...) end
+--- @param x number
+--- @return number, number
+function math.modf(x) end
+--- @param x number
+--- @param y number
+--- @return number
+function math.pow(x, y) end
+--- @param x number
+--- @return number
+function math.rad(x) end
+--- @param from integer
+--- @param to? integer
+--- @return integer
+--- @overload fun(): number
+function math.random(from, to) end
+--- @param seed number
+function math.randomseed(seed) end
+--- @param x number
+--- @return number
+function math.sin(x) end
+--- @param x number
+--- @return number
+function math.sqrt(x) end
+--- @param x number
+--- @return number
+function math.tan(x) end
+
+debug = {}
+--- @param thread? thread
+--- @return function? hook
+--- @return string? mask
+--- @return integer? count
+function debug.gethook(thread) end
+--- @param target integer|function
+--- @param what? string
+--- @return debuglib.DebugInfo?
+function debug.getinfo(target, what) end
+--- @param level integer
+--- @param index integer
+--- @return string? name
+--- @return any value
+function debug.getlocal(level, index) end
+--- @param value any
+--- @return table?
+function debug.getmetatable(value) end
+--- @param fn function
+--- @param index integer
+--- @return string? name
+--- @return any value
+function debug.getupvalue(fn, index) end
+--- @param hook? function
+--- @param mask? string
+--- @param count? integer
+function debug.sethook(hook, mask, count) end
+--- @param fn function
+--- @param index integer
+--- @param value any
+--- @return string?
+function debug.setupvalue(fn, index, value) end
+--- @param message? any
+--- @param level? integer
+--- @return string
+function debug.traceback(message, level) end
+
+coroutine = {}
+--- @param fn function
+--- @return thread
+function coroutine.create(fn) end
+--- @return boolean
+function coroutine.isyieldable() end
+--- @param thread thread
+--- @param ... any
+--- @return boolean
+--- @return any ...
+function coroutine.resume(thread, ...) end
+--- @return thread?
+function coroutine.running() end
+--- @param thread thread
+--- @return 'running'|'suspended'|'normal'|'dead'
+function coroutine.status(thread) end
+--- @param fn function
+--- @return function
+function coroutine.wrap(fn) end
+--- @param ... any
+--- @return any ...
+function coroutine.yield(...) end
+
+package = {}
+--- @type table<string, any>
+package.loaded = {}
+--- @type table<string, function>
+package.preload = {}
+--- @type function[]
+package.loaders = {}
+--- @type string
+package.path = ''
+--- @type string
+package.cpath = ''
+--- @type string
+package.config = ''
+--- @param path string
+--- @param name string
+--- @return function? loader
+--- @return string? err
+function package.loadlib(path, name) end
+--- @param name string
+--- @param path string
+--- @return string? path
+--- @return string? err
+function package.searchpath(name, path) end
+
+bit = {}
+--- @param x integer
+--- @param ... integer
+--- @return integer
+function bit.band(x, ...) end
+--- @param x integer
+--- @param ... integer
+--- @return integer
+function bit.bor(x, ...) end
+--- @param x integer
+--- @param ... integer
+--- @return integer
+function bit.bxor(x, ...) end
+--- @param x integer
+--- @return integer
+function bit.bnot(x) end
+--- @param x integer
+--- @return integer
+function bit.bswap(x) end
+--- @param x integer
+--- @return integer
+function bit.tobit(x) end
+--- @param x integer
+--- @param digits? integer
+--- @return string
+function bit.tohex(x, digits) end
+--- @param x integer
+--- @param n integer
+--- @return integer
+function bit.lshift(x, n) end
+--- @param x integer
+--- @param n integer
+--- @return integer
+function bit.rshift(x, n) end
+--- @param x integer
+--- @param n integer
+--- @return integer
+function bit.arshift(x, n) end
+--- @param x integer
+--- @param n integer
+--- @return integer
+function bit.rol(x, n) end
+--- @param x integer
+--- @param n integer
+--- @return integer
+function bit.ror(x, n) end
+
+jit = {}
+--- @type string
+jit.version = ''
+--- @type integer
+jit.version_num = 0
+--- @type string
+jit.os = ''
+--- @type string
+jit.arch = ''
+--- @param fn? function|boolean
+--- @param recursive? boolean
+function jit.on(fn, recursive) end
+--- @param fn? function|boolean
+--- @param recursive? boolean
+function jit.off(fn, recursive) end
+--- @param fn? function|boolean
+--- @param recursive? boolean
+function jit.flush(fn, recursive) end
+--- @return boolean
+--- @return string ...
+function jit.status() end
+--- @type any
+jit.opt = nil
+--- @type any
+jit.util = nil
+
+--- Neovim says `any`, but nothing is known about a decoded value until code tests it.
+--- @param str string
+--- @param opts? { luanil?: { object?: boolean, array?: boolean }, skip_whitespace?: boolean }
+--- @return unknown
+function vim.json.decode(str, opts) end
+
+--- @type table<any, any>
+vim.g = {}
+--- @type table<any, any>
+vim.b = {}
+--- @type table<any, any>
+vim.w = {}
+--- @type table<any, any>
+vim.t = {}
+]==]

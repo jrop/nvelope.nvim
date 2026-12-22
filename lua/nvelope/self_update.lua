@@ -37,7 +37,7 @@ end
 
 --- @param path string the running nvl
 --- @param current string? its release version; nil in a checkout, which the
---- release task never stamps
+--- release script never stamps
 --- @return string
 function M.run(path, current)
   if not current then die 'a checkout cannot self-update; run `git pull` instead' end

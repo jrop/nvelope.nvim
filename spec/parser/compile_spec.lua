@@ -148,8 +148,7 @@ describe('compile', function()
   end)
 
   it('turns arrow functions into function expressions', function()
-    local source =
-      "return (x -> x * 2)(3), (|a, b| -> a + b)(1, 2), (|| -> 7)(), (|...| -> select('#', ...))(1, 2), (x -> do return x + 1 end)(1)"
+    local source = "return (x -> x * 2)(3), (|a, b| -> a + b)(1, 2), (|| -> 7)(), (|...| -> select('#', ...))(1, 2), (x -> do return x + 1 end)(1)"
     assert.equal(
       compile(source),
       "return (function(x) return x * 2 end)(3), (function(a, b) return a + b end)(1, 2), (function() return 7 end)(), (function(...) return select('#', ...) end)(1, 2), (function(x) return x + 1 end)(1)"
@@ -160,8 +159,7 @@ describe('compile', function()
   it(
     'turns a ternary into an and/or over one-item tables, so a false branch value survives',
     function()
-      local source =
-        'local function pick(c) return c ? false : 2 end; return pick(true), pick(nil), 1 or nil ? "y" : "n"'
+      local source = 'local function pick(c) return c ? false : 2 end; return pick(true), pick(nil), 1 or nil ? "y" : "n"'
       assert.equal(
         compile(source),
         'local function pick(c) return ((c) and {false} or {2})[1] end; return pick(true), pick(nil), ((1 or nil) and {"y"} or {"n"})[1]'

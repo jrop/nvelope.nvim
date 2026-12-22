@@ -97,14 +97,16 @@ Run `init` in an empty directory:
 ```sh
 mkdir foo.nvim && cd foo.nvim
 nvl init
-mise run ci
+mise install
+nvl run ci
 ```
 
 `init` names the project `foo`, runs `git init` when git is installed, writes
 `lua/foo.lua` with a spec, installs test.nvim as a dev dependency, and writes a
-`mise.toml` whose tasks format, type-check, and test the project. To test
-against other Neovim versions, edit `nvim_versions` under `[vars]` in
-`mise.toml`. See [`init`](reference.md#init).
+`mise.toml` that pins the tools. The scripts in `nvelope.json` format, type-check,
+and test the project, and `nvl run` lists them. To test against other Neovim
+versions, edit the `test:all` script. See [`init`](reference.md#init) and
+[`run`](reference.md#run).
 
 ## Bundle a plugin
 
@@ -297,15 +299,22 @@ string literal. The resulting bundle needs no query file at runtime. The same
 happens when another project runs `nvl install` on a dependency that uses the
 module.
 
-The path must be a literal string and resolves from the project root. The
-generated development files are listed under `/nvl/` in `vendor/.gitignore`,
-so git never tracks them. See
+The path must be a literal string and resolves from the project root. Commit
+the generated development files under `vendor/nvl/`: the source requires them,
+so a fresh clone runs only when they are there. See
 [Virtual modules](reference.md#virtual-modules) for details.
 
 ## Check a value against its annotation
 
-Use the virtual module `<name>.vendor.nvl.types` to check a value against a
-LuaCATS class at runtime. The annotation is the only definition of the type:
+Use a types module to check a value against a LuaCATS class at runtime. The
+annotation is the only definition of the type. A build script writes the
+module:
+
+```lua
+-- lua/myplugin/types.build.lua
+--- @nvl no-ignore
+return require('myplugin.vendor.nvl.types').generate()
+```
 
 ```lua
 -- lua/myplugin/init.lua
@@ -313,7 +322,7 @@ LuaCATS class at runtime. The annotation is the only definition of the type:
 --- @field name string
 --- @field mode? 'n'|'v'
 
-local types = require 'myplugin.vendor.nvl.types'
+local types = require 'myplugin.types'
 
 local M = {}
 
@@ -325,11 +334,19 @@ end
 return M
 ```
 
-1. Run `nvl install` once so nvelope generates `lua/myplugin/vendor/nvl/types.lua`.
-2. Call `types.check(value, name)` where a value enters from outside. It
+1. Call `types.check(value, name)` where a value enters from outside. It
    returns the value, and the editor types the result as `myplugin.Opts`.
    Pass a third argument, such as `'setup opts'`, to name the value in the
    error in place of the class.
+2. Run `nvl build`. It writes `lua/myplugin/types.lua` with a checker for
+   each class that a check names.
+3. Commit that file with the change. The `--- @nvl no-ignore` line keeps it
+   out of `.gitignore`.
+
+Run `nvl build` again after you change an annotation or add a check. The
+test scripts run it first. To have Neovim run it on each save, set `'exrc'`,
+open the project, and `:trust` its `.nvim.lua`. That file also reloads the
+rebuilt modules in the running session, and makes `:make` run `nvl check`.
 
 A call with a bad value raises an error such as:
 
@@ -337,10 +354,38 @@ A call with a bad value raises an error such as:
 lua/myplugin/init.lua:11: myplugin.Opts: .name: expected string, got 1
 ```
 
-`nvl bundle myplugin` adds a checker for each class that a call names to the
-bundle. It fails when the name is not a literal string, or names a class or
-alias it cannot check. See
-[Virtual modules](reference.md#types) for the supported annotations.
+`nvl build` fails when a check passes a name that is not a literal string, or
+names a class or alias it cannot check. See [Types](reference.md#types) for
+the supported annotations.
+
+## Check what a type cannot say
+
+A type cannot say that a number is in a range or that a string is not empty.
+Add that test with `types.refine`, in the module that defines the type:
+
+```lua
+--- @alias myplugin.Port integer
+
+types.refine('myplugin.Port', function(n) return n >= 1 and n <= 65535 end, 'a port in 1..65535')
+
+--- @class (exact) myplugin.Opts
+--- @field port? myplugin.Port
+```
+
+1. Give the alias its type, here `integer`. The check of the type runs first,
+   so the predicate gets only an integer.
+2. Call `types.refine` at the top level of the module, so it runs when the
+   module loads.
+3. Run `nvl build`.
+
+`types.check({ port = 0 }, 'myplugin.Opts', 'setup opts')` now raises
+`setup opts: .port: expected a port in 1..65535, got 0`.
+
+To accept only objects that a module makes, refine a class with the
+module's own test: `types.refine('myplugin.Path', Path.is, 'a path from
+myplugin.path()')`. A refined class runs only that test. A module that checks
+`myplugin.Path` must require the path module first, so that the refinement
+has run. See [Refinements](reference.md#refinements) for the details.
 
 ## Use the bundler from Lua
 
@@ -581,19 +626,21 @@ a `lua` that reports 5.1. mise does not install it. Install it from your
 system's packages, such as `lua5.1` on Debian and Ubuntu or `lua51` on Arch.
 Without it, those specs are pending.
 
-Run the checks:
+The checks are scripts in `nvelope.json`. Run them through the checkout, so they
+use the `nvl` you are changing. An example is
+`nvim --clean -l lua/nvelope.lua run lint`:
 
-| Command                  | Purpose                                                    |
-| ------------------------ | ---------------------------------------------------------- |
-| `mise run fmt`           | Format Lua sources with stylua.                            |
-| `mise run fmt:check`     | Check formatting without changing files.                   |
-| `nvl build --check`      | Check that `parser/ast.lua` is current.                    |
-| `mise run lint`          | Type-check; warnings are errors.                           |
-| `mise run test`          | Run the specs against Neovim 0.12.6.                       |
-| `mise run test:version`  | Run the specs against one Neovim version, e.g. `0.10.4`, through `nvl nvim@`. |
-| `mise run test:all`      | Run the specs against 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly. |
-| `mise run test:coverage` | Run the specs with line coverage of `lua/`.                |
-| `mise run ci`            | Run `fmt:check`, `lint`, and `test:all`.                   |
+| Script          | Purpose                                                            |
+| --------------- | ------------------------------------------------------------------ |
+| `fmt`           | Format Lua sources with this checkout's `nvl fmt`.                 |
+| `fmt:check`     | Check formatting without changing files.                           |
+| `lint`          | Type-check with this checkout's `nvl check`.                       |
+| `lint:all`      | Type-check with the types of each version in `test:all`, in parallel. |
+| `test`          | Run the specs against Neovim 0.13.0, or the one `--neovim` names.  |
+| `test:all`      | Run the specs against 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly, in parallel, with 2 workers each. |
+| `test:coverage` | Run the specs with line coverage of `lua/`.                        |
+| `ci`            | Check that the build outputs are current, then run `fmt:check`, `lint:all`, and `test:all`. |
+| `release`       | Publish the current tag. See [Publish a release](#publish-a-release). |
 
 Run a single spec file, or only the cases whose name contains some text, with
 the vendored test runner:
@@ -607,21 +654,21 @@ nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
 
 Publishing requires a clean working tree, a `v*` tag at `HEAD` that has already
 been pushed, and an authenticated `gh` CLI. Create the tag and run the release
-task:
+script:
 
 ```sh
 git tag v0.1.0
 git push origin v0.1.0
-mise run release
+nvim --clean -l lua/nvelope.lua run release
 ```
 
-The task runs `mise run ci` and bundles `lua/` into `dist/nvl` with
+The script runs the `ci` script and bundles `lua/` into `dist/nvl` with
 `--bin`. It passes `--define "vim.g.nvelope_version='<tag>'"`, so the
 asset's `--version` names the release, while a checkout reports the fallback in
 `lua/nvelope/version.lua`. The self-bundle inlines the vendored argument
 parser, so the extensionless `nvl` asset stays a single file while also
 being executable.
-The task packs `nvl` into `nvl.tar.gz` as well, because mise installs a
+The script packs `nvl` into `nvl.tar.gz` as well, because mise installs a
 release file only when its name carries a platform, an archive format, or the
 repository's name, and `nvl` carries none of them. It writes a checksum for
 each file and creates the GitHub release. It refuses

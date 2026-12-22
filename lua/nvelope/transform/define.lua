@@ -10,27 +10,23 @@ local NEEDS_PARENS_ON_LEFT = { ['.'] = true, ['['] = true, [':'] = true }
 --- @return boolean
 local function indexes_or_calls(node)
   if not node or node.kind ~= 'OperatorExpr' then return false end
-  local operator = node --[[@as OperatorExpr]]
+  local operator = node
   return operator.arguments ~= nil
-    or NEEDS_PARENS_ON_LEFT[
-      operator.op --[[@as string]] or ''
-    ] == true
+    or NEEDS_PARENS_ON_LEFT[operator.op --[[@as string]] or ''] == true
 end
 
 --- @param node Node?
 --- @return string?
 local function key_of(node)
   if not node then return nil end
-  if node.kind == 'NameExpr' then
-    return (node --[[@as NameExpr]]).name.text
-  end
+  if node.kind == 'NameExpr' then return node.name.text end
   if node.kind ~= 'OperatorExpr' then return nil end
-  local operator = node --[[@as OperatorExpr]]
+  local operator = node
   if operator.op ~= '.' or operator.arguments then return nil end
   local base = key_of(operator.left)
   local field = operator.right
   if not base or not field or field.kind ~= 'NameExpr' then return nil end
-  return base .. '.' .. (field --[[@as NameExpr]]).name.text
+  return base .. '.' .. field.name.text
 end
 
 --- @param tree nvelope.transform.Tree
@@ -40,13 +36,11 @@ local function is_field_or_label_name(tree, node)
   local parent = tree:parent(node)
   if not parent then return false end
   if parent.kind == 'OperatorExpr' then
-    local operator = parent --[[@as OperatorExpr]]
-    return NAMES_A_FIELD[
-      operator.op --[[@as string]] or ''
-    ] == true and operator.right == node
+    local operator = parent
+    return NAMES_A_FIELD[operator.op --[[@as string]] or ''] == true and operator.right == node
   end
   if parent.kind == 'TableField' then
-    local field = parent --[[@as TableField]]
+    local field = parent
     return field.style == 'named' and field.key == node
   end
   return parent.kind == 'LabelStmt' or parent.kind == 'GotoStmt'
@@ -58,11 +52,7 @@ end
 local function inside_longer_key(tree, node)
   local define = tree.build.define
   local parent = tree:parent(node)
-  while
-    parent
-    and key_of(parent)
-    and (parent --[[@as OperatorExpr]]).left == node
-  do
+  while parent and key_of(parent) and (parent --[[@as OperatorExpr]]).left == node do
     if define[key_of(parent) or ''] then return true end
     node, parent = parent, tree:parent(parent)
   end

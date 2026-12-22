@@ -11,9 +11,8 @@ describe('nvelope.parser', function()
     local result = M.parse 'local x = 1'
     assert.equal(result.ast.kind, 'Chunk')
     assert.equal(#result.errors, 0)
-    ---@type any[]
-    local errors = M.parse('local = 1').errors
-    assert.equal(errors[1].message:find('expected', 1, true), 1)
+    local first = M.parse('local = 1').errors[1]
+    assert.equal(first and first.message:find('expected', 1, true), 1)
   end)
 
   it('exposes the lexer and token types', function()

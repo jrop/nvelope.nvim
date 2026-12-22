@@ -18,7 +18,7 @@ env:
 jobs:
   ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -47,11 +47,5 @@ jobs:
       - name: Restore dev dependencies
         run: nvim --clean -l lua/nvelope.lua install --frozen
 
-      - name: Check Lua formatting
-        run: mise run fmt:check
-
-      - name: Check for type-errors
-        run: mise run lint
-
-      - name: Run tests
-        run: mise run test:all
+      - name: Run the ci script
+        run: nvim --clean -l lua/nvelope.lua run ci

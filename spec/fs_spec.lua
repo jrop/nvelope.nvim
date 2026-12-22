@@ -540,9 +540,7 @@ describe('git-ignored dev dependencies', function()
     install(project, { dep.url .. '@v1.0.0', 'dep' })
     install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
 
-    local expected = locked_patterns(project, 'tool')
-    table.insert(expected, 1, '/nvl/')
-    assert.deep_equal(ignored(project), expected)
+    assert.deep_equal(ignored(project), locked_patterns(project, 'tool'))
   end)
 
   it('keeps tracking a file that a dependency shares with a dev dependency', function()
@@ -553,7 +551,7 @@ describe('git-ignored dev dependencies', function()
     install(project, { dep.url .. '@v1.0.0', 'dep' })
     install(project, { dep.url .. '@v1.0.0', 'dep', '--as', 'again', '--dev' })
 
-    assert.deep_equal(ignored(project), { '/nvl/', '/again.lua' })
+    assert.deep_equal(ignored(project), { '/again.lua' })
   end)
 
   it('passes a later install --frozen, because vendor/.gitignore is not a stray', function()
@@ -573,19 +571,13 @@ describe('git-ignored dev dependencies', function()
     install(project, { dep.url .. '@v1.0.0', 'dep' })
     install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
     for _, pattern in ipairs(ignored(project)) do
-      if pattern ~= '/nvl/' then assert(os.remove(project .. '/lua/myplug/vendor' .. pattern)) end
-    end
-    for _, kind in ipairs { 'build', 'embed' } do
-      assert(os.remove(project .. '/lua/myplug/vendor/nvl/' .. kind .. '.lua'))
+      assert(os.remove(project .. '/lua/myplug/vendor' .. pattern))
     end
 
     local proc = cli { '-C', project, 'install', '--frozen' }
 
     assert.equal(proc.code, 0, proc.stderr)
-    assert.equal(
-      proc.stdout,
-      'restored tool\nrestored virtual module build\nrestored virtual module embed\n'
-    )
+    assert.equal(proc.stdout, 'restored tool\n')
     local stdout = run_in(project, 'io.stdout:write(type(require("myplug.vendor.tool").util))')
     assert.equal(stdout, 'table')
     for _, kind in ipairs { 'build', 'embed' } do

@@ -19,7 +19,9 @@ local rules = {}
 function rules.no_goto()
   return function(context)
     visit(context.chunk, {
-      GotoStmt = function(node) context.report(node, 'use structured control flow instead of goto') end,
+      GotoStmt = function(node)
+        context.report(node, 'use structured control flow instead of goto')
+      end,
       LabelStmt = function(node)
         context.report(node, 'use structured control flow instead of labels')
       end,
@@ -57,7 +59,7 @@ function rules.if_wraps_function_body()
         local statements = node.body.body
         local last = statements[#statements]
         if not last or last.kind ~= 'IfStmt' then return end
-        local if_statement = last --[[@as IfStmt]]
+        local if_statement = last
         if #if_statement.clauses ~= 1 or if_statement.else_body then return end
         if #if_statement.clauses[1].body.body < 2 then return end
         context.report(
@@ -93,7 +95,7 @@ function rules.nesting_depth(options)
       Node = function(node)
         if STARTS_FUNCTION[node.kind] then depths[#depths + 1] = 0 end
         if not NESTS[node.kind] then return end
-        local depth = depths[#depths] + 1
+        local depth = assert(depths[#depths]) + 1
         depths[#depths] = depth
         if depth > limit then
           context.report(
@@ -187,6 +189,66 @@ function rules.undefined_global(options)
   end
 end
 
+---@param node Node
+---@return boolean
+local function is_fixed_global(node)
+  if node.kind ~= 'OperatorExpr' then return false end
+  local index = node
+  local left, right = index.left, index.right
+  if not left or not right or left.kind ~= 'NameExpr' then return false end
+  local table_name = left.name.text
+  if table_name ~= '_G' then return false end
+  return index.op == '.' or right.kind == 'StringExpr'
+end
+
+---@type table<string, boolean>
+local CREATES_BY_NAME = { nvim_create_augroup = true, nvim_create_namespace = true }
+
+---The fixed name that a call gives an augroup or a namespace. An empty name is not one,
+---because it makes a new anonymous namespace on every call.
+---@param call OperatorExpr
+---@return Node?
+local function fixed_name(call)
+  local callee, name = call.left, call.arguments and call.arguments[1]
+  if not callee or not name or name.kind ~= 'StringExpr' then return nil end
+  local literal = name.token.text
+  if #literal == 2 then return nil end
+  if callee.kind ~= 'OperatorExpr' then return nil end
+  local field = callee.right
+  if not field or field.kind ~= 'NameExpr' then return nil end
+  local field_name = field.name.text
+  return CREATES_BY_NAME[field_name] and name or nil
+end
+
+---Reports the names that two copies of a module, vendored by two plugins, would
+---share in one Neovim session.
+---@return LintRule
+function rules.shared_name()
+  return function(context)
+    ---@param target Node
+    local function check_target(target)
+      if not is_fixed_global(target) then return end
+      context.report(
+        target,
+        'every copy of this module writes this global; give each copy its own name'
+      )
+    end
+    visit(context.chunk, {
+      FunctionStmt = function(node) check_target(node.target) end,
+      AssignStmt = function(node)
+        for _, target in ipairs(node.targets) do
+          check_target(target)
+        end
+      end,
+      OperatorExpr = function(node)
+        local name = fixed_name(node)
+        if not name then return end
+        context.report(name, 'every copy of this module shares this name; give each copy its own')
+      end,
+    })
+  end
+end
+
 ---@param chunk Chunk
 ---@param named_rules table<string, LintRule>
 ---@return LintDiagnostic[]
@@ -198,7 +260,8 @@ local function lint(chunk, named_rules)
   local names = vim.tbl_keys(named_rules)
   table.sort(names)
   for _, name in ipairs(names) do
-    named_rules[name] {
+    local run = assert(named_rules[name])
+    run {
       chunk = chunk,
       report = function(node, message)
         found[#found + 1] = { rule = name, message = message, node = node }

@@ -22,8 +22,12 @@ local function recorder(log, kinds)
   ---@type table<string, any>
   local visitor = { leave = {} }
   for _, key in ipairs(kinds) do
-    visitor[key] = function(node) log[#log + 1] = 'enter ' .. key .. ' ' .. node.kind end
-    visitor.leave[key] = function(node) log[#log + 1] = 'leave ' .. key .. ' ' .. node.kind end
+    ---@param phase string
+    ---@return fun(node: Node)
+    local function record(phase)
+      return function(node) log[#log + 1] = phase .. ' ' .. key .. ' ' .. node.kind end
+    end
+    visitor[key], visitor.leave[key] = record 'enter', record 'leave'
   end
   return visitor --[[@as Visitor]]
 end
@@ -80,6 +84,8 @@ describe('visit', function()
   it('passes the nearest enclosing node as the parent', function()
     ---@type string[]
     local pairs_seen = {}
+    ---@param node Node
+    ---@param parent Node?
     local function record(node, parent)
       pairs_seen[#pairs_seen + 1] = (parent and parent.kind or 'nil') .. ' > ' .. node.kind
     end

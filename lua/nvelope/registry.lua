@@ -22,12 +22,10 @@ M.PLACEHOLDER = '__nvelope_registry__'
 --- @param segment string
 --- @return string
 local function encode(segment)
-  return (
-    segment:gsub('[^%w_%-]', function(char)
-      if char == '.' then return '+' end
-      return ('%%%02X'):format(char:byte())
-    end)
-  )
+  return (segment:gsub('[^%w_%-]', function(char)
+    if char == '.' then return '+' end
+    return ('%%%02X'):format(assert(char:byte()))
+  end))
 end
 
 --- The folder that holds a dependency's modules at one commit: its URL without
@@ -43,7 +41,7 @@ function M.folder(url, commit)
   local segments = vim.split(rest or url, '/', { trimempty = true })
   if scheme and rest and vim.startswith(rest, '/') then table.insert(segments, 1, scheme) end
   segments = vim.tbl_map(encode, segments)
-  segments[#segments] = segments[#segments] .. '@' .. commit:sub(1, 12)
+  segments[#segments] = assert(segments[#segments]) .. '@' .. commit:sub(1, 12)
   return table.concat(segments, '/')
 end
 
@@ -183,10 +181,8 @@ end
 function M.index(names)
   local loaders = {}
   for id, name in pairs(names) do
-    loaders[#loaders + 1] = ('  [%q] = function() return %s end,\n'):format(
-      id,
-      M.require_text(M.PLACEHOLDER, name)
-    )
+    loaders[#loaders + 1] =
+      ('  [%q] = function() return %s end,\n'):format(id, M.require_text(M.PLACEHOLDER, name))
   end
   table.sort(loaders)
   return 'return {\n' .. table.concat(loaders) .. '}\n'

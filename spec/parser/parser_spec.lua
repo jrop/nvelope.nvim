@@ -25,6 +25,10 @@ local function clean(source)
   return result
 end
 
+---@param errors Diagnostic[]
+---@return Diagnostic
+local function first_error(errors) return assert(errors[1]) end
+
 describe('Parser statements', function()
   it('parses a local declaration', function()
     local statement = first_statement 'local x, y = 1, 2'
@@ -299,7 +303,7 @@ describe('Parser expressions', function()
     assert.equal(spaced.op, '?.[')
     local commented = return_expression 'a?.--[[x]](1)'
     assert.equal(commented.op, '?.(')
-    assert.equal(commented.op_tokens[2].skipped[1].kind, TokenKind.LongComment)
+    assert.equal(commented.op_tokens[1].trailing[1].kind, TokenKind.LongComment)
   end)
 
   it('stores each ?. once, on the access it is written in', function()
@@ -473,22 +477,16 @@ describe('Parser diagnostics', function()
   it('reports a missing name without raising', function()
     local result = parse 'local = 1'
     assert.equal(#result.errors, 1)
-    ---@type any[]
-    local errors = result.errors
-    assert.equal(errors[1].line, 1)
-    assert.equal(errors[1].column, 7)
-    assert.contains(errors[1].message, "expected a name after 'local'")
+    local first = first_error(result.errors)
+    assert.equal(first.line, 1)
+    assert.equal(first.column, 7)
+    assert.contains(first.message, "expected a name after 'local'")
   end)
 
   it('recovers and reports several errors from one chunk', function()
     local result = parse 'local = 1\nif then\nend\nlocal y = )\nprint(y)\n'
-    assert.equal(#result.errors, 4)
-    ---@type any[]
-    local errors = result.errors
-    assert.equal(errors[1].line, 1)
-    assert.equal(errors[2].line, 2)
-    assert.equal(errors[3].line, 3)
-    assert.equal(errors[4].line, 4)
+    local lines = vim.tbl_map(function(problem) return problem.line end, result.errors)
+    assert.deep_equal(lines, { 1, 2, 3, 4 })
   end)
 
   it('rejects invalid assignment targets', function()
@@ -511,32 +509,27 @@ describe('Parser diagnostics', function()
   end)
 
   it('rejects expression statements that are not calls', function()
-    ---@type any[]
     local errors = parse('a.b').errors
     assert.equal(#errors, 1)
-    assert.contains(errors[1].message, 'expression statements must be function calls')
+    assert.contains(first_error(errors).message, 'expression statements must be function calls')
   end)
 
   it('rejects a safe-navigation method call in a ternary consequent', function()
-    ---@type any[]
     local errors = parse('return a ? b?.:m() : c').errors
     assert.ok(#errors > 0)
-    assert.contains(errors[1].message, 'method calls are not allowed in this position')
+    assert.contains(first_error(errors).message, 'method calls are not allowed in this position')
   end)
 
   it('requires a separator between table fields', function()
-    ---@type any[]
     local errors = parse('return { 1 2 }').errors
     assert.ok(#errors > 0)
-    assert.contains(errors[1].message, "expected ',' or '}' in a table constructor")
+    assert.contains(first_error(errors).message, "expected ',' or '}' in a table constructor")
   end)
 
   it('reports stray block terminators at the top level', function()
     local result = parse 'end'
     assert.equal(#result.errors, 1)
-    ---@type any[]
-    local errors = result.errors
-    assert.contains(errors[1].message, "unexpected 'end'")
+    assert.contains(first_error(result.errors).message, "unexpected 'end'")
   end)
 end)
 
@@ -579,8 +572,8 @@ describe('Parser spans and tokens', function()
   it('attaches leading comments to the first token', function()
     local statement = first_statement '-- lead\nlocal x = 1'
     assert.equal(statement.keyword.line, 2)
-    assert.equal(#statement.keyword.skipped, 2)
-    assert.equal(statement.keyword.skipped[1].kind, TokenKind.Comment)
+    assert.equal(#statement.keyword.leading, 2)
+    assert.equal(statement.keyword.leading[1].kind, TokenKind.Comment)
   end)
 
   it('rejects a trailing separator outside table constructors', function()

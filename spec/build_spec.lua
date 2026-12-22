@@ -92,20 +92,6 @@ describe('build scripts', function()
     )
   end)
 
-  it('marks each output so stylua leaves it as written, and writes no .styluaignore', function()
-    local project = fixture {
-      ['lua/my/words.build.lua'] = "return { 'alpha', 'beta', nested = { deep = { 1, 2 } } }",
-    }
-    build_ok { '-C', project, 'build' }
-    assert.is_nil(io.open(project .. '/.styluaignore'))
-    -- stylua's default settings indent with tabs, and the output indents with
-    -- spaces, so a check that passes means stylua skipped the whole file.
-    local proc = vim
-      .system({ 'stylua', '--check', 'lua/my/words.lua' }, { cwd = project, text = true })
-      :wait()
-    assert.equal(proc.code, 0, (proc.stdout or '') .. (proc.stderr or ''))
-  end)
-
   it('leaves .gitignore as it is while its block does not change', function()
     local project = fixture { ['.gitignore'] = '/dist/\n\n\n/tmp', ['lua/my/init.lua'] = '' }
     build_ok { '-C', project, 'build' }
@@ -180,8 +166,8 @@ describe('build scripts', function()
 
   it("writes the virtual modules' development files of a project with a manifest", function()
     local project = fixture { ['nvelope.json'] = vim.json.encode { name = 'my' } }
-    assert.contains(build_ok { '-C', project, 'build' }, 'wrote virtual module types')
-    assert.ok(io.open(project .. '/lua/my/vendor/nvl/types.lua'))
+    assert.contains(build_ok { '-C', project, 'build' }, 'wrote virtual module embed')
+    assert.ok(io.open(project .. '/lua/my/vendor/nvl/embed.lua'))
   end)
 
   it('writes a table a script returns as data, one key per line', function()

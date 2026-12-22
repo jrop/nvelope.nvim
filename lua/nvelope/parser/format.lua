@@ -148,7 +148,11 @@ local function parsed(source)
   local first_error = parser.errors[1]
   if first_error then
     error(
-      ('cannot format: %d:%d: %s'):format(first_error.line, first_error.column, first_error.message),
+      ('cannot format: %d:%d: %s'):format(
+        first_error.line,
+        first_error.column,
+        first_error.message
+      ),
       0
     )
   end
@@ -171,13 +175,16 @@ local function format(source, chunk)
   ---@type Token?
   local previous
 
+  ---@return { depth: integer, statement_line: integer? }
+  local function top() return assert(stack[#stack]) end
+
   ---@param token Token
   ---@return boolean
   local function continues_statement(token)
     if CLOSES[token.kind] or STATEMENT_BLOCK_OPENS[token.kind] or statement_starts[token.start] then
       return false
     end
-    local statement_line = stack[#stack].statement_line
+    local statement_line = top().statement_line
     return statement_line ~= nil and statement_line ~= token.line
   end
 
@@ -200,28 +207,30 @@ local function format(source, chunk)
   end
 
   local lexer = Lexer.new(source)
+  ---@type Token[]
+  local trailing = {}
   repeat
     local token = lexer:next()
     local gap = ''
-    for _, trivia in ipairs(token.skipped) do
-      if trivia.kind == TokenKind.Whitespace then
-        gap = trivia.text
+    for _, trivia in ipairs(vim.list_extend(vim.list_slice(trailing), token.leading)) do
+      if trivia.kind == TokenKind.Whitespace or trivia.kind == TokenKind.Newline then
+        gap = gap .. trivia.text
       elseif trivia.kind == TokenKind.Bom then
         out[#out + 1] = trivia.text
       else
-        local comment_depth = stack[#stack].depth + 1 + (continues_statement(token) and 1 or 0)
+        local comment_depth = top().depth + 1 + (continues_statement(token) and 1 or 0)
         emit(gap, trivia, UNINDENTED_TRIVIA[trivia.kind] and 0 or comment_depth)
         gap = ''
       end
     end
     if at_line_start(gap) then
-      local top = stack[#stack]
-      block_depth = CLOSES[token.kind] and top.depth or top.depth + 1
+      block_depth = top().depth + (CLOSES[token.kind] and 0 or 1)
       line_depth = block_depth + (continues_statement(token) and 1 or 0)
     end
     emit(gap, token, token.kind == TokenKind.EOF and 0 or line_depth)
+    trailing = token.trailing
     if CLOSES[token.kind] then table.remove(stack) end
-    if statement_starts[token.start] then stack[#stack].statement_line = token.line end
+    if statement_starts[token.start] then top().statement_line = token.line end
     if OPENS[token.kind] then
       stack[#stack + 1] =
         { depth = STATEMENT_BLOCK_OPENS[token.kind] and block_depth or line_depth }

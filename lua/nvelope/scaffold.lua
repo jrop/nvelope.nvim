@@ -6,7 +6,7 @@ local version = require 'nvelope.version'
 
 local M = {}
 
---- Every scaffold gets the same runner, so a project's first `mise run ci`
+--- Every scaffold gets the same runner, so a project's first `nvl run ci`
 --- does not depend on the day it was created.
 M.TEST_REF = 'v0.3.0'
 
@@ -17,9 +17,7 @@ M.TEST_REF = 'v0.3.0'
 --- @type table<string, string>
 local TEMPLATES = {
   ['mise.toml'] = [=[
-################################################################################
-## Tools
-################################################################################
+# The tools this project runs on. Its scripts are in nvelope.json: `nvl run` lists them.
 
 # Both emmylua tools ship in one GitHub release, and mise lists each repository
 # once, so an alias gives each tool its own name and install directory.
@@ -28,9 +26,8 @@ emmylua_check = "github:EmmyLuaLs/emmylua-analyzer-rust"
 emmylua_ls = "github:EmmyLuaLs/emmylua-analyzer-rust"
 
 [tools]
-"aqua:neovim/neovim" = "{{vars.nvim_default}}"
+"aqua:neovim/neovim" = "0.12.6"
 "github:jrop/nvelope.nvim" = "@VERSION@"
-stylua = "2.6.0"
 
 [tools.emmylua_check]
 version = "0.25.1"
@@ -45,71 +42,10 @@ bin = "emmylua_ls"
 platforms.linux-x64 = { asset_pattern = "emmylua_ls-linux-x64.tar.gz" }
 platforms.macos-arm64 = { asset_pattern = "emmylua_ls-darwin-arm64.tar.gz" }
 platforms.macos-x64 = { asset_pattern = "emmylua_ls-darwin-x64.tar.gz" }
-
-################################################################################
-# Vars
-################################################################################
-
-# The Neovim versions the specs run against. The default is the one `test` and
-# the tools above use, so moving the grid forward is an edit to these lines.
-[vars]
-nvim_default = "0.12.6"
-nvim_versions = "0.10.4 0.11.7 {{vars.nvim_default}} 0.13.0 nightly"
-
-################################################################################
-# Tasks
-################################################################################
-
-[tasks]
-fmt = "stylua ."
-"fmt:check" = "stylua --check ."
-
-# .emmyrc.json loads Neovim's runtime as a type library through $VIMRUNTIME.
-# Neovim sets it for the language server it starts, but a shell does not, so
-# lint takes the runtime of the default version from `nvl nvim env`.
-[tasks.lint]
-depends = ["installed"]
-run = '''
-set -e
-exports=$(nvl nvim env {{vars.nvim_default}})
-eval "$exports"
-emmylua_check --warnings-as-errors .
-'''
-
-# git ignores the dev dependencies, so a fresh clone needs `nvl install` before
-# the tasks that use them.
-[tasks.installed]
-hide = true
-run = '[ -f lua/@NAME@/vendor/test.lua ] || { echo "lua/@NAME@/vendor/test.lua is missing: run \`nvl install\`" >&2; exit 1; }'
-
-[tasks.test]
-depends = ["installed"]
-run = "nvl nvim@{{vars.nvim_default}} --clean -l lua/@NAME@/vendor/test.lua"
-
-# `nvl nvim@<version>` installs a missing version first, and checks its sha256.
-[tasks."test:all"]
-depends = ["installed"]
-run = '''
-set -e
-for v in {{vars.nvim_versions}}; do
-  nvl nvim@"$v" --clean -l lua/@NAME@/vendor/test.lua
-done
-'''
-
-[tasks."test:coverage"]
-depends = ["installed"]
-run = "nvl nvim@{{vars.nvim_default}} --clean -l lua/@NAME@/vendor/test.lua --coverage"
-
-[tasks.ci]
-run = '''
-mise run fmt:check
-mise run lint
-mise run test:all
-'''
 ]=],
 
-  -- CI runs the same `ci` task a contributor runs locally, so the workflow
-  -- never drifts from mise.toml. mise installs the `github:` tools through the
+  -- CI runs the same `ci` script a contributor runs locally, so the workflow
+  -- never drifts from nvelope.json. mise installs the `github:` tools through the
   -- GitHub API, which rate-limits anonymous runners, so the job passes its
   -- token.
   ['.github/workflows/ci.yaml'] = [=[
@@ -141,32 +77,12 @@ jobs:
       # git ignores the dev dependencies, so CI restores them, and fails if a
       # tracked file no longer matches the lock.
       - run: nvl install --frozen
-      - run: mise run ci
+      - run: nvl run ci
 ]=],
 
   ['.gitignore'] = [=[
 dist/
 nvelope.local.json
-]=],
-
-  -- A vendored file's locked hash covers its exact bytes, so formatting it
-  -- would make it differ from the dependency the lock records.
-  ['.styluaignore'] = [=[
-dist/
-lua/@NAME@/vendor/
-]=],
-
-  ['.stylua.toml'] = [=[
-syntax = "LuaJIT"
-call_parentheses = "None"
-collapse_simple_statement = "Always"
-column_width = 100
-indent_type = "Spaces"
-indent_width = 2
-quote_style = "AutoPreferSingle"
-
-[sort_requires]
-enabled = true
 ]=],
 
   ['.emmyrc.json'] = [=[
@@ -196,6 +112,39 @@ enabled = true
 }
 ]=],
 
+  ['.nvim.lua'] = [=[
+-- Neovim runs this file when 'exrc' is set and you `:trust` it.
+
+-- `:make` checks the types and lists the findings in the quickfix window.
+vim.o.makeprg = 'mise exec -- nvl check'
+
+-- Each time you save a Lua file of the project, this runs `nvl build` and
+-- reloads each module that the build rewrote, so a types module follows the
+-- annotations.
+local root = vim.fn.getcwd()
+
+vim.api.nvim_create_autocmd('BufWritePost', {
+  group = vim.api.nvim_create_augroup('@NAME@.build', {}),
+  pattern = root .. '/lua/*.lua',
+  callback = function()
+    local cmd = { 'mise', 'exec', '--', 'nvl', 'build' }
+    vim.system(cmd, { cwd = root, text = true }, function(result)
+      vim.schedule(function()
+        if result.code ~= 0 then return vim.notify(result.stderr or '', vim.log.levels.ERROR) end
+        for path in (result.stdout or ''):gmatch 'built lua/(%S+)%.lua' do
+          local loaded = package.loaded[path:gsub('/init$', ''):gsub('/', '.')]
+          if type(loaded) == 'table' then
+            for key, value in pairs(dofile(root .. '/lua/' .. path .. '.lua')) do
+              loaded[key] = value
+            end
+          end
+        end
+      end)
+    end)
+  end,
+})
+]=],
+
   ['lua/@NAME@.lua'] = [=[
 local M = {}
 
@@ -218,6 +167,17 @@ end)
 ]=],
 }
 
+--- @type nvelope.scripts.Scripts
+local SCRIPTS = {
+  fmt = 'nvl fmt',
+  ['fmt:check'] = 'nvl fmt --check',
+  lint = 'emmylua_check --warnings-as-errors .',
+  test = 'nvl build && nvim --clean -l lua/@NAME@/vendor/test.lua',
+  ['test:all'] = 'nvl run --neovim 0.10.4,0.11.7,0.12.6,0.13.0,nightly test',
+  ['test:coverage'] = 'nvl run test -- --coverage',
+  ci = 'nvl run fmt:check && nvl run lint && nvl run test:all',
+}
+
 --- @param name string?
 --- @return string name, string[] kept the paths that already existed, sorted
 function M.init(name)
@@ -226,12 +186,14 @@ function M.init(name)
   if files.read 'nvelope.json' then error('nvl: nvelope.json already exists', 0) end
   git.init_repository()
   name = name or vim.fs.basename(vim.fn.getcwd()):gsub('%.nvim$', ''):gsub('^nvim%-', '')
+  --- @param s string
   local function fill(s) return (s:gsub('@NAME@', name):gsub('@VERSION@', version)) end
   -- The manifest lists test.nvim before anything is cloned, so when the clone
   -- fails, a plain `install` finishes the scaffold.
   files.write_json('nvelope.json', {
     name = name,
     dev_dependencies = { test = { repo = 'jrop/test.nvim', ref = M.TEST_REF, entry = 'test' } },
+    scripts = vim.tbl_map(fill, SCRIPTS),
   })
   local kept = {}
   for path, template in pairs(TEMPLATES) do

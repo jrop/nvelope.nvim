@@ -3,6 +3,7 @@ local define = require 'nvelope.transform.define'
 local fold = require 'nvelope.transform.fold'
 local link = require 'nvelope.transform.require'
 local parser = require 'nvelope.parser'
+local requires = require 'nvelope.transform.requires'
 local virtual = require 'nvelope.transform.virtual'
 
 --- @param msg string
@@ -17,7 +18,6 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 ---   require becomes, given the key and the call's arguments (`"<id>"` or `...`)
 --- @field define table<string, string> key -> Lua expression
 --- @field virtual_root string directory that virtual module paths are relative to
---- @field types? table<string, string> why each class name a types check names cannot be checked
 --- @field constants table<string, table> module id -> the literal table a constant module returns
 
 --- @class nvelope.transform.Replacement
@@ -38,6 +38,7 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- @field links? table<string, true> the module ids the require pass linked
 --- @field private parents? table<Node, Node>
 --- @field private follows? table<integer, boolean>
+--- @field private required? table<Node, nvelope.transform.RequireCall>
 local Tree = {}
 Tree.__index = Tree
 
@@ -80,6 +81,13 @@ function Tree:parent(node)
   return self.parents[node]
 end
 
+--- The calls that load a module.
+--- @return table<Node, nvelope.transform.RequireCall>
+function Tree:requires()
+  self.required = self.required or requires(self.src, self.chunk)
+  return self.required
+end
+
 --- @type table<string, boolean>
 local INDEX = { ['.'] = true, ['['] = true }
 
@@ -90,23 +98,16 @@ function Tree:is_assignment_target(node)
   while
     parent
     and parent.kind == 'OperatorExpr'
-    and INDEX[
-      (parent --[[@as OperatorExpr]]).op or ''
-    ]
-    and not (parent --[[@as OperatorExpr]]).arguments
-    and (parent --[[@as OperatorExpr]]).left == target
+    and INDEX[parent.op or '']
+    and not parent.arguments
+    and parent.left == target
   do
     target, parent = parent, self:parent(parent)
   end
   if not parent then return false end
-  if parent.kind == 'FunctionStmt' then
-    return (parent --[[@as FunctionStmt]]).target == target
-  end
-  if parent.kind == 'AssignStmt' then
-    return vim.list_contains((parent --[[@as AssignStmt]]).targets, target)
-  end
-  return parent.kind == 'CompoundAssignStmt'
-    and (parent --[[@as CompoundAssignStmt]]).target == target
+  if parent.kind == 'FunctionStmt' then return parent.target == target end
+  if parent.kind == 'AssignStmt' then return vim.list_contains(parent.targets, target) end
+  return parent.kind == 'CompoundAssignStmt' and parent.target == target
 end
 
 --------------------------------------------------------------------------------
@@ -126,9 +127,7 @@ local function follows_unterminated_statement(tree, node)
     parser.visit(tree.chunk, {
       Block = function(block)
         for i = 2, #block.body do
-          if
-            (block.body[i - 1] --[[@as Statement]]).kind ~= 'EmptyStmt'
-          then
+          if (block.body[i - 1] --[[@as Statement]]).kind ~= 'EmptyStmt' then
             follows[block.body[i].start] = true
           end
         end
@@ -207,7 +206,6 @@ local PASSES = {
   fold.pass,
   dead_code,
   virtual.after_dead_code,
-  virtual.types,
   link,
 }
 

@@ -94,11 +94,8 @@ describe('defines', function()
   end)
 
   it('links a require that a define value contains', function()
-    local value = run_entry(
-      'return DEP\n',
-      { DEP = 'require("dep")' },
-      { ['dep.lua'] = 'return "bundled"\n' }
-    )
+    local value =
+      run_entry('return DEP\n', { DEP = 'require("dep")' }, { ['dep.lua'] = 'return "bundled"\n' })
     assert.equal(value, 'bundled')
   end)
 

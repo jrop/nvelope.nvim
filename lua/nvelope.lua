@@ -21,37 +21,30 @@ end
 -- published bundle inlines the vendored module and needs no bootstrap. The
 -- vendor-file check keeps a required bundle from touching the host's path.
 local running_as_main = is_main()
-if running_as_main and arg and arg[0] then
-  local script_dir = vim.fs.dirname(vim.fn.fnamemodify(arg[0], ':p'))
+--- Resolved before `-C` changes the folder that `arg[0]` is relative to.
+local script = running_as_main and arg and arg[0] and vim.fn.fnamemodify(arg[0], ':p') or nil
+if script then
+  local script_dir = vim.fs.dirname(script)
   if vim.uv.fs_stat(script_dir .. '/nvelope/vendor/args.lua') then
     package.path = script_dir .. '/?.lua;' .. package.path
-    -- A fresh clone has no development files until `install` writes them, and
-    -- nvl itself requires the virtual modules, so the checkout loads the
-    -- source of each missing one from memory.
-    local virtual = require 'nvelope.virtual'
-    for _, kind in ipairs(virtual.NAMES) do
-      local file = vim.fs.joinpath(vim.fs.dirname(script_dir), virtual.dev_path('nvelope', kind))
-      if not vim.uv.fs_stat(file) then
-        package.preload['nvelope.vendor.nvl.' .. kind] = function()
-          return assert(loadstring(virtual.dev_source('nvelope', kind), '@' .. file))()
-        end
-      end
-    end
   end
 end
 
 local args = require 'nvelope.vendor.args'
 local build = require 'nvelope.build'
 local bundle = require 'nvelope.bundle'
+local check = require 'nvelope.check'
 local deps = require 'nvelope.deps'
 local embed = require 'nvelope.vendor.nvl.embed'
-local lint = require 'nvelope.lint'
+local fmt = require 'nvelope.fmt'
 local nvim = require 'nvelope.nvim'
 local scaffold = require 'nvelope.scaffold'
+local scripts = require 'nvelope.scripts'
 local self_update = require 'nvelope.self_update'
+local types_code = require 'nvelope.types.code'
 local version = require 'nvelope.version'
 
-local M = { bundle = bundle.bundle }
+local M = { bundle = bundle.bundle, _types = types_code.module }
 
 local USAGE = [[
 Usage: nvl <command> [options]
@@ -68,9 +61,12 @@ Commands:
   update [<alias>]   Move dependencies to newer tags or branch heads
   outdated           List dependencies that update would move
   ls                 Print the tree of vendored dependencies
-  lint               Check the project's own Lua for mistakes
+  fmt                Format the project's own Lua
+  check              Check the types and the style of the project's own Lua
+                     (experimental)
   migrate            Move a project from nvim-bundle to nvelope
   nvim <command>     Install and run Neovim releases
+  run [<script>]       Run a script from nvelope.json, or list the scripts
   skill              Print a SKILL.md that teaches coding agents to use nvl
   self-update        Replace this nvl with the latest release
 
@@ -134,7 +130,7 @@ Options:
     run = function(parsed)
       if parsed._[2] then die('unexpected argument ' .. parsed._[2]) end
       local name, kept = scaffold.init(parsed._[1])
-      -- Only the release task defines the version, so a checkout's fallback
+      -- Only the release script defines the version, so a checkout's fallback
       -- may name a version that mise cannot install.
       if vim.g.nvelope_version == nil then
         io.stderr:write(
@@ -431,25 +427,68 @@ Options:
       return report(deps.ls())
     end,
   },
-  lint = {
+  fmt = {
+    options = { ['--check'] = 'boolean' },
+    usage = [[
+Usage: nvl fmt [options]
+       nvl fmt -
+
+Formats every Lua file of the project, except lua/<name>/vendor/, dist/, hidden
+folders, and the outputs of build scripts. The style has no settings: 100
+columns, 2 spaces, single quotes, and no parentheses around a call's only
+string or table. A table that starts on a line of its own stays open. A
+`-- stylua: ignore` comment leaves the statement below it alone. Exits 1 when a
+file has a syntax error, and leaves that file as it is.
+
+With `-`, formats stdin to stdout, for an editor.
+
+Options:
+  --check            List the files that would change, write nothing, and exit
+                     1 when there are any
+  -h, --help         Show this help
+]],
+    run = function(parsed)
+      local target = parsed._[1]
+      if target == '-' then
+        if parsed['--check'] then die '--check does not work with -' end
+        io.stdout:write(fmt.stdin(io.read '*a'))
+        return nil
+      end
+      if target then die('unexpected argument ' .. target) end
+      local report, ok = fmt.run('.', parsed['--check'] == true)
+      return report, ok and 0 or 1
+    end,
+  },
+  check = {
     options = {},
     usage = [[
-Usage: nvl lint
+Usage: nvl check
 
 Checks every Lua file of the project, except lua/<name>/vendor/, dist/, and
-hidden folders. It reports syntax errors, goto statements and labels, an else
-after branches that all return, an if that wraps a whole function body, blocks
-nested more than 4 deep, locals that are never read, and globals that are not
-LuaJIT's or `vim`. Each finding is a line `<file>:<line>:<column>: <rule>:
-<message>`. Exits 1 when it finds anything.
+hidden folders. It is experimental.
+
+It checks the types against the LuaCATS annotations, more strictly than
+emmylua_check: a list item or a table value may be nil until the code tests it,
+and each parameter needs a type.
+
+It also reports syntax errors, goto statements and labels, an else after
+branches that all return, an if that wraps a whole function body, blocks nested
+more than 4 deep, locals that are never read, globals that are not LuaJIT's or
+`vim`, and types in annotations that nothing declares. In a project without a
+plugin/ folder, it also reports fixed names in lua/ that vendored copies would
+share: globals written through `_G`, augroups, and namespaces.
+
+Each finding is a line `<file>:<line>:<column>: <code>: <message>`, and
+`--- @diagnostic` comments turn off findings by their code. The output has color
+in a terminal. Exits 1 when it finds anything.
 
 Options:
   -h, --help         Show this help
 ]],
     run = function(parsed)
       if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
-      local report, count = lint.run '.'
-      return report, count > 0 and 1 or 0
+      local report, count = check.run('.', vim.uv.guess_handle(1) == 'tty')
+      return report, count == 0 and 0 or 1
     end,
   },
   migrate = {
@@ -535,6 +574,29 @@ Options:
       end
       if not command then die 'missing command (for example: nvl nvim install 0.11.7)' end
       die('unknown nvim command ' .. command)
+    end,
+  },
+  run = {
+    options = { ['--neovim'] = 'string' },
+    usage = [[
+Usage: nvl run [--neovim <versions>] [<script>] [-- <args>]
+
+Runs <script>, a shell command under "scripts" in nvelope.json, with <args> added
+to its end, and exits with its status. Without <script>, lists the scripts. In a
+script, `nvl` is this nvl, and VIMRUNTIME is the runtime of the script's Neovim.
+
+Options:
+  --neovim <versions>
+                     Run the script on this Neovim, installing it first. With
+                     several versions, such as 0.11.7,nightly, run it on each
+                     in turn, then exit 1 if it failed on any
+  -h, --help         Show this help
+]],
+    run = function(parsed)
+      local name = parsed._[1]
+      if not name then return table.concat(scripts.list(), '\n') end
+      local versions = parsed['--neovim'] and vim.split(parsed['--neovim'], ',') or {}
+      return nil, scripts.run(name, vim.list_slice(parsed._, 2), versions, assert(script))
     end,
   },
   skill = {
@@ -628,33 +690,29 @@ local function main(argv)
     if not ok then exit_error(('nvl: cannot change to %s: %s'):format(dir, err)) end
   end
 
-  local command, opts
-  for name in pairs(COMMANDS) do
+  local command, opts --- @type nvelope.Command?, table?
+  for name, candidate in pairs(COMMANDS) do
     if parsed[name] then
-      command, opts = name, parsed[name]
+      command, opts = candidate, parsed[name]
     end
   end
-  if not command then
+  if not command or not opts then
     if parsed['--help'] then
       io.stdout:write(USAGE)
       return
     end
-    exit_error 'nvl: missing command (for example: nvl bundle myplugin)'
+    return exit_error 'nvl: missing command (for example: nvl bundle myplugin)'
   end
-  --- @cast command string
-  --- @cast opts table
 
   if opts['--help'] then
-    io.stdout:write(COMMANDS[command].usage)
+    io.stdout:write(command.usage)
     return
   end
 
-  local ok, message, status = pcall(COMMANDS[command].run, opts)
+  local ok, message, status = pcall(command.run, opts)
   if not ok then exit_error(message) end
   if message then io.stdout:write(message .. '\n') end
-  if status and status ~= 0 then
-    os.exit(status --[[@as integer]])
-  end
+  if status and status ~= 0 then os.exit(status) end
 end
 
 if running_as_main then main(arg) end

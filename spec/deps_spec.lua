@@ -393,7 +393,9 @@ describe('dev dependencies', function()
         write_json(lock_path, lock)
         local vendor = project .. '/lua/myplug/vendor'
         for name in vim.fs.dir(vendor) do
-          if name ~= '.gitignore' then vim.fn.delete(vendor .. '/' .. name, 'rf') end
+          if name ~= '.gitignore' and name ~= 'nvl' then
+            vim.fn.delete(vendor .. '/' .. name, 'rf')
+          end
         end
 
         local frozen = cli { '-C', project, 'install', '--frozen' }

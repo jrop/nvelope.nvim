@@ -2,7 +2,8 @@
 --- Neovim rebuilds every day. Each is downloaded from Neovim's GitHub releases,
 --- checked against its sha256, and kept in a cache that every project shares.
 local files = require 'nvelope.files'
-local types = require 'nvelope.vendor.nvl.types'
+local process = require 'nvelope.process'
+local types = require 'nvelope.checks'
 
 local M = {}
 
@@ -89,8 +90,10 @@ end
 --- @return nvelope.nvim.Release[]? releases, string? err
 local function fetch_releases()
   local url = (
-    os.getenv 'NVL_NEOVIM_RELEASES' or 'https://api.github.com/repos/neovim/neovim/releases'
-  ) .. '?per_page=100'
+    os.getenv 'NVL_NEOVIM_RELEASES'
+    or 'https://api.github.com/repos/neovim/neovim/releases'
+  )
+    .. '?per_page=100'
   local body, err = curl(url)
   if not body then return nil, err end
   local ok, releases = pcall(types.check_json_list, body, 'nvelope.nvim.Release', url)
@@ -139,9 +142,7 @@ local function published_sha256(archive, by_name)
   local sums = by_name[archive.name .. '.sha256sum'] or by_name['shasum.txt']
   if not sums then die(archive.name .. ' has no published sha256, so it cannot be checked') end
   local body, err = curl(sums.browser_download_url)
-  if not body then
-    die(err --[[@as string]])
-  end
+  if not body then die(err) end
   for line in body:gmatch '[^\n]+' do
     local hex, name = line:match '^(%x+)%s+%*?(%S+)%s*$'
     if hex and vim.fs.basename(name) == archive.name then return hex:lower() end
@@ -239,9 +240,7 @@ end
 local function refresh(version, install)
   local release, err = find_release(version)
   if not release then
-    if not install then
-      die(err --[[@as string]])
-    end
+    if not install then die(err) end
     io.stderr:write(('nvl: %s; using nvim %s from %s\n'):format(err, version, install.updated_at))
     return install, false
   end
@@ -319,34 +318,29 @@ function M.env(version)
   }
 end
 
---- Run `version` with `argv` on nvl's own stdin, stdout, and stderr, with
---- the variables `env` prints.
+--- nvl's environment with the variables `env` prints. A child `nvim`, such as
+--- one a spec starts, must be the same version, and a VIMRUNTIME that another
+--- version set would load the wrong runtime.
+--- @param root string
+--- @return table<string, string>
+local function environment_of(root)
+  local environment = vim.fn.environ()
+  environment.PATH = root .. '/bin:' .. (environment.PATH or '')
+  environment.VIMRUNTIME = root .. '/share/nvim/runtime'
+  return environment
+end
+
+--- @param version string
+--- @return table<string, string>
+function M.environment(version) return environment_of(root_of(version)) end
+
+--- Run `version` with `argv` on nvl's own stdin, stdout, and stderr.
 --- @param version string
 --- @param argv string[]
 --- @return integer status
 function M.exec(version, argv)
   local root = root_of(version)
-  local nvim = root .. '/bin/nvim'
-  -- A child `nvim`, such as one a spec starts, must be the same version, and a
-  -- VIMRUNTIME that another version set would load the wrong runtime.
-  local environment = vim.fn.environ()
-  environment.PATH = root .. '/bin:' .. (environment.PATH or '')
-  environment.VIMRUNTIME = root .. '/share/nvim/runtime'
-  local env = {}
-  for name, value in pairs(environment) do
-    env[#env + 1] = name .. '=' .. value
-  end
-  io.stdout:flush()
-  local status
-  local handle, err = vim.uv.spawn(
-    nvim,
-    { args = argv, stdio = { 0, 1, 2 }, env = env },
-    function(code) status = code end
-  )
-  if not handle then die(('cannot run %s: %s'):format(nvim, err)) end
-  vim.wait(2 ^ 31 - 1, function() return status ~= nil end, 10)
-  handle:close()
-  return status --[[@as integer]]
+  return process.run(root .. '/bin/nvim', argv, environment_of(root))
 end
 
 --- @param version string
@@ -374,9 +368,7 @@ end
 --- @return string[] versions nightly, then the exact versions, newest first
 function M.remote()
   local releases, err = fetch_releases()
-  if not releases then
-    die(err --[[@as string]])
-  end
+  if not releases then die(err) end
   local found = {}
   for _, release in ipairs(releases) do
     local version = release.tag_name == NIGHTLY and NIGHTLY

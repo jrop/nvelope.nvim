@@ -16,7 +16,8 @@ validates its configuration with guard.nvim:
    ship a single file, and the types stay visible to LuaLS and EmmyLua.
 
 `nvl init` starts a plugin with this set up: a spec that runs under a vendored
-test runner, a GitHub workflow, and the tools pinned in `mise.toml`.
+test runner, a GitHub workflow, scripts in `nvelope.json`, and the tools pinned
+in `mise.toml`.
 
 nvelope works alongside vim.pack: vim.pack installs one copy of each library
 for the user, and nvelope lets a plugin's author ship the exact version they
@@ -44,6 +45,10 @@ of such data into a literal. See
 `nvl nvim` installs exact Neovim releases and nightly, each checked against
 its published sha256, and runs them. See
 [Run a specific Neovim version](docs/how-to.md#run-a-specific-neovim-version).
+
+`nvl run` runs the project's own commands, which are under `scripts` in
+`nvelope.json`. An example is `nvl run --neovim 0.10.4,nightly test`, which runs
+the `test` script on two Neovim versions. See [`run`](docs/reference.md#run).
 
 `nvl skill` prints a SKILL.md that teaches a coding agent to use nvelope. See
 [Teach a coding agent to use nvelope](docs/how-to.md#teach-a-coding-agent-to-use-nvelope).

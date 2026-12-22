@@ -15,7 +15,9 @@ Parser.__index = Parser
 
 ---@param source string
 ---@return Parser
-function Parser.new(source) return setmetatable({ lexer = Lexer.new(source), errors = {} }, Parser) end
+function Parser.new(source)
+  return setmetatable({ lexer = Lexer.new(source), errors = {} }, Parser)
+end
 
 --------------------------------------------------------------------------------
 -- Errors and recovery
@@ -122,7 +124,7 @@ function Parser:statement_or_recover()
   if ok then return result end
   if getmetatable(result) ~= ParseError then error(result, 0) end
 
-  local parse_error = result --[[@as ParseError]]
+  local parse_error = result
   self:report(parse_error.token, parse_error.message)
   self:synchronize(parse_error.token.line)
   return nil
@@ -194,7 +196,7 @@ function Parser:chunk()
   -- An empty chunk anchors on its first trivia token, if any, so the chunk
   -- still spans the source it consumed.
   local eof = self:peek()
-  return ast.Chunk { body = ast.Block({ body = statements }, eof.skipped[1] or eof), eof = eof }
+  return ast.Chunk { body = ast.Block({ body = statements }, eof.leading[1] or eof), eof = eof }
 end
 
 ---Parse statements into `body` until a block terminator.

@@ -121,12 +121,8 @@ local function lua51_load_errors(chunks)
     :wait()
   assert.equal(result.code, 0, result.stderr)
   local errors = {}
-  for index, message in
-    (result.stdout --[[@as string]]):gmatch '(%d+)\t([^\n]*)'
-  do
-    errors[
-      tonumber(index) --[[@as integer]]
-    ] = message
+  for index, message in (result.stdout --[[@as string]]):gmatch '(%d+)\t([^\n]*)' do
+    errors[tonumber(index) --[[@as integer]]] = message
   end
   return errors
 end
@@ -155,13 +151,13 @@ local function mutate(source)
   local choice = math.random(1, 3)
   if choice == 1 then return source:sub(1, at - 1) .. source:sub(at + width) end
   if choice == 2 then
-    return source:sub(1, at - 1) .. FRAGMENTS[math.random(#FRAGMENTS)] .. source:sub(at)
+    return source:sub(1, at - 1) .. assert(FRAGMENTS[math.random(#FRAGMENTS)]) .. source:sub(at)
   end
   local from = math.random(1, #source + 1)
   return source:sub(1, at - 1) .. source:sub(from, from + width) .. source:sub(at)
 end
 
----@return fun(): string
+---@return fun(): string?
 local function mutants()
   math.randomseed(SEED)
   local sources = corpus()

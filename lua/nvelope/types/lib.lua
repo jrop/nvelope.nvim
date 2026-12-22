@@ -1,3 +1,7 @@
+-- lua/nvelope/checks.lua, which nvelope generates for itself, holds a copy of
+-- this file, so emmylua sees each class here twice.
+--- @diagnostic disable: duplicate-type, duplicate-doc-field
+
 --- Checkers for LuaCATS types, one combinator per form an annotation can
 --- write, and the registry that checks a value against a class by name. Each
 --- check speaks in the annotation's words, such as
@@ -7,11 +11,13 @@ local M = {}
 --- @class nvelope.types.Problem
 --- @field path string such as `.list[1]`
 --- @field message string
+--- @field literal_at? string the path of the table whose literal field this is
 
 --- @class nvelope.types.Checker
 --- @field text string the type as an annotation writes it
 --- @field check fun(value: any, path: string, problems: nvelope.types.Problem[])
 --- @field members? nvelope.types.Checker[] the alternatives of a union
+--- @field literal? true whether it accepts one literal value
 
 --- @param value any
 --- @return string
@@ -77,40 +83,23 @@ local function leaf(text, test)
   }
 end
 
---- @param lua_type string
---- @return fun(): nvelope.types.Checker
-local function primitive(lua_type)
-  return function()
-    return leaf(lua_type, function(value) return type(value) == lua_type end)
-  end
-end
-
-M.string = primitive 'string'
-M.number = primitive 'number'
-M.boolean = primitive 'boolean'
-M.thread = primitive 'thread'
-M.userdata = primitive 'userdata'
-M.lightuserdata = function()
-  return leaf('lightuserdata', function(value) return type(value) == 'userdata' end)
-end
-M['nil'] = function()
-  return leaf('nil', function(value) return value == nil end)
-end
-M.any = function()
-  return leaf('any', function() return true end)
-end
-M.unknown = function()
-  return leaf('unknown', function() return true end)
-end
-M.integer = function()
-  return leaf('integer', function(value) return type(value) == 'number' and value % 1 == 0 end)
-end
-
---- `function`, or a `fun(...)` type, which only the value's type can check.
---- @param text? string such as `fun(x: integer): string`
---- @return nvelope.types.Checker
-function M.fun(text)
-  return leaf(text or 'function', function(value) return type(value) == 'function' end)
+--- Each built-in type is a checker under its name, such as `t.string` or
+--- `t['nil']`. A `fun(...)` type is `t['function']`.
+M.any = leaf('any', function() return true end)
+M.unknown = leaf('unknown', function() return true end)
+M['nil'] = leaf('nil', function(value) return value == nil end)
+M.integer = leaf('integer', function(value) return type(value) == 'number' and value % 1 == 0 end)
+M.lightuserdata = leaf('lightuserdata', function(value) return type(value) == 'userdata' end)
+for _, name in ipairs {
+  'string',
+  'number',
+  'boolean',
+  'table',
+  'function',
+  'thread',
+  'userdata',
+} do
+  M[name] = leaf(name, function(value) return type(value) == name end)
 end
 
 --- @param value string|number|boolean
@@ -118,54 +107,54 @@ end
 function M.literal(value)
   local text = type(value) == 'string' and "'" .. value:gsub("[\\']", '\\%0') .. "'"
     or tostring(value)
-  return leaf(text, function(candidate) return candidate == value end)
+  local checker = leaf(text, function(candidate) return candidate == value end)
+  checker.literal = true
+  return checker
 end
 
---- @param text string
---- @param fields table<any, nvelope.types.Checker>
---- @param index? { key: nvelope.types.Checker, value: nvelope.types.Checker }
---- @param exact boolean
+--- @class nvelope.types.RecordOptions
+--- @field exact? boolean whether a key that `fields` does not hold is a problem
+--- @field key? nvelope.types.Checker the type of the other keys, for `[K]: V`
+--- @field value? nvelope.types.Checker the type of their values
+
+--- A class, a table literal type such as `{ x: number }`, a tuple such as
+--- `[string, integer]`, or `table<K, V>`.
+--- @param text string the type as errors name it: a class name, or the type as written
+--- @param fields table<any, nvelope.types.Checker> each declared field, a class's parents' included
+--- @param opts? nvelope.types.RecordOptions
 --- @return nvelope.types.Checker
-local function table_checker(text, fields, index, exact)
+function M.record(text, fields, opts)
+  opts = opts or {}
+  local key_type, value_type = opts.key, opts.value
   local keys = sorted_keys(fields)
   return {
     text = text,
     check = function(value, path, problems)
       if type(value) ~= 'table' then return mismatch(problems, path, text, value) end
       for _, key in ipairs(keys) do
-        fields[key].check(value[key], path .. key_path(key), problems)
+        local before, field = #problems, assert(fields[key])
+        field.check(value[key], path .. key_path(key), problems)
+        local problem = problems[#problems]
+        if field.literal and problem and #problems > before then problem.literal_at = path end
       end
-      for _, key in ipairs(sorted_keys(value)) do
+      for key in pairs(value) do
         if fields[key] == nil then
           local at = path .. key_path(key)
-          if index then
+          if key_type and value_type then
             local key_problems = {}
-            index.key.check(key, at, key_problems)
+            key_type.check(key, at, key_problems)
             if #key_problems > 0 then
-              problems[#problems + 1] = {
-                path = at,
-                message = ('key expected %s, got %s'):format(index.key.text, describe(key)),
-              }
+              problems[#problems + 1] = { path = at, message = 'key ' .. key_problems[1].message }
             else
-              index.value.check(value[key], at, problems)
+              value_type.check(value[key], at, problems)
             end
-          elseif exact then
+          elseif opts.exact then
             problems[#problems + 1] = { path = at, message = 'unexpected key' }
           end
         end
       end
     end,
   }
-end
-
---- `table`, or `table<K, V>` given the key and value types.
---- @param key? nvelope.types.Checker
---- @param value? nvelope.types.Checker
---- @return nvelope.types.Checker
-function M.table(key, value)
-  if not key or not value then return primitive 'table'() end
-  local text = ('table<%s, %s>'):format(key.text, value.text)
-  return table_checker(text, {}, { key = key, value = value }, false)
 end
 
 --- @param item nvelope.types.Checker
@@ -183,31 +172,6 @@ function M.array(item)
   }
 end
 
---- @param ... nvelope.types.Checker
---- @return nvelope.types.Checker
-function M.tuple(...)
-  local items, texts = { ... }, {}
-  for i, item in ipairs(items) do
-    texts[i] = item.text
-  end
-  return table_checker('[' .. table.concat(texts, ', ') .. ']', items, nil, true)
-end
-
---- A table literal type, such as `{ x: number, [string]: boolean }`.
---- @param fields table<string, nvelope.types.Checker>
---- @param key? nvelope.types.Checker the type of the other keys
---- @param value? nvelope.types.Checker the type of their values
---- @return nvelope.types.Checker
-function M.shape(fields, key, value)
-  local parts = {}
-  for _, name in ipairs(sorted_keys(fields)) do
-    parts[#parts + 1] = ('%s: %s'):format(name, fields[name].text)
-  end
-  if key and value then parts[#parts + 1] = ('[%s]: %s'):format(key.text, value.text) end
-  local index = key and value and { key = key, value = value } or nil
-  return table_checker('{ ' .. table.concat(parts, ', ') .. ' }', fields, index, false)
-end
-
 --- `T?`: nil, or what `T` accepts, which reports its own mismatch.
 --- @param inner nvelope.types.Checker
 --- @return nvelope.types.Checker
@@ -220,24 +184,25 @@ function M.optional(inner)
   }
 end
 
+--- Whether `problems` rule their alternative out for the value at `path`:
+--- the value has the wrong type, or one of its literal fields, such as
+--- `kind: 'circle'`, holds another value.
 --- @param problems nvelope.types.Problem[]
 --- @param path string
 --- @return boolean
-local function has_problem_at(problems, path)
+local function rules_out(problems, path)
   for _, problem in ipairs(problems) do
-    if problem.path == path then return true end
+    if problem.path == path or problem.literal_at == path then return true end
   end
   return false
 end
 
---- A failed union reports the problems of its one alternative whose problems
---- are inside the value, or of the class its discriminant picks. Otherwise it
---- reports the whole union.
---- @param members nvelope.types.Checker[]
---- @param discriminant? { key: string|number, members: table<any, nvelope.types.Checker> }
+--- A failed union reports the problems of its one alternative that the value
+--- does not rule out. Otherwise it reports the whole union.
+--- @param ... nvelope.types.Checker
 --- @return nvelope.types.Checker
-local function union(members, discriminant)
-  local texts = {}
+function M.union(...)
+  local members, texts = { ... }, {}
   for i, member in ipairs(members) do
     texts[i] = member.text
   end
@@ -246,91 +211,66 @@ local function union(members, discriminant)
     text = text,
     members = members,
     check = function(value, path, problems)
-      local candidates, only = 0, nil
-      --- @type table<nvelope.types.Checker, nvelope.types.Problem[]>
-      local found_by = {}
+      local candidates = {}
       for _, member in ipairs(members) do
         local found = {}
         member.check(value, path, found)
         if #found == 0 then return end
-        found_by[member] = found
-        if not has_problem_at(found, path) then
-          candidates, only = candidates + 1, found
-        end
+        if not rules_out(found, path) then candidates[#candidates + 1] = found end
       end
-      local picked = discriminant
-        and type(value) == 'table'
-        and discriminant.members[value[discriminant.key]]
-      if picked then
-        candidates, only = 1, found_by[picked]
-      end
-      if candidates ~= 1 or not only then return mismatch(problems, path, text, value) end
-      for _, problem in ipairs(only) do
-        problems[#problems + 1] = problem
-      end
+      if #candidates ~= 1 then return mismatch(problems, path, text, value) end
+      vim.list_extend(problems, candidates[1])
     end,
   }
 end
 
---- @param ... nvelope.types.Checker
---- @return nvelope.types.Checker
-function M.union(...) return union { ... } end
+--- The checker of each class and alias of the module, by name.
+--- @type table<string, nvelope.types.Checker>
+M.entries = {}
 
---- A union of classes that each declare the field `key` as a different
---- literal: a table reports the problems of the class its `key` names.
---- @param key string|number
---- @param by_value table<string|number|boolean, nvelope.types.Checker>
---- @return nvelope.types.Checker
-function M.tagged(key, by_value)
-  local members = {}
-  for _, tag in ipairs(sorted_keys(by_value)) do
-    members[#members + 1] = by_value[tag]
-  end
-  return union(members, { key = key, members = by_value })
-end
-
---- @class nvelope.types.ClassOptions
---- @field exact? boolean whether a key the class does not declare is a problem
---- @field key? nvelope.types.Checker the type of the other keys, for a `[K]: V` field
---- @field value? nvelope.types.Checker the type of their values
-
+--- The class or alias `name`, looked up in `entries` when a check runs, so
+--- that a class can name itself or a class defined after it.
 --- @param name string
---- @param fields table<any, nvelope.types.Checker> each declared field, its parents' included
---- @param opts? nvelope.types.ClassOptions
 --- @return nvelope.types.Checker
-function M.class(name, fields, opts)
-  opts = opts or {}
-  local index = opts.key and opts.value and { key = opts.key, value = opts.value } or nil
-  return table_checker(name, fields, index, opts.exact or false)
-end
-
---- @param name string
---- @param inner nvelope.types.Checker
---- @return nvelope.types.Checker
-function M.alias(name, inner)
-  local expected = ('%s (%s)'):format(name, inner.text)
+function M.ref(name)
   return {
     text = name,
     check = function(value, path, problems)
-      local found = {}
-      inner.check(value, path, found)
-      if #found == 0 then return end
-      if found[1].path == path then return mismatch(problems, path, expected, value) end
-      for _, problem in ipairs(found) do
-        problems[#problems + 1] = problem
-      end
+      return assert(M.entries[name]).check(value, path, problems)
     end,
   }
 end
 
---- A class or alias that cannot be checked, which fails each check that
---- reaches it.
---- @param message string why, such as `my/types.lua:1: my.Box is generic, ...`
+--- @alias nvelope.types.Predicate fun(value: any): boolean
+
+--- @class nvelope.types.Refinement
+--- @field predicate nvelope.types.Predicate
+--- @field expects string how an error names what passes
+
+--- The refinement of each refined class or alias, by name, which `refine` sets.
+--- @type table<string, nvelope.types.Refinement>
+M.refinements = {}
+
+--- A refined class or alias: a refined alias checks `inner`, its type, first,
+--- and a refined class has no `inner`, so its predicate alone decides.
+--- @param name string
+--- @param inner? nvelope.types.Checker
 --- @return nvelope.types.Checker
-function M.invalid(message)
+function M.refined(name, inner)
   return {
-    text = '?',
-    check = function() error({ invalid = message }, 0) end,
+    text = name,
+    check = function(value, path, problems)
+      local refinement = M.refinements[name]
+      if not refinement then
+        error(("%s is refined, but types.refine('%s', ...) has not run"):format(name, name), 0)
+      end
+      local before = #problems
+      if inner then inner.check(value, path, problems) end
+      if #problems > before then return end
+      if not refinement.predicate(value) then
+        mismatch(problems, path, refinement.expects, value)
+      end
+    end,
   }
 end
 
@@ -351,50 +291,22 @@ local function report(name, problems)
   return table.concat(lines, '\n')
 end
 
---- @alias nvelope.types.Ref fun(name: string): nvelope.types.Checker
-
 --- @class nvelope.types.Registry
 --- @field check fun(value: any, name: string, what?: string): any `value`, or an error that lists each mismatch, which starts with `what` or else `name`
 --- @field check_list fun(value: any, name: string, what?: string): any[] `value`, when each item matches `name`, or an error that starts with `what` or else `name[]`
 --- @field check_json fun(text: string?, name: string, what?: string): any the JSON `text`, with null as nil, checked as `check` does; text that is not JSON is an error of the same form
 --- @field check_json_list fun(text: string?, name: string, what?: string): any[] the JSON `text`, with null as nil, checked as `check_list` does
+--- @field refine fun(name: string, predicate: nvelope.types.Predicate, expects: string) sets the predicate of the refined class or alias `name`
 
---- The classes and aliases `load` returns, by name. `load` runs on the first
---- check, and again for a name it did not return. It receives `ref`, which
---- names another entry, so entries can refer to each other in any order.
---- @param module string the types module's id, which errors start with
---- @param load fun(ref: nvelope.types.Ref): table<string, nvelope.types.Checker>
+--- Checks against the classes and aliases in `entries`, by name.
 --- @return nvelope.types.Registry
-function M.registry(module, load)
-  --- @type table<string, nvelope.types.Checker>?
-  local entries
-
-  --- @param name string
-  --- @return nvelope.types.Checker
-  local function ref(name)
-    return {
-      text = name,
-      check = function(...) return assert(entries)[name].check(...) end,
-    }
-  end
-
-  --- @param name string
-  --- @return nvelope.types.Checker?
-  local function lookup(name)
-    if not entries then
-      entries = load(ref)
-      return entries[name]
-    end
-    if not entries[name] then entries = load(ref) end
-    return entries[name]
-  end
-
+function M.registry()
   --- @param name string
   --- @return nvelope.types.Checker
   local function resolve(name)
-    local checker = lookup(name)
-    if not checker then error(("%s: unknown class or alias '%s'"):format(module, name), 3) end
-    return checker
+    local checker = M.entries[name]
+    if checker then return checker end
+    error(("unknown class or alias '%s': run `nvl build` after adding a check"):format(name), 3)
   end
 
   --- @param checker nvelope.types.Checker
@@ -402,11 +314,7 @@ function M.registry(module, load)
   --- @param label string
   local function verify(checker, value, label)
     local problems = {}
-    local ok, err = pcall(checker.check, value, '', problems)
-    if not ok then
-      if type(err) == 'table' and err.invalid then error(module .. ': ' .. err.invalid, 3) end
-      error(err, 0)
-    end
+    checker.check(value, '', problems)
     if #problems > 0 then error(report(label, problems), 3) end
   end
 
@@ -423,6 +331,10 @@ function M.registry(module, load)
   end
 
   return {
+    refine = function(name, predicate, expects)
+      resolve(name)
+      M.refinements[name] = { predicate = predicate, expects = expects }
+    end,
     check = function(value, name, what)
       verify(resolve(name), value, what or name)
       return value

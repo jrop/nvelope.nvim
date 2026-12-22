@@ -98,25 +98,28 @@ end
 --- a user does.
 --- @param argv string[]
 --- @param env table<string, string>? extra environment for the child
+--- @param stdin string? what the child reads from its stdin
 --- @return vim.SystemCompleted
-local function cli(argv, env)
+local function cli(argv, env, stdin)
   local cmd = { 'nvim', '--clean' }
   -- test.nvim creates the table when a coverage run starts.
   local hits = rawget(_G, '__test_coverage_hits') --[[@as table<string, table<integer, true>>?]]
   local recorded = hits and vim.fn.tempname()
   if recorded then
-    if not child_coverage_script then
-      child_coverage_script = vim.fn.tempname() .. '.lua'
-      local f = assert(io.open(child_coverage_script, 'wb'))
+    local script = child_coverage_script
+    if not script then
+      script = vim.fn.tempname() .. '.lua'
+      local f = assert(io.open(script, 'wb'))
       f:write(CHILD_COVERAGE)
       f:close()
+      child_coverage_script = script
     end
-    vim.list_extend(cmd, { '--cmd', 'luafile ' .. child_coverage_script })
+    vim.list_extend(cmd, { '--cmd', 'luafile ' .. script })
     env = vim.tbl_extend('force', env or {}, { NVIM_BUNDLE_COVERAGE = recorded })
   end
   vim.list_extend(cmd, { '-l', 'lua/nvelope.lua' })
   vim.list_extend(cmd, argv)
-  local proc = vim.system(cmd, { text = true, env = env }):wait()
+  local proc = vim.system(cmd, { text = true, env = env, stdin = stdin }):wait()
   if hits and recorded then merge_child_coverage(recorded, hits) end
   return proc
 end
@@ -203,7 +206,7 @@ local function compile_bundle(root, entry, opts)
   table.sort(keys)
   for _, key in ipairs(keys) do
     argv[#argv + 1] = '--define'
-    argv[#argv + 1] = key .. '=' .. define[key]
+    argv[#argv + 1] = key .. '=' .. assert(define[key])
   end
   argv[#argv + 1] = entry
 

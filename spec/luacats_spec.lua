@@ -3,8 +3,7 @@ local describe, it = Test.describe, Test.it
 local assert = Test.assert
 
 local annotations = require 'nvelope.types.annotations'
-local generate = require 'nvelope.types.generate'
-local lib = require 'nvelope.types.lib'
+local code = require 'nvelope.types.code'
 
 local MODULE = 'my.vendor.nvl.types'
 
@@ -13,32 +12,43 @@ local MODULE = 'my.vendor.nvl.types'
 --- @field check_list fun(value: any, name: string, what?: string): any[]
 --- @field check_json fun(text: string?, name: string, what?: string): any
 --- @field check_json_list fun(text: string?, name: string, what?: string): any[]
---- @field loads fun(): integer how many times the annotations were read
+--- @field refine fun(name: string, predicate: nvelope.types.Predicate, expects: string)
+--- @field problems table<string, string> why each class or alias that is not in the module cannot be checked
 
+--- The types module written from `files`, with every class and alias they
+--- declare, and with the names in `refined` refined.
 --- @param files table<string, string>
+--- @param refined? string[]
 --- @return spec.luacats.Types
-local function types(files)
-  local loads = 0
-  local registry = lib.registry(MODULE, function(ref)
-    loads = loads + 1
-    local sources = {}
-    for path, src in pairs(files) do
-      sources[#sources + 1] = { path = path, src = src }
-    end
-    return generate.entries(lib, ref, annotations.scan(sources))
-  end)
-  return {
-    check = registry.check,
-    check_list = registry.check_list,
-    check_json = registry.check_json,
-    check_json_list = registry.check_json_list,
-    loads = function() return loads end,
-  }
+local function types(files, refined)
+  local sources = {}
+  for path, src in pairs(files) do
+    sources[#sources + 1] = { path = path, src = src }
+  end
+  local index = annotations.scan(sources)
+  local names = vim.list_extend(vim.tbl_keys(index.classes), vim.tbl_keys(index.aliases))
+  local refined_set = {}
+  for _, name in ipairs(refined or {}) do
+    refined_set[name] = true
+  end
+  local src, problems = code.source(index, names, refined_set)
+  local module = assert(loadstring(src, '=' .. MODULE))()
+  module.problems = problems
+  return module
 end
 
 --- @param lines string[]
 --- @return spec.luacats.Types
-local function types_of(lines) return types { ['my/types.lua'] = table.concat(lines, '\n') .. '\n' } end
+local function types_of(lines)
+  return types { ['my/types.lua'] = table.concat(lines, '\n') .. '\n' }
+end
+
+--- @param lines string[]
+--- @param refined string[]
+--- @return spec.luacats.Types
+local function refined_types_of(lines, refined)
+  return types({ ['my/types.lua'] = table.concat(lines, '\n') .. '\n' }, refined)
+end
 
 --- @param fn fun()
 --- @return string
@@ -169,7 +179,9 @@ describe('LuaCATS checks', function()
     local err = failure(function() opts.check_list({}, 'my.Nope') end)
     assert.equal(
       err,
-      ("spec/luacats_spec.lua:%d: %s: unknown class or alias 'my.Nope'"):format(line, MODULE)
+      ("spec/luacats_spec.lua:%d: unknown class or alias 'my.Nope': run `nvl build` after adding a check"):format(
+        line
+      )
     )
   end)
 
@@ -201,7 +213,7 @@ describe('LuaCATS checks', function()
       i = '.i: expected integer, got 1.5',
       b = '.b: expected boolean, got 0',
       f = '.f: expected function, got table',
-      fn = '.fn: expected fun(x: integer): string, got "f"',
+      fn = '.fn: expected function, got "f"',
       t = '.t: expected table, got 1',
       z = '.z: expected nil, got 1',
     }
@@ -251,7 +263,7 @@ describe('LuaCATS checks', function()
     assert.ok(t.check({ run = print }, 'my.Hook'))
     assert.contains(
       failure(function() t.check({ run = 1 }, 'my.Hook') end),
-      '.run: expected fun(x: T): other.Thing<T>, got 1'
+      '.run: expected function, got 1'
     )
   end)
 
@@ -272,17 +284,15 @@ describe('LuaCATS checks', function()
       point = { x = 1 },
     }
     assert.ok(t.check(good, 'my.Shapes'))
-    local err = failure(
-      function()
-        t.check({
-          list = { 1 },
-          grid = { { 'x' } },
-          map = { a = 'b', [2] = 1 },
-          pair = { 1, 1, 3 },
-          point = { y = 1 },
-        }, 'my.Shapes')
-      end
-    )
+    local err = failure(function()
+      t.check({
+        list = { 1 },
+        grid = { { 'x' } },
+        map = { a = 'b', [2] = 1 },
+        pair = { 1, 1, 3 },
+        point = { y = 1 },
+      }, 'my.Shapes')
+    end)
     assert.contains(err, '.list[1]: expected string, got 1')
     assert.contains(err, '.grid[1][1]: expected integer, got "x"')
     assert.contains(err, '.map.a: expected integer, got "b"')
@@ -290,6 +300,12 @@ describe('LuaCATS checks', function()
     assert.contains(err, '.pair[1]: expected string, got 1')
     assert.contains(err, '.pair[3]: unexpected key')
     assert.contains(err, '.point.x: expected number, got nil')
+  end)
+
+  it('checks a Readonly type like the type inside it', function()
+    local m = types_of { '--- @class C', '--- @field list Readonly<string[]>' }
+    assert.deep_equal(m.check({ list = { 'a' } }, 'C'), { list = { 'a' } })
+    failure(function() m.check({ list = { 1 } }, 'C') end)
   end)
 
   it('checks fields whose types are other classes, including the class itself', function()
@@ -380,11 +396,11 @@ describe('LuaCATS checks', function()
     assert.ok(t.check({ mode = 'n', level = 3 }, 'my.Uses'))
     assert.ok(t.check('low', 'my.Level'))
     local err = failure(function() t.check({ mode = 'x', level = 'mid' }, 'my.Uses') end)
-    assert.contains(err, ".mode: expected my.Mode ('n'|'v'), got \"x\"")
-    assert.contains(err, ".level: expected my.Level ('low'|'high'|integer), got \"mid\"")
+    assert.contains(err, ".mode: expected 'n'|'v', got \"x\"")
+    assert.contains(err, ".level: expected 'low'|'high'|integer, got \"mid\"")
     assert.contains(
       failure(function() t.check('x', 'my.Mode') end),
-      "my.Mode: expected my.Mode ('n'|'v'), got \"x\""
+      "my.Mode: expected 'n'|'v', got \"x\""
     )
   end)
 
@@ -409,12 +425,14 @@ describe('LuaCATS checks', function()
       'my.Shape: 2 problems:\n  .r: unexpected key\n  .side: expected number, got nil'
     )
     assert.contains(
-      failure(function() t.check({ shapes = { { kind = 'circle', r = 'big' } } }, 'my.Drawing') end),
+      failure(
+        function() t.check({ shapes = { { kind = 'circle', r = 'big' } } }, 'my.Drawing') end
+      ),
       '.shapes[1].r: expected number, got "big"'
     )
     assert.contains(
       failure(function() t.check({ kind = 'hexagon' }, 'my.Shape') end),
-      'my.Shape: expected my.Shape (my.Circle|my.Square), got table'
+      'my.Shape: expected my.Circle|my.Square, got table'
     )
   end)
 
@@ -469,22 +487,12 @@ describe('LuaCATS checks', function()
     assert.contains(err, '.b: expected integer, got nil')
   end)
 
-  it('ignores annotation text in strings and block comments', function()
-    local t = types_of {
-      'local doc = [[',
-      '---@class my.InString',
-      ']]',
-      "local s = '---@class my.InQuotes'",
-      '--[==[',
-      '---@class my.InComment',
-      ']==]',
-    }
-    for _, name in ipairs { 'my.InString', 'my.InQuotes', 'my.InComment' } do
-      assert.contains(
-        failure(function() t.check({}, name) end),
-        ("unknown class or alias '%s'"):format(name)
-      )
-    end
+  it('reads annotations only from lines that start with a comment', function()
+    local t = types_of { "local s = '---@class my.InQuotes'" }
+    assert.contains(
+      failure(function() t.check({}, 'my.InQuotes') end),
+      "unknown class or alias 'my.InQuotes'"
+    )
   end)
 
   it('attaches fields only to the class in the same comment block', function()
@@ -502,66 +510,10 @@ describe('LuaCATS checks', function()
     local err = failure(function() opts.check({}, 'my.Nope') end)
     assert.equal(
       err,
-      ("spec/luacats_spec.lua:%d: %s: unknown class or alias 'my.Nope'"):format(line, MODULE)
+      ("spec/luacats_spec.lua:%d: unknown class or alias 'my.Nope': run `nvl build` after adding a check"):format(
+        line
+      )
     )
-  end)
-
-  describe('an @enum', function()
-    local enums = types_of {
-      '---@enum my.Color',
-      "local Color = { RED = 'red', GREEN = 'green' }",
-      '',
-      '---@enum (key) my.Key',
-      'M.Key = {',
-      '  up = 1, -- the arrow up',
-      '  ["page down"] = 2;',
-      '}',
-      '',
-      '---@enum my.Level',
-      'Level = { LOW = 1, HIGH = -2, ON = true }',
-      '',
-      '---@class my.Paint',
-      '---@field color my.Color',
-      '---@field key? my.Key',
-      '---@field level? my.Level',
-    }
-
-    it('accepts the values of its table', function()
-      local value = { color = 'green', key = 'page down', level = -2 }
-      assert.ok(rawequal(enums.check(value, 'my.Paint'), value))
-      assert.equal(enums.check(true, 'my.Level'), true)
-    end)
-
-    it('lists the values of its table, in their order, when it rejects one', function()
-      assert.contains(
-        failure(function() enums.check({ color = 'RED' }, 'my.Paint') end),
-        "my.Paint: .color: expected my.Color ('red'|'green'), got \"RED\""
-      )
-      assert.contains(
-        failure(function() enums.check(3, 'my.Level') end),
-        'my.Level: expected my.Level (1|-2|true), got 3'
-      )
-    end)
-
-    it('accepts the keys of its table when it is a (key) enum', function()
-      assert.contains(
-        failure(function() enums.check({ color = 'red', key = 1 }, 'my.Paint') end),
-        "my.Paint: .key: expected my.Key ('up'|'page down'), got 1"
-      )
-    end)
-
-    it('cannot be checked when a value of its table is not a literal', function()
-      local t = types_of {
-        '---@enum my.Color',
-        "local Color = { RED = 'red', GREEN = green() }",
-        '---@class my.Paint',
-        '---@field color my.Color',
-      }
-      assert.contains(
-        failure(function() t.check({}, 'my.Paint') end),
-        MODULE .. ": my/types.lua:1: my.Color: the value of 'GREEN' is not a literal"
-      )
-    end)
   end)
 
   it('names the field and where it is declared when its type cannot be checked', function()
@@ -571,37 +523,95 @@ describe('LuaCATS checks', function()
       '',
       '---@class my.Bad',
       '---@field inner my.Missing',
+      '',
+      '---@class my.Typo',
+      '---@field a string|',
     }
+    assert.deep_equal(t.problems, {
+      ['my.Bad'] = "my/types.lua:5: field 'inner' of my.Bad: unknown type 'my.Missing'",
+      ['my.Box'] = 'my/types.lua:1: my.Box is generic, and generic classes cannot be checked',
+      ['my.Typo'] = "my/types.lua:8: field 'a' of my.Typo: cannot read type 'string|': expected a type after '|'",
+    })
+  end)
+
+  it('writes each class as the combinator calls that make its checker', function()
+    local sources = {
+      {
+        path = 'my/types.lua',
+        src = table.concat({
+          '---@class (exact) my.Opts',
+          "---@field mode? 'n'|'v'",
+          '---@field ["end"] my.Opts',
+        }, '\n'),
+      },
+    }
+    local src = code.source(annotations.scan(sources), { 'my.Opts' })
     assert.contains(
-      failure(function() t.check({}, 'my.Bad') end),
-      MODULE .. ": my/types.lua:5: field 'inner' of my.Bad: unknown type 'my.Missing'"
-    )
-    assert.contains(
-      failure(function() t.check({}, 'my.Box') end),
-      MODULE .. ': my/types.lua:1: my.Box is generic, and generic classes cannot be checked'
-    )
-    local syntax = types_of { '---@class my.Typo', '---@field a string|' }
-    assert.contains(
-      failure(function() syntax.check({}, 'my.Typo') end),
-      "my/types.lua:2: field 'a' of my.Typo: cannot read type 'string|': expected a type after '|'"
+      src,
+      table.concat({
+        "entries['my.Opts'] = t.record('my.Opts', {",
+        "  ['end'] = t.ref 'my.Opts',",
+        "  mode = t.optional(t.union(t.literal 'n', t.literal 'v')),",
+        '}, { exact = true })',
+      }, '\n')
     )
   end)
 
-  it(
-    'reads the annotations on the first check, and again only for a name it does not know',
-    function()
-      local files = { ['my/a.lua'] = '---@class my.A\n---@field a string\n' }
-      local t = types(files)
-      assert.equal(t.loads(), 0)
-      t.check({ a = '' }, 'my.A')
-      t.check({ a = '' }, 'my.A')
-      assert.equal(t.loads(), 1)
+  describe('refine', function()
+    it('checks a refined alias against its type, then against its predicate', function()
+      local t = refined_types_of({
+        '---@alias my.Opacity number',
+        '---@class (exact) my.Opts',
+        '---@field opacity? my.Opacity',
+      }, { 'my.Opacity' })
+      t.refine('my.Opacity', function(v) return v >= 0 and v <= 1 end, 'a number in 0..1')
+      assert.ok(t.check({ opacity = 0.5 }, 'my.Opts'))
+      assert.contains(
+        failure(function() t.check({ opacity = 'x' }, 'my.Opts') end),
+        '.opacity: expected number, got "x"'
+      )
+      assert.contains(
+        failure(function() t.check({ opacity = 2 }, 'my.Opts') end),
+        '.opacity: expected a number in 0..1, got 2'
+      )
+    end)
 
-      files['my/b.lua'] = '---@class my.B\n---@field b string\n'
-      t.check({ b = '' }, 'my.B')
-      assert.equal(t.loads(), 2)
-      pcall(t.check, {}, 'my.Never')
-      assert.equal(t.loads(), 3)
-    end
-  )
+    it('lets the predicate of a refined class decide, without checking its fields', function()
+      local t = refined_types_of({
+        '---@class my.Handle',
+        '---@field _ptr my.Unknowable',
+        '---@class (exact) my.Opts',
+        '---@field handle my.Handle',
+      }, { 'my.Handle' })
+      local Handle = {}
+      t.refine('my.Handle', function(v) return getmetatable(v) == Handle end, 'a handle')
+      assert.ok(t.check({ handle = setmetatable({}, Handle) }, 'my.Opts'))
+      assert.contains(
+        failure(function() t.check({ handle = {} }, 'my.Opts') end),
+        '.handle: expected a handle, got table'
+      )
+      assert.deep_equal(t.problems, {})
+    end)
+
+    it('names what a refined key accepts', function()
+      local t = refined_types_of({
+        '---@alias my.Name string',
+        '---@alias my.Names table<my.Name, true>',
+      }, { 'my.Name' })
+      t.refine('my.Name', function(v) return v ~= '' end, 'a non-empty name')
+      assert.ok(t.check({ a = true }, 'my.Names'))
+      assert.contains(
+        failure(function() t.check({ [''] = true }, 'my.Names') end),
+        '[""]: key expected a non-empty name, got ""'
+      )
+    end)
+
+    it('fails a check of a refined name whose predicate was never given', function()
+      local t = refined_types_of({ '---@alias my.Opacity number' }, { 'my.Opacity' })
+      assert.contains(
+        failure(function() t.check(1, 'my.Opacity') end),
+        "my.Opacity is refined, but types.refine('my.Opacity', ...) has not run"
+      )
+    end)
+  end)
 end)

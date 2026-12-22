@@ -2,7 +2,7 @@ local ast = require 'nvelope.parser.ast'
 local Token = require('nvelope.parser.token').Token
 
 ---Print `node` back to source by emitting each of its tokens in source order,
----each preceded by the comments and whitespace attached to it. A tree parsed
+---each with the comments and whitespace attached to it. A tree parsed
 ---without errors holds every token of its source exactly once, so printing an
 ---unedited chunk reproduces the source byte for byte, and changing one token's
 ---text changes only that token in the output.
@@ -14,8 +14,9 @@ local Token = require('nvelope.parser.token').Token
 local function stringify(node)
   ---@type string[]
   local out = {}
-  ---@type (Token|Node)[]
+  ---@type table<integer, Token|Node>
   local pending, top = { node }, 1
+  ---@param part Token|Node
   local function push(part)
     top = top + 1
     pending[top] = part
@@ -27,11 +28,14 @@ local function stringify(node)
     top = top - 1
 
     if getmetatable(part) == Token then
-      local token = part --[[@as Token]]
-      for _, trivia in ipairs(token.skipped) do
+      local token = part
+      for _, trivia in ipairs(token.leading) do
         out[#out + 1] = trivia.text
       end
       out[#out + 1] = token.text
+      for _, trivia in ipairs(token.trailing) do
+        out[#out + 1] = trivia.text
+      end
     else
       -- Parts are pushed in source order, so reversing just that segment
       -- makes the first part pop first.

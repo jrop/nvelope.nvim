@@ -31,7 +31,8 @@ also the folder under `lua/`.
 | `nvelope.lock.json` | `nvl` | Never edit it. Commit it. |
 | `nvelope.local.json` | one machine | Overrides for local work. Never commit it. |
 | `lua/<name>/vendor/` | `nvl` | Never edit a file in it. `nvl install` deletes files the lock does not record. |
-| `lua/<name>/vendor/nvl/` | `nvl` | Development versions of the virtual modules. git ignores them. |
+| `lua/<name>/vendor/nvl/` | `nvl` | Development versions of the virtual modules. Never edit them. Commit them. |
+| `.nvim.lua` | you | Runs `nvl build` when you save a Lua file, and makes `:make` run `nvl check`, once you set `'exrc'` and `:trust` it. |
 | `<module>.build.lua` | you | A build script. Its output is `<module>.lua`. Edit the script, never the output. |
 | `dist/` | `nvl bundle` | Build output. git ignores it. |
 
@@ -53,8 +54,8 @@ also the folder under `lua/`.
 - Never edit, format, or delete files under `lua/<name>/vendor/` yourself.
   Use `nvl install`, `nvl remove`, `nvl update`, `nvl link`, or `nvl unlink`.
 - Use `nvl -C <dir> <command>` to run in another project, in place of `cd`.
-- Before you finish, run `nvl lint`, and run the project's own checks, which
-  are usually `mise run ci` in a project that `nvl init` made.
+- Before you finish, run `nvl check`, and run the project's own checks, which
+  are usually `nvl run ci`. `nvl run` lists the project's scripts.
 
 ## What kind of project is it?
 
@@ -72,7 +73,7 @@ Find the kind first, because the right commands differ.
   decides whether it is the main script, so executing the file runs the app
   and requiring it returns the module. See "Executables" below.
 - **A new project.** Run `nvl init` in an empty folder. It writes
-  `nvelope.json`, `lua/<name>.lua`, a spec, `mise.toml` with the tasks
+  `nvelope.json`, `lua/<name>.lua`, a spec, `mise.toml` with the scripts
   `fmt`, `fmt:check`, `lint`, `test`, `test:all`, `test:coverage`, and `ci`,
   a GitHub workflow, and editor settings. It vendors jrop/test.nvim as the dev
   dependency `test`.
@@ -172,7 +173,7 @@ a library's own main guard never runs.
 
 ## Virtual modules
 
-nvl supplies three modules under `<name>.vendor.nvl.*`. Each has a
+nvl supplies two modules under `<name>.vendor.nvl.*`. Each has a
 development version, which `nvl install` writes, and a build-time version,
 which `nvl bundle` puts in the bundle. Bind each to a local, and pass literal
 arguments.
@@ -180,7 +181,6 @@ arguments.
 ```lua
 local build = require 'myplugin.vendor.nvl.build'
 local embed = require 'myplugin.vendor.nvl.embed'
-local types = require 'myplugin.vendor.nvl.types'
 ```
 
 - **`build`** has `build.mode` (`'development'` or `'production'`),
@@ -191,17 +191,35 @@ local types = require 'myplugin.vendor.nvl.types'
   The path is relative to the project root. In development it reads the
   file. A bundle stores the text as a string literal, so a consumer needs no
   asset files.
-- **`types`**: `types.check(value, 'myplugin.Opts', 'setup opts')` checks a
-  value against a LuaCATS `@class`, `@alias`, or `@enum`, and returns the
-  value. On a mismatch it raises one error that lists every problem, such as
-  `setup opts: .name: expected string, got 1`. The third argument is optional
-  and names the value in the error. Use `pcall(types.check, value, 'Name')`
-  to get the error in place of a raise. `(exact)` classes reject unknown keys.
-  `types.check_list(value, 'myplugin.Item')` checks each item of a list, and
-  the editor types its result as `myplugin.Item[]`.
-  `types.check_json(text, 'myplugin.Opts')` and
-  `types.check_json_list(text, 'myplugin.Item')` decode JSON, with `null` as
-  nil, then check the result the same way.
+
+## Types
+
+A build script writes a types module through the build-time virtual module
+`<name>.vendor.nvl.types`, whose `generate()` only `nvl build` implements.
+The `--- @nvl no-ignore` line keeps the output out of `.gitignore`, so it is
+committed:
+
+```lua
+-- lua/myplugin/types.build.lua
+--- @nvl no-ignore
+return require('myplugin.vendor.nvl.types').generate()
+```
+
+```lua
+local types = require 'myplugin.types'
+```
+
+`types.check(value, 'myplugin.Opts', 'setup opts')` checks a
+value against a LuaCATS `@class` or `@alias`, and returns the
+value. On a mismatch it raises one error that lists every problem, such as
+`setup opts: .name: expected string, got 1`. The third argument is optional
+and names the value in the error. Use `pcall(types.check, value, 'Name')`
+to get the error in place of a raise. `(exact)` classes reject unknown keys.
+`types.check_list(value, 'myplugin.Item')` checks each item of a list, and
+the editor types its result as `myplugin.Item[]`.
+`types.check_json(text, 'myplugin.Opts')` and
+`types.check_json_list(text, 'myplugin.Item')` decode JSON, with `null` as
+nil, then check the result the same way.
 
 ```lua
 --- @class (exact) myplugin.Opts
@@ -213,10 +231,45 @@ function M.setup(opts)
 end
 ```
 
+`types.refine(name, predicate, expects)` adds a test that a type cannot
+express, such as a range, a non-empty string, or an object's metatable. A
+refined alias runs the check of its type, then the predicate. A refined class
+runs only the predicate, so use it for objects that a module makes. The editor
+infers the predicate's parameter from `name`:
+
+```lua
+--- @alias myplugin.Port integer
+types.refine('myplugin.Port', function(n) return n >= 1 and n <= 65535 end, 'a port in 1..65535')
+
+--- @class myplugin.Path
+types.refine('myplugin.Path', Path.is, 'a path from myplugin.path()')
+```
+
+A field of type `myplugin.Port` then gives
+`.port: expected a port in 1..65535, got 0`. Call `refine` at the top level of
+the module that defines the type. A module that checks a refined type of
+another module must require that module first, or the check raises
+`<name> is refined, but types.refine('<name>', ...) has not run`.
+
+Option defaults are not part of a type. Keep them in a table beside the class
+and merge the checked options over it:
+
+```lua
+--- @class (exact) myplugin.Opts
+--- @field port? myplugin.Port
+local DEFAULTS = { port = 8080 }
+
+function M.setup(opts)
+  opts = vim.tbl_extend('force', DEFAULTS, types.check(opts or {}, 'myplugin.Opts', 'setup opts'))
+end
+```
+
 The annotations are the only definition of each type, so write no separate
-schema. In a bundle, the class name must be a literal string. The bundle
-fails on an unknown class, or on a type form that cannot be checked, such as
-a generic class.
+schema. The class name must be a literal string. After you change an
+annotation or add a check, run `nvl build`, and commit
+`lua/<name>/types.lua` with the change. `nvl build` fails on an unknown
+class, on a `refine` of an unknown name, or on a type form that cannot be
+checked, such as a generic class.
 
 ## Build scripts
 
@@ -241,15 +294,39 @@ the project's `.gitignore`. To commit an output, run `git add -f` on it.
 `nvl build --check` fails when an output is stale. `nvl bundle` and
 `nvl install` run the build scripts first.
 
-## Lint
+## Format
 
-`nvl lint` checks the project's own Lua, but not `vendor/`, `dist/`, or
-hidden folders. It reports syntax errors, `goto` and labels, an `else` after
-branches that all return, an `if` that wraps a whole function body, nesting
-deeper than 4 blocks, locals that are never read (a name that starts with `_`
-is allowed), and globals other than LuaJIT's and `vim`. Each finding is
-`<file>:<line>:<column>: <rule>: <message>`. It exits 1 when it finds
-anything.
+`nvl fmt` formats the project's own Lua, but not `vendor/`, `dist/`, hidden
+folders, git submodules, or build outputs. `nvl fmt --check` lists the files
+that would change, writes nothing, and exits 1 when there are any. `nvl fmt -`
+formats stdin to stdout. It has no style settings. Its layout differs from
+stylua's in places, so when a project's `fmt` script runs stylua, use
+`nvl run fmt` instead.
+
+## Check
+
+`nvl check` checks the project's own Lua, but not `vendor/`, `dist/`, hidden
+folders, or git submodules. It is experimental.
+
+It checks the types against the LuaCATS annotations, and it is stricter than
+`emmylua_check`. List items and table values may be nil until the code tests
+them, and each parameter needs a type. `vim.json.decode` returns `unknown`. A
+cast must not name an unrelated type, or the type that the value already has. A
+function must not put a value in your table that the table's type does not allow.
+Write `Readonly<T>` for a table that a callback or a function only reads. The
+editor needs `--- @alias Readonly<T> T` once in the project.
+
+It also reports `goto` and labels, an `else` after branches that all return, an
+`if` that wraps a whole function body, nesting deeper than 4 blocks, locals that
+are never read (a name that starts with `_` is allowed), globals other than
+LuaJIT's and `vim`, and types in annotations that nothing declares. In a library
+(a project without a `plugin/` folder), it also reports fixed names in `lua/`
+that vendored copies would share: globals written through `_G`, augroups, and
+namespaces. Build such a name from the id of `nvim_create_namespace ''`.
+
+Each finding is `<file>:<line>:<column>: <code>: <message>`, and
+`--- @diagnostic disable-next-line: <code>` turns one off. It exits 1 when it
+finds anything. Do not add it to a project's scripts unless the user asks.
 
 ## Neovim versions for tests
 
@@ -272,27 +349,43 @@ eval "$(nvl nvim env 0.11.7)"                             # this version, in thi
 - nvl compares an installed nightly with its release at most once a day.
   `nvl nvim upgrade nightly` compares it now.
 
-A project that `nvl init` made runs its specs on each version in
-`vars.nvim_versions` of `mise.toml` with `mise run test:all`. Run one spec
-file, or the cases whose name contains some text, with the vendored runner:
+## Scripts
+
+A script is a shell command under `scripts` in `nvelope.json`. `nvl run <script>`
+runs it in the project folder and exits with its status:
 
 ```sh
-nvim --clean -l lua/myplugin/vendor/test.lua spec/config_spec.lua
-nvim --clean -l lua/myplugin/vendor/test.lua --filter 'setup'
+nvl run                                       # list the scripts
+nvl run test -- --filter 'setup'              # add arguments to the end of the command
+nvl run test -- spec/config_spec.lua
+nvl run --neovim 0.10.4 test                  # on another Neovim
+nvl run --neovim 0.10.4,0.11.7,nightly test   # on each, then exit 1 if any failed
 ```
+
+- In a script, `nvl` is the copy that runs the script, and `VIMRUNTIME` is the
+  runtime of the script's Neovim.
+- Join steps with `&&`. A script runs another script with `nvl run <script>`.
+- Tools such as emmylua_check must be on `PATH`. mise puts them there: use
+  `mise exec -- nvl run <script>` when the shell does not activate mise.
+- The Neovim versions that a project supports are in its `test:all` script.
+- A project whose `nvelope.json` still has `tasks` needs that key renamed to
+  `scripts`.
 
 ## When a command fails
 
 | Message | Cause and fix |
 | --- | --- |
-| `lua/<name>/vendor/test.lua is missing: run \`nvl install\`` | A fresh clone. Run `nvl install`. |
+| `not installed: <alias>; run \`nvl install\`` | A fresh clone. Run `nvl install`. |
+| `<script> failed on Neovim <versions>` | Run one of them alone: `nvl run --neovim <version> <script>`. |
 | `vendor/ holds files the lock does not record; ...` | Stray files, often from a merge. Run `nvl install` to delete them. |
 | `nvelope.local.json overrides <alias>; ...` | A local override is in place. Run `nvl unlink <alias>` before you bundle. |
 | `install --frozen: would rewrite ...` | A tracked file differs from the lock. Run `nvl install` locally and commit the result. |
 | `<path> exists but is not in the lock; ...` | A hand-written file is in the way. Move it, or pass `--as <alias>`. |
 | `<ref> is neither a tag nor a branch of <url>` | The ref does not exist on the remote. Check its name. |
 | `nvelope.json: .<field>: expected ..., got ...` | A hand edit broke the manifest. Fix the field that the message names. |
-| `types.check takes a literal class name in a bundle` | Pass the class name as a string literal. |
+| `the class name of a check must be a string literal` | Pass the class name as a string literal. |
+| `unknown class or alias '<name>': run \`nvl build\` after adding a check` | Run `nvl build`, then commit the types module it rewrote. |
+| `<name> is refined, but types.refine('<name>', ...) has not run` | Require the module that calls `refine` before the check runs. |
 | `nvelope.json has merge conflicts; resolve them first` | Merge the manifest by hand. Then run `nvl install`, which also resolves a conflicted lock. |
 
 ## More

@@ -45,7 +45,9 @@ describe('rewrite', function()
   it(
     'wraps a capture in parentheses only where the template would otherwise change its meaning',
     function()
-      local function apply(source, pattern, template) return (M.rewrite(source, pattern, template)) end
+      local function apply(source, pattern, template)
+        return (M.rewrite(source, pattern, template))
+      end
       assert.equal(
         apply('return d(x + 1), d(x * y), d(f(x)), d(-y), d(c ? a : b)', 'd($A)', '$A * 2'),
         'return (x + 1) * 2, x * y * 2, f(x) * 2, -y * 2, (c ? a : b) * 2'

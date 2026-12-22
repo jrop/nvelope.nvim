@@ -11,37 +11,31 @@ local function at(node) return node and ('%d:%d'):format(node.line, node.column)
 ---@param source string
 ---@return table[]
 local function bindings(source)
-  return vim.tbl_map(
-    function(binding)
-      return {
-        name = binding.name,
-        declared = at(binding.declaration),
-        reads = vim.tbl_map(at, binding.reads),
-        writes = vim.tbl_map(at, binding.writes),
-      }
-    end,
-    M.scope(M.parse(source).ast).bindings
-  )
+  return vim.tbl_map(function(binding)
+    return {
+      name = binding.name,
+      declared = at(binding.declaration),
+      reads = vim.tbl_map(at, binding.reads),
+      writes = vim.tbl_map(at, binding.writes),
+    }
+  end, M.scope(M.parse(source).ast).bindings)
 end
 
 ---@param source string
 ---@return string[]
 local function globals(source)
   return vim.tbl_map(
-    function(node) return node.name.text .. '@' .. at(node) end,
+    function(node) return ('%s@%s'):format(node.name.text, at(node)) end,
     M.scope(M.parse(source).ast).globals
   )
 end
 
 describe('scope', function()
-  it(
-    'resolves a read to the local that it names',
-    function()
-      assert.deep_equal(bindings 'local x = 1\nreturn x', {
-        { name = 'x', declared = '1:7', reads = { '2:8' }, writes = {} },
-      })
-    end
-  )
+  it('resolves a read to the local that it names', function()
+    assert.deep_equal(bindings 'local x = 1\nreturn x', {
+      { name = 'x', declared = '1:7', reads = { '2:8' }, writes = {} },
+    })
+  end)
 
   it(
     'resolves the values of a local before its names, so an inner local can read the outer one',
@@ -61,24 +55,18 @@ describe('scope', function()
     assert.deep_equal(globals(source), { 'y@3:4', 'y@3:11' })
   end)
 
-  it(
-    'records the target of a compound assignment as both a read and a write',
-    function()
-      assert.deep_equal(bindings 'local n = 0\nn += 1', {
-        { name = 'n', declared = '1:7', reads = { '2:1' }, writes = { '2:1' } },
-      })
-    end
-  )
+  it('records the target of a compound assignment as both a read and a write', function()
+    assert.deep_equal(bindings 'local n = 0\nn += 1', {
+      { name = 'n', declared = '1:7', reads = { '2:1' }, writes = { '2:1' } },
+    })
+  end)
 
-  it(
-    'lets a local function call itself, and scopes its parameters to its body',
-    function()
-      assert.deep_equal(bindings 'local function f(a, ...) return f(a) end\nreturn a', {
-        { name = 'f', declared = '1:16', reads = { '1:33' }, writes = {} },
-        { name = 'a', declared = '1:18', reads = { '1:35' }, writes = {} },
-      })
-    end
-  )
+  it('lets a local function call itself, and scopes its parameters to its body', function()
+    assert.deep_equal(bindings 'local function f(a, ...) return f(a) end\nreturn a', {
+      { name = 'f', declared = '1:16', reads = { '1:33' }, writes = {} },
+      { name = 'a', declared = '1:18', reads = { '1:35' }, writes = {} },
+    })
+  end)
 
   it('does not treat field names, named table keys, or labels as variables', function()
     local source = 'local a = {}\nreturn a.b, a:c(), { d = 1 }, a?.e, a?.:f()\ngoto done\n::done::'
@@ -112,14 +100,11 @@ describe('scope', function()
     assert.deep_equal(globals(source), { 'pairs@3:13', 'k@3:19' })
   end)
 
-  it(
-    "lets a repeat loop's condition read the locals of its body",
-    function()
-      assert.deep_equal(bindings 'repeat local done = true until done', {
-        { name = 'done', declared = '1:14', reads = { '1:32' }, writes = {} },
-      })
-    end
-  )
+  it("lets a repeat loop's condition read the locals of its body", function()
+    assert.deep_equal(bindings 'repeat local done = true until done', {
+      { name = 'done', declared = '1:14', reads = { '1:32' }, writes = {} },
+    })
+  end)
 
   it('scopes arrow function parameters to the arrow body', function()
     local source = 'return x -> x, |a, b| -> a + b, || -> do return y end, x'
@@ -137,18 +122,8 @@ describe('scope', function()
     local binding = assert(scope.bindings[1])
     local assignment = chunk.body.body[2] --[[@as AssignStmt]]
     assert.equal(scope.binding_of[assert(binding.declaration)], binding)
-    assert.equal(
-      scope.binding_of[
-        assignment.targets[1] --[[@as NameExpr]]
-      ],
-      binding
-    )
-    assert.equal(
-      scope.binding_of[
-        assignment.values[1] --[[@as NameExpr]]
-      ],
-      binding
-    )
+    assert.equal(scope.binding_of[assignment.targets[1] --[[@as NameExpr]]], binding)
+    assert.equal(scope.binding_of[assignment.values[1] --[[@as NameExpr]]], binding)
   end)
 
   it(

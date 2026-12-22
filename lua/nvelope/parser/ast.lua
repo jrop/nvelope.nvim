@@ -55,7 +55,7 @@
 ---@field body Block
 ---@field eof Token
 
----`eof` is the end-of-file token. Its `skipped` list holds any comments after
+---`eof` is the end-of-file token. Its `leading` list holds any comments below
 ---the last statement, and it ends the chunk's span.
 ---@class Chunk: BaseNode, ChunkFields
 ---@field kind 'Chunk'
@@ -654,7 +654,7 @@ function M.Chunk(fields) return finish(fields, 'Chunk', fields.body, fields.eof)
 function M.Block(fields, anchor)
   local first = fields.body[1]
   if not first then return empty(fields, 'Block', anchor) end
-  return finish(fields, 'Block', first, fields.body[#fields.body])
+  return finish(fields, 'Block', first, fields.body[#fields.body] or first)
 end
 
 ---@param fields NameExprFields
@@ -687,7 +687,7 @@ function M.VarargExpr(fields) return finish(fields, 'VarargExpr', fields.token, 
 function M.OperatorExpr(fields, anchor)
   local first = fields.left or fields.op_tokens[1] or fields.right or (fields.arguments and fields.arguments[1]) or fields.close
   if not first then return empty(fields, 'OperatorExpr', anchor) end
-  return finish(fields, 'OperatorExpr', first, fields.close or (fields.arguments and fields.arguments[#fields.arguments]) or fields.right or fields.op_tokens[#fields.op_tokens] or fields.left)
+  return finish(fields, 'OperatorExpr', first, fields.close or (fields.arguments and fields.arguments[#fields.arguments]) or fields.right or fields.op_tokens[#fields.op_tokens] or fields.left or first)
 end
 
 ---@param fields ParenExprFields

@@ -6,8 +6,8 @@ for _, kind in ipairs(ast.kinds) do
   KINDS[kind] = true
 end
 
----EmmyLua cannot flag a misspelled kind key in a visitor table, and such a
----callback would silently never run, so every key is checked before the walk
+---Nothing flags a misspelled kind key in a visitor table, and such a callback
+---would silently never run, so every key is checked before the walk
 ---starts. Values need no check: the annotations already catch a wrong type,
 ---and one that slips through still fails loudly at its first call.
 ---@param visitor Visitor
@@ -39,6 +39,10 @@ local LEAVE = {}
 local function visit(root, visitor)
   check_keys(visitor)
   local leave = visitor.leave or {}
+  -- A callback under a kind takes nodes of that kind only, and `node.kind`
+  -- picks it, which no type here can say.
+  local enter_kind = visitor --[[@as any]] ---@type table<string, VisitCallback>
+  local leave_kind = leave --[[@as any]] ---@type table<string, VisitCallback>
 
   local enter_node = visitor.Node --[[@as VisitCallback?]]
   local leave_node = leave.Node --[[@as VisitCallback?]]
@@ -47,8 +51,9 @@ local function visit(root, visitor)
   -- entered node's children. `open` holds the entered nodes whose LEAVE has
   -- not popped yet, so its top is the parent of whatever enters next.
   local pending, top = { root }, 1
-  ---@type Node[]
+  ---@type table<integer, Node>
   local open, depth = {}, 0
+  ---@param child Node|table a node, or LEAVE
   local function push(child)
     top = top + 1
     pending[top] = child
@@ -65,7 +70,7 @@ local function visit(root, visitor)
       open[depth] = nil
       depth = depth - 1
       local parent = open[depth]
-      local on_kind = leave[node.kind] --[[@as VisitCallback?]]
+      local on_kind = leave_kind[node.kind]
       if on_kind and on_kind(node, parent) == 'stop' then return end
       if leave_node and leave_node(node, parent) == 'stop' then return end
     else
@@ -73,7 +78,7 @@ local function visit(root, visitor)
       local parent = open[depth]
       local action = enter_node and enter_node(node, parent)
       if action == 'stop' then return end
-      local on_kind = visitor[node.kind] --[[@as VisitCallback?]]
+      local on_kind = enter_kind[node.kind]
       local kind_action = on_kind and on_kind(node, parent)
       if kind_action == 'stop' then return end
 

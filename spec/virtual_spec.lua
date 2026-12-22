@@ -158,7 +158,7 @@ describe('virtual modules', function()
     )
   end)
 
-  it('installs development stubs for every virtual module when source uses none', function()
+  it('installs every virtual module, for git to commit, when source uses none', function()
     local project = fixture {
       ['nvelope.json'] = vim.json.encode { name = 'myplug' },
       ['lua/myplug/init.lua'] = 'return {}\n',
@@ -168,7 +168,7 @@ describe('virtual modules', function()
     for _, kind in ipairs { 'build', 'embed', 'types' } do
       assert.ok(vim.uv.fs_stat(('%s/lua/myplug/vendor/nvl/%s.lua'):format(project, kind)))
     end
-    assert.contains(slurp(project .. '/lua/myplug/vendor/.gitignore'), '\n/nvl/\n')
+    assert.ok(not slurp(project .. '/lua/myplug/vendor/.gitignore'):find('/nvl/', 1, true))
     assert.equal(
       run_in(project, 'local b = require("myplug.vendor.nvl.build"); io.stdout:write(b.mode)'),
       'development'
@@ -219,7 +219,7 @@ describe('virtual modules', function()
     assert.equal(both.stdout, 'restored virtual module build\nrestored virtual module embed\n')
   end)
 
-  it('generates and restores a git-ignored development module during install', function()
+  it('generates and restores a development module during install', function()
     local project = fixture {
       ['nvelope.json'] = vim.json.encode { name = 'myplug' },
       ['lua/myplug/init.lua'] = table.concat({
@@ -233,8 +233,7 @@ describe('virtual modules', function()
     install(project, {})
     local dev = project .. '/lua/myplug/vendor/nvl/embed.lua'
     assert.ok(vim.uv.fs_stat(dev))
-    local ignored = slurp(project .. '/lua/myplug/vendor/.gitignore')
-    assert.contains(ignored, '\n/nvl/\n')
+    assert.ok(not slurp(project .. '/lua/myplug/vendor/.gitignore'):find('/nvl/', 1, true))
     assert.equal(
       run_in(project, 'io.stdout:write(require("myplug").query)'),
       'development contents\n'
@@ -246,7 +245,7 @@ describe('virtual modules', function()
     assert.equal(load_bundle(out)().query, 'development contents\n')
 
     assert(os.remove(dev))
-    install(project, { '--frozen' })
+    install(project, {})
     assert.ok(vim.uv.fs_stat(dev))
     assert.equal(
       run_in(project, 'io.stdout:write(require("myplug").query)'),
@@ -270,7 +269,7 @@ describe('virtual modules', function()
 
     assert.ok(vim.uv.fs_stat(dev))
     assert.ok(vim.uv.fs_stat(project .. '/lua/myplug/vendor/nvl/build.lua'))
-    assert.contains(slurp(project .. '/lua/myplug/vendor/.gitignore'), '\n/nvl/\n')
+    assert.ok(not slurp(project .. '/lua/myplug/vendor/.gitignore'):find('/nvl/', 1, true))
   end)
 
   it('evaluates a dependency virtual module during install', function()

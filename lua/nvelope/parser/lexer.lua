@@ -106,9 +106,10 @@ local OPERATORS = {
 ---@type table<integer, { text: string, kind: TokenKind }[]>
 local OPERATORS_BY_FIRST_BYTE = {}
 for _, operator in ipairs(OPERATORS) do
-  local first = operator.text:byte()
-  OPERATORS_BY_FIRST_BYTE[first] = OPERATORS_BY_FIRST_BYTE[first] or {}
-  table.insert(OPERATORS_BY_FIRST_BYTE[first], operator)
+  local first = assert(operator.text:byte())
+  local same_byte = OPERATORS_BY_FIRST_BYTE[first] or {}
+  OPERATORS_BY_FIRST_BYTE[first] = same_byte
+  table.insert(same_byte, operator)
 end
 
 ---The escapes that stand for one fixed character.
@@ -128,7 +129,8 @@ local SIMPLE_ESCAPES = {
 ---The character classes below spell out ASCII instead of using `%s`, `%a`, or
 ---`%w`, because those follow the C locale and Neovim may run under one where
 ---bytes above 0x7F count as letters or spaces.
-local SPACE_RUN = '^[ \t\r\n\v\f]+'
+local SPACE_RUN = '^[ \t\v\f]+'
+local LINE_BREAK = '^\r?\n?'
 local NOT_SPACE = '[^ \t\r\n\v\f]'
 local NAME = '^[A-Za-z_][A-Za-z0-9_]*'
 
@@ -142,7 +144,8 @@ local function bytes_matching(class)
   return set
 end
 
-local IS_SPACE = bytes_matching '[ \t\r\n\v\f]'
+local IS_SPACE = bytes_matching '[ \t\v\f]'
+local IS_LINE_BREAK = bytes_matching '[\r\n]'
 local IS_NAME_START = bytes_matching '[A-Za-z_]'
 local IS_DIGIT = bytes_matching '[0-9]'
 
@@ -256,7 +259,7 @@ local function escape_end(source, pos)
   end
 
   local digits = source:match('^%d%d?%d?', pos + 1)
-  if digits and tonumber(digits) <= 255 then return pos + #digits + 1 end
+  if digits and assert(tonumber(digits)) <= 255 then return pos + #digits + 1 end
   return nil
 end
 
@@ -390,6 +393,11 @@ local function scan_token(source, pos)
     return TokenKind.Whitespace, stop --[[@as integer]]
   end
 
+  if IS_LINE_BREAK[byte] then
+    local _, stop = source:find(LINE_BREAK, pos)
+    return TokenKind.Newline, stop --[[@as integer]]
+  end
+
   if IS_NAME_START[byte] then
     local _, stop = source:find(NAME, pos) --[[@as integer]]
     return KEYWORDS[source:sub(pos, stop)] or TokenKind.Name, stop
@@ -447,6 +455,7 @@ end
 ---@field pos integer
 ---@field last_token Token?
 ---@field _peeked Token?
+---@field _last_read Token? the last token that `read_at` read
 ---@field _last_line integer
 local Lexer = {}
 Lexer.__index = Lexer
@@ -460,6 +469,7 @@ function Lexer.new(source)
     pos = 1,
     last_token = nil,
     _peeked = nil,
+    _last_read = nil,
     _last_line = 1,
   }, Lexer)
 end
@@ -470,10 +480,10 @@ end
 function Lexer:position(offset)
   local starts = self.line_starts
   local line = self._last_line
-  while line > 1 and starts[line] > offset do
+  while line > 1 and assert(starts[line]) > offset do
     line = line - 1
   end
-  while line < #starts and starts[line + 1] <= offset do
+  while line < #starts and assert(starts[line + 1]) <= offset do
     line = line + 1
   end
   self._last_line = line
@@ -497,7 +507,8 @@ function Lexer:token(kind, start, stop)
     end_line = end_line,
     end_column = end_column,
     source = self.source,
-    skipped = NO_TRIVIA,
+    leading = NO_TRIVIA,
+    trailing = NO_TRIVIA,
   }, Token)
 end
 
@@ -507,6 +518,17 @@ end
 ---@param pos integer
 ---@return Token
 function Lexer:read_at(pos)
+  -- The token that ends a run of trivia is read again as the next token.
+  local last = self._last_read
+  if last and last.start == pos then return last end
+  last = self:scan_at(pos)
+  self._last_read = last
+  return last
+end
+
+---@param pos integer
+---@return Token
+function Lexer:scan_at(pos)
   local source = self.source
   if pos > #source then return self:token(TokenKind.EOF, #source + 1, #source) end
 
@@ -519,27 +541,45 @@ function Lexer:read_at(pos)
   return self:token(TokenKind.Unexpected, pos, stop)
 end
 
----Read from `pos` past any trivia, gathering it onto the first non-trivia token.
 ---@param pos integer
----@return Token
-function Lexer:read_past_trivia(pos)
+---@return Token[] trivia the trivia tokens from `pos` on
+---@return Token next the first token that is not trivia
+function Lexer:read_trivia(pos)
+  local trivia = {}
   local token = self:read_at(pos)
-  if not TRIVIA[token.kind] then return token end
-
-  local skipped = {}
   while TRIVIA[token.kind] do
-    skipped[#skipped + 1] = token
+    trivia[#trivia + 1] = token
     token = self:read_at(token.stop + 1)
   end
-  token.skipped = skipped
+  return trivia, token
+end
+
+---@param pos integer
+---@return Token[] trivia the trivia tokens from `pos` to the end of its line
+function Lexer:read_trailing(pos)
+  local trivia = {}
+  local token = self:read_at(pos)
+  while TRIVIA[token.kind] and token.kind ~= TokenKind.Newline do
+    trivia[#trivia + 1] = token
+    token = self:read_at(token.stop + 1)
+  end
+  return trivia
+end
+
+---Read the first non-trivia token from `pos` on, with the trivia it owns.
+---@param pos integer
+---@return Token
+function Lexer:read_with_trivia(pos)
+  local leading, token = self:read_trivia(pos)
+  token.leading = leading
+  token.trailing = self:read_trailing(token.stop + 1)
   return token
 end
 
----Return the next non-trivia token without advancing. The returned token owns
----the trivia between the current position and itself.
+---Return the next non-trivia token without advancing.
 ---@return Token
 function Lexer:peek()
-  self._peeked = self._peeked or self:read_past_trivia(self.pos)
+  self._peeked = self._peeked or self:read_with_trivia(self.pos)
   return self._peeked
 end
 
@@ -548,7 +588,7 @@ end
 function Lexer:next()
   local token = self:peek()
   self._peeked = nil
-  self.pos = token.stop + 1
+  self.pos = (token.trailing[#token.trailing] or token).stop + 1
   self.last_token = token
   return token
 end
@@ -560,7 +600,9 @@ end
 ---@field last_token Token?
 
 ---@return LexerState
-function Lexer:save() return { pos = self.pos, peeked = self._peeked, last_token = self.last_token } end
+function Lexer:save()
+  return { pos = self.pos, peeked = self._peeked, last_token = self.last_token }
+end
 
 ---@param state LexerState
 ---@return nil

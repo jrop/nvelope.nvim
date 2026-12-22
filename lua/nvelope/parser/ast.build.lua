@@ -38,7 +38,7 @@ local NODES = {
   {
     kind = 'Chunk',
     doc = [[
-`eof` is the end-of-file token. Its `skipped` list holds any comments after
+`eof` is the end-of-file token. Its `leading` list holds any comments below
 the last statement, and it ends the chunk's span.]],
     fields = { { 'body', 'Block' }, { 'eof', 'Token' } },
   },
@@ -540,7 +540,7 @@ local function emit_constructor(node, fields)
   emit(('function M.%s(fields, anchor)'):format(node.kind))
   emit(('  local first = %s'):format(first))
   emit(("  if not first then return empty(fields, '%s', anchor) end"):format(node.kind))
-  emit(("  return finish(fields, '%s', first, %s)"):format(node.kind, last))
+  emit(("  return finish(fields, '%s', first, %s or first)"):format(node.kind, last))
   emit 'end'
   emit ''
 end
@@ -635,7 +635,7 @@ emit '---@field end_column integer'
 emit ''
 
 for _, node in ipairs(NODES) do
-  emit_classes(node, fields_of[node.kind])
+  emit_classes(node, assert(fields_of[node.kind]))
 end
 
 for _, group in ipairs(GROUPS) do
@@ -736,7 +736,7 @@ end
 ]]
 
 for _, node in ipairs(NODES) do
-  emit_constructor(node, fields_of[node.kind])
+  emit_constructor(node, assert(fields_of[node.kind]))
 end
 
 emit [[
@@ -747,7 +747,7 @@ emit [[
 emit '---@type table<NodeKind, fun(node: any, on_token: fun(token: Token), on_node: fun(node: Node))>'
 emit 'local PARTS = {'
 for _, node in ipairs(NODES) do
-  emit_parts(node, fields_of[node.kind])
+  emit_parts(node, assert(fields_of[node.kind]))
 end
 emit '}'
 emit ''
@@ -776,7 +776,7 @@ emit '---@type table<NodeKind, NodeField[]>'
 emit 'M.fields = {'
 for _, node in ipairs(NODES) do
   emit(('  %s = {'):format(node.kind))
-  for _, field in ipairs(fields_of[node.kind]) do
+  for _, field in ipairs(assert(fields_of[node.kind])) do
     emit(
       ("    { name = '%s', role = '%s', list = %s },"):format(
         field.name,

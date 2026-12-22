@@ -87,20 +87,17 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.json'] = vim.json.encode { storage = 'zip', dependencies = {} } },
-        "nvelope.json: .storage: expected nvelope.deps.Storage ('bundle'|'fs'), got \"zip\""
+        "nvelope.json: .storage: expected 'bundle'|'fs', got \"zip\""
       )
     end
   )
 
-  it(
-    'rejects an fs lock entry that records no files',
-    function()
-      rejects({
-        ['nvelope.json'] = manifest 'me/dep@v1.0.0',
-        ['nvelope.lock.json'] = lock { entry = { storage = 'fs' } },
-      }, 'A bundle records sha256, and fs storage records files')
-    end
-  )
+  it('rejects an fs lock entry that records no files', function()
+    rejects({
+      ['nvelope.json'] = manifest 'me/dep@v1.0.0',
+      ['nvelope.lock.json'] = lock { entry = { storage = 'fs' } },
+    }, 'A bundle records sha256, and fs storage records files')
+  end)
 
   it('reports only the object form for a bad object entry', function()
     local proc = cli {
@@ -120,27 +117,25 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.json'] = manifest(42) },
-        'nvelope.json: .dependencies.dep: expected nvelope.deps.ManifestDependency '
-          .. '(string|nvelope.deps.DependencyObject), got 42'
+        'nvelope.json: .dependencies.dep: expected string|nvelope.deps.DependencyObject, got 42'
       )
     end
   )
 
-  it(
-    'rejects an alias listed as both a dependency and a dev dependency',
-    function()
-      rejects({
-        ['nvelope.json'] = vim.json.encode {
-          dependencies = { dep = 'me/dep' },
-          dev_dependencies = { dep = 'me/dep' },
-        },
-      }, 'An alias is listed in dependencies or dev_dependencies, not both')
-    end
-  )
+  it('rejects an alias listed as both a dependency and a dev dependency', function()
+    rejects({
+      ['nvelope.json'] = vim.json.encode {
+        dependencies = { dep = 'me/dep' },
+        dev_dependencies = { dep = 'me/dep' },
+      },
+    }, 'An alias is listed in dependencies or dev_dependencies, not both')
+  end)
 
   it(
     'treats a null field as absent',
-    function() rejects({ ['nvelope.json'] = '{"dependencies": null}' }, 'dep is not a dependency') end
+    function()
+      rejects({ ['nvelope.json'] = '{"dependencies": null}' }, 'dep is not a dependency')
+    end
   )
 
   it(
@@ -158,7 +153,7 @@ describe('project files', function()
     function()
       rejects(
         { ['nvelope.lock.json'] = lock { entry = { kind = 'commit' } } },
-        "nvelope.lock.json: .dependencies.dep.kind: expected nvelope.git.RefKind ('tag'|'branch'|'rev'), got \"commit\""
+        "nvelope.lock.json: .dependencies.dep.kind: expected 'tag'|'branch'|'rev', got \"commit\""
       )
     end
   )

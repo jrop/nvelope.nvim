@@ -10,11 +10,17 @@ local Lexer, TokenKind = M.Lexer, M.TokenKind
 ---@return Token
 local function read(source, pos) return Lexer.new(source):read_at(pos) end
 
+---@param tokens Token[]
+---@return string[]
+local function kinds_of(tokens)
+  return vim.tbl_map(function(token) return token.kind end, tokens)
+end
+
 describe('Lexer:read_at', function()
   it('reads one token without skipping trivia', function()
     assert.equal(read('  name', 1).kind, TokenKind.Whitespace)
     assert.equal(read('  name', 3).kind, TokenKind.Name)
-    assert.equal(#read('  name', 3).skipped, 0)
+    assert.equal(#read('  name', 3).leading, 0)
   end)
 
   it('emits EOF at the end of the source', function()
@@ -50,18 +56,33 @@ describe('Lexer:read_at', function()
 end)
 
 describe('Lexer:peek and :next', function()
-  it('gathers skipped trivia onto the returned token', function()
+  it('gathers the trivia before a token as its leading trivia', function()
     local lexer = Lexer.new '  -- lead\n  local'
     local token = lexer:peek()
     assert.equal(token.kind, TokenKind.Local)
-    ---@type any[]
-    local skipped = token.skipped
-    assert.equal(#skipped, 3)
-    assert.equal(skipped[1].kind, TokenKind.Whitespace)
-    assert.equal(skipped[2].kind, TokenKind.Comment)
-    assert.equal(skipped[3].kind, TokenKind.Whitespace)
+    assert.deep_equal(kinds_of(token.leading), {
+      TokenKind.Whitespace,
+      TokenKind.Comment,
+      TokenKind.Newline,
+      TokenKind.Whitespace,
+    })
     assert.equal(token.line, 2)
     assert.equal(token.column, 3)
+  end)
+
+  it('splits the trivia between two tokens at the first line break', function()
+    --- @param trivia Token[]
+    --- @return string[]
+    local function texts(trivia)
+      return vim.tbl_map(function(token) return token.text end, trivia)
+    end
+    local lexer = Lexer.new 'a, -- note\r\n\n  b --[[x]] c'
+    lexer:next()
+    local comma, b, c = lexer:next(), lexer:next(), lexer:next()
+    assert.deep_equal(texts(comma.trailing), { ' ', '-- note' })
+    assert.deep_equal(texts(b.leading), { '\r\n', '\n', '  ' })
+    assert.deep_equal(texts(b.trailing), { ' ', '--[[x]]', ' ' })
+    assert.deep_equal(texts(c.leading), {})
   end)
 
   it('returns the same token from repeated peeks', function()
@@ -71,12 +92,13 @@ describe('Lexer:peek and :next', function()
     assert.equal(lexer:peek().text, 'rest')
   end)
 
-  it('attaches trailing trivia to EOF', function()
+  it('leaves the last line break to EOF', function()
     local lexer = Lexer.new 'name -- tail\n'
-    lexer:next()
+    local name = lexer:next()
     local eof = lexer:next()
     assert.equal(eof.kind, TokenKind.EOF)
-    assert.equal(#eof.skipped, 3)
+    assert.equal(#name.trailing, 2)
+    assert.equal(#eof.leading, 1)
   end)
 
   it('tracks line and column across CRLF', function()
@@ -296,25 +318,19 @@ describe('Lexer file headers', function()
   it('skips a shebang line', function()
     local token = Lexer.new('#!/usr/bin/env luajit\nreturn 1'):next()
     assert.equal(token.kind, TokenKind.Return)
-    ---@type any[]
-    local skipped = token.skipped
-    assert.equal(skipped[1].kind, TokenKind.Shebang)
+    assert.equal(kinds_of(token.leading)[1], TokenKind.Shebang)
   end)
 
   it('skips a UTF-8 BOM', function()
     local token = Lexer.new('\239\187\191return 1'):next()
     assert.equal(token.kind, TokenKind.Return)
-    ---@type any[]
-    local skipped = token.skipped
-    assert.equal(skipped[1].kind, TokenKind.Bom)
+    assert.equal(kinds_of(token.leading)[1], TokenKind.Bom)
   end)
 
   it('skips a line directive', function()
     local token = Lexer.new('# 42 "foo.lua"\nreturn 1'):next()
     assert.equal(token.kind, TokenKind.Return)
-    ---@type any[]
-    local skipped = token.skipped
-    assert.equal(skipped[1].kind, TokenKind.LineDirective)
+    assert.equal(kinds_of(token.leading)[1], TokenKind.LineDirective)
   end)
 
   it('leaves an ordinary length operator alone', function()

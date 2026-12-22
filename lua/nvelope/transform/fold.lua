@@ -21,11 +21,11 @@ local function is_literal(node)
     return true
   end
   if kind == 'OperatorExpr' then
-    local op = node --[[@as OperatorExpr]]
+    local op = node
     return op.left == nil and op.op == '-' and op.right ~= nil and op.right.kind == 'NumberExpr'
   end
   if kind ~= 'TableExpr' then return false end
-  local fields = (node --[[@as TableExpr]]).fields
+  local fields = node.fields
   for _, field in ipairs(fields) do
     local key = field.key
     if field.style == 'indexed' and not (key and is_literal(key)) then return false end
@@ -43,7 +43,7 @@ function M.constant(src)
   local body = result.ast.body.body
   local statement = body[1]
   if #body ~= 1 or not statement or statement.kind ~= 'ReturnStmt' then return nil end
-  local values = (statement --[[@as ReturnStmt]]).values
+  local values = statement.values
   if #values ~= 1 or values[1].kind ~= 'TableExpr' or not is_literal(values[1]) then return nil end
   local chunk = assert(loadstring(src))
   setfenv(chunk, {})
@@ -66,14 +66,13 @@ local function bindings(tree)
   local found = {}
   parser.visit(tree.chunk, {
     LocalStmt = function(node)
-      local call, callee = syntax.plain_call(node.values[1])
-      if #node.names ~= 1 or callee ~= 'require' then return nil end
-      ---@cast call -?
-      local arg = (call.arguments --[[@as Expression[] ]])[1]
-      if not arg or arg.kind ~= 'StringExpr' then return nil end
-      local known, module = tree:literal(arg)
-      local fields = known and type(module) == 'string' and tree.build.constants[module]
-      if fields then found[node.names[1].name.text] = { module = module, fields = fields } end
+      local name, value = node.names[1], node.values[1]
+      if not name or not value or #node.names > 1 then return nil end
+      local loaded = tree:requires()[value]
+      if not loaded or loaded.passed then return nil end
+      local module = loaded.module
+      local fields = module and tree.build.constants[module]
+      if fields then found[name.name.text] = { module = module, fields = fields } end
       return nil
     end,
   })
@@ -89,7 +88,7 @@ function M.pass(tree)
   local replacements = {}
   parser.visit(tree.chunk, {
     OperatorExpr = function(node)
-      local read = node --[[@as OperatorExpr]]
+      local read = node
       if read.op ~= '.' or read.arguments then return nil end
       local binding = found[syntax.name_of(read.left) or '']
       local field = syntax.name_of(read.right)

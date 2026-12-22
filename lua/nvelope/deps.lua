@@ -7,7 +7,7 @@ local bundle = require 'nvelope.bundle'
 local files = require 'nvelope.files'
 local git = require 'nvelope.git'
 local registry = require 'nvelope.registry'
-local types = require 'nvelope.vendor.nvl.types'
+local types = require 'nvelope.checks'
 local version = require 'nvelope.version'
 local virtual = require 'nvelope.virtual'
 
@@ -211,7 +211,9 @@ end
 
 --- @param dep nvelope.deps.Dependency | nvelope.deps.LockEntry
 --- @return nvelope.bundle.BuildSettings
-local function settings(dep) return { entry = dep.entry, root = dep.root, exclude = dep.exclude } end
+local function settings(dep)
+  return { entry = dep.entry, root = dep.root, exclude = dep.exclude }
+end
 
 --- @param dep nvelope.deps.Dependency
 --- @return nvelope.deps.ManifestDependency
@@ -565,14 +567,15 @@ local function gitignore_of(name) return registry_of(name) .. '/.gitignore' end
 
 --- Dev dependencies are only for developing the project, so git ignores their
 --- files, and `install` restores them in a fresh clone. Generated virtual
---- modules are also only for development. The list sits in `vendor/`, which
---- nvelope owns, so it never touches the project's own ignores.
+--- modules stay out of the list: the source requires them at run time, so a
+--- fresh clone needs them committed. The list sits in `vendor/`, which nvelope
+--- owns, so it never touches the project's own ignores.
 --- @param project nvelope.deps.Project
 --- @return string
 local function gitignore(project)
   local name = project_name(project)
   local paths = dev_only(name, project.manifest, project.lock)
-  local lines = { '# Written by `nvl install`: the files only development uses.', '/nvl/' }
+  local lines = { '# Written by `nvl install`: the files only development uses.' }
   for _, path in ipairs(paths) do
     lines[#lines + 1] = path:sub(#registry_of(name) + 1)
   end
@@ -859,19 +862,19 @@ local function strays(project, override_files)
   local kept = vim.tbl_extend(
     'keep',
     locked_files(project.lock, vim.tbl_keys(project.lock.dependencies)),
-    override_files,
-    virtual.dev_files(name)
+    override_files
   )
+  for _, kind in ipairs(virtual.NAMES) do
+    kept[virtual.dev_path(name, kind)] = true
+  end
   kept[gitignore_of(name)] = true
   for alias in pairs(project.lock.dependencies) do
     kept[vendored_path(name, alias)] = true
   end
   local found = {}
-  for rel, type in
-    vim.fs.dir(vendor_dir, {
-      depth = math.huge --[[@as integer]],
-    })
-  do
+  for rel, type in vim.fs.dir(vendor_dir, {
+    depth = math.huge --[[@as integer]],
+  }) do
     local path = vendor_dir .. '/' .. rel
     if type ~= 'directory' and not kept[path] then found[#found + 1] = path end
   end
@@ -885,7 +888,8 @@ end
 --- @return string[]
 function M.strays()
   if
-    not vim.uv.fs_stat(project_file(nil, MANIFEST)) and not vim.uv.fs_stat(project_file(nil, LOCK))
+    not vim.uv.fs_stat(project_file(nil, MANIFEST))
+    and not vim.uv.fs_stat(project_file(nil, LOCK))
   then
     return {}
   end
@@ -930,6 +934,18 @@ local function affected_by_override(project, dep, entry)
     if project.overrides[canonical_url(node.source)] then return true end
   end
   return false
+end
+
+--- The virtual modules' development files that differ from what `install`
+--- would write.
+--- @param project nvelope.deps.Project
+--- @return string[] paths sorted
+local function stale_dev_files(project)
+  local contents = virtual.dev_files(project_name(project))
+  return vim.tbl_filter(
+    function(path) return files.read(path) ~= contents[path] end,
+    sorted_keys(contents)
+  )
 end
 
 --- Write each virtual module's development file that differs from its file.
@@ -1237,6 +1253,23 @@ function M.outdated()
   return lines
 end
 
+--- A fresh clone lacks the git-ignored dev dependencies until `install`.
+--- @param project nvelope.deps.Project
+--- @param alias string
+--- @return boolean
+local function is_vendored(project, alias)
+  return vim.uv.fs_stat(vendored_path(project_name(project), alias)) ~= nil
+end
+
+--- @return string[] aliases the manifest's dependencies without a vendored file, sorted
+function M.missing()
+  local project = load_project()
+  return vim.tbl_filter(
+    function(alias) return not is_vendored(project, alias) end,
+    sorted_keys(dependencies(project.manifest))
+  )
+end
+
 --- The tree of vendored dependencies, read from the lock alone, one line per
 --- dependency, as `npm ls` prints it. A dependency whose files another one
 --- already holds is labeled `deduped`, and its children are not repeated.
@@ -1266,8 +1299,7 @@ function M.ls()
       local fs = shared and node.storage == 'fs'
       local deduped = fs and seen[key]
       if fs then seen[key] = true end
-      -- A fresh clone lacks the git-ignored dev dependencies until `install`.
-      local missing = path == '' and not files.read(vendored_path(project_name(project), alias))
+      local missing = path == '' and not is_vendored(project, alias)
       lines[#lines + 1] = ('%s%s %s@%s%s%s%s'):format(
         indent,
         last and '└──' or '├──',
@@ -1359,6 +1391,9 @@ function M.sync(opts)
     end
     for _, path in ipairs(strays(project, {})) do
       would[#would + 1] = 'would delete ' .. path
+    end
+    for _, path in ipairs(stale_dev_files(project)) do
+      would[#would + 1] = 'would rewrite ' .. path
     end
     local ignores = gitignore_of(project_name(project))
     if files.read(ignores) ~= gitignore(project) then

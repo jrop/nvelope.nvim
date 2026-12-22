@@ -6,8 +6,9 @@ local TokenKind = {
   EOF = 'EOF',
 
   -- Trivia. `Lexer:read_at` never skips these; `Lexer:peek`/`Lexer:next`
-  -- collect them into the next token's `skipped` list.
+  -- share them out between a token's `leading` and `trailing` lists.
   Whitespace = 'Whitespace',
+  Newline = 'Newline',
   Comment = 'Comment',
   LongComment = 'LongComment',
   Bom = 'Bom',
@@ -105,6 +106,7 @@ local TokenKind = {
 ---@type table<string, boolean>
 local TRIVIA = {
   [TokenKind.Whitespace] = true,
+  [TokenKind.Newline] = true,
   [TokenKind.Comment] = true,
   [TokenKind.LongComment] = true,
   [TokenKind.Bom] = true,
@@ -116,6 +118,10 @@ local TRIVIA = {
 ---offsets, while `end_line`/`end_column` name the position just past `stop`.
 ---EOF is the empty span at `#source + 1`. The lexer builds tokens, because only
 ---it knows where the source's lines start.
+---
+---Every trivia token between two tokens belongs to exactly one of them: up to the
+---first line break it is `trailing` trivia of the earlier one, and from that line
+---break on it is `leading` trivia of the later one.
 ---@class Token
 ---@field kind TokenKind
 ---@field start integer
@@ -126,13 +132,14 @@ local TRIVIA = {
 ---@field end_column integer
 ---@field text string
 ---@field source string
----@field skipped Token[]
+---@field leading Token[]
+---@field trailing Token[]
 local Token = {}
 
 ---@param key string
 ---@return any
 function Token:__index(key)
-  if key ~= 'text' then return Token[key] end
+  if key ~= 'text' then return rawget(Token, key) end
   local text = rawget(self, 'source'):sub(rawget(self, 'start'), rawget(self, 'stop'))
   rawset(self, 'text', text)
   return text

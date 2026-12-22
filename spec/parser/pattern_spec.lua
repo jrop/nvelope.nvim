@@ -6,14 +6,17 @@ local M = require 'nvelope.parser'
 
 ---@param source string
 ---@param pattern_text string
----@return { node: string, captures: table<string, string> }[]
+---@return { node: string, captures: table<string, string|string[]> }[]
 local function find(source, pattern_text)
-  local found = {}
+  local found = {} ---@type { node: string, captures: table<string, string|string[]> }[]
   for _, match in ipairs(M.pattern(pattern_text):find(M.parse(source).ast)) do
     local captures = {}
     for name, captured in pairs(match.captures) do
       captures[name] = captured.kind and source:sub(captured.start, captured.stop)
-        or vim.tbl_map(function(node) return source:sub(node.start, node.stop) end, captured)
+        or vim.tbl_map(
+          function(node) return source:sub(node.start, node.stop) end,
+          captured --[[@as Node[] ]]
+        )
     end
     found[#found + 1] =
       { node = source:sub(match.node.start, match.node.stop), captures = captures }
@@ -76,16 +79,13 @@ describe('pattern', function()
     assert.raises(function() M.pattern 'a = 1 b = 2' end, 'expected one expression or statement')
   end)
 
-  it(
-    'lets a list placeholder match any number of items, capturing them as a list',
-    function()
-      assert.deep_equal(find('f()\nf(1)\nf(1, g(2))', 'f($$$ARGS)'), {
-        { node = 'f()', captures = { ARGS = {} } },
-        { node = 'f(1)', captures = { ARGS = { '1' } } },
-        { node = 'f(1, g(2))', captures = { ARGS = { '1', 'g(2)' } } },
-      })
-    end
-  )
+  it('lets a list placeholder match any number of items, capturing them as a list', function()
+    assert.deep_equal(find('f()\nf(1)\nf(1, g(2))', 'f($$$ARGS)'), {
+      { node = 'f()', captures = { ARGS = {} } },
+      { node = 'f(1)', captures = { ARGS = { '1' } } },
+      { node = 'f(1, g(2))', captures = { ARGS = { '1', 'g(2)' } } },
+    })
+  end)
 
   it('lets a list placeholder stand for the statements of a block', function()
     local source = 'if a then f() g() end\nlocal h = function(x, y) return x end'

@@ -1,0 +1,1169 @@
+local Test = require 'nvelope.vendor.test'
+local check = require 'nvelope.check'
+local h = require 'spec.helpers'
+local describe, it, after_each = Test.describe, Test.it, Test.after_each
+local assert = Test.assert
+
+after_each(h.remove_created)
+
+local TYPES = [[
+--- @class demo.Circle
+--- @field kind 'circle'
+--- @field radius number
+
+--- @class demo.Square
+--- @field kind 'square'
+--- @field side number
+--- @field label? string
+
+--- @alias demo.Shape demo.Circle|demo.Square
+
+--- @class demo.Node
+--- @field name string
+--- @field next? demo.Node
+return {}
+]]
+
+--- Checks `source`, whose lines name in `-- expect: <code>` what they must report.
+--- @param source string
+--- @param others? table<string, string>
+local function expects(source, others)
+  local files = { ['lua/demo/types.lua'] = TYPES, ['lua/demo/init.lua'] = source }
+  local project = h.fixture(vim.tbl_extend('force', files, others or {}))
+  local wanted, got = {}, {}
+  local number = 0
+  for line in (source .. '\n'):gmatch '(.-)\n' do
+    number = number + 1
+    local codes = line:match '%-%- expect: ([%a%-, ]+)$' or ''
+    for code in codes:gmatch '[%a%-]+' do
+      wanted[#wanted + 1] = number .. ': ' .. code
+    end
+  end
+  for _, finding in ipairs((check.check(project))) do
+    got[#got + 1] = finding.line .. ': ' .. finding.code
+  end
+  table.sort(wanted)
+  table.sort(got)
+  assert.deep_equal(got, wanted)
+end
+
+describe('check: library values', function()
+  it('takes decoded JSON for unknown until it is tested', function() expects [==[
+local value = vim.json.decode '{}'
+print(value.name) -- expect: need-check-unknown
+if type(value) == 'string' then print(value:upper()) end
+return vim.json.encode { 1 }
+]==] end)
+
+  it('checks the arguments of a constant format', function() expects [==[
+--- @param name string
+--- @param count integer?
+--- @param ... any
+return function(name, count, ...)
+  print(('%s has %5.2f%%'):format(name, 1), string.format('%q %c', name, 65))
+  print(('%s'):format(nil), ('%-5s %p'):format({}, {}), ('%d %d'):format(...))
+  print(('%d'):format(name)) -- expect: param-type-mismatch
+  print(('%d'):format(count)) -- expect: param-type-mismatch
+  print(string.format('%q', count)) -- expect: param-type-mismatch
+  print(('%s %s'):format(name)) -- expect: missing-parameter
+  print(('%s'):format(name, name)) -- expect: redundant-parameter
+  print(('%y'):format(name)) -- expect: invalid-format
+  print(name:format(1, 2))
+end
+]==] end)
+end)
+
+describe('check: what a call puts in its arguments', function()
+  it('reports a list that a function may put another type in', function() expects [==[
+--- @param list (string|integer)[]
+local function add(list) list[#list + 1] = 1 end
+--- @param list (string|integer)[]
+local function insert(list) table.insert(list, 1) end
+--- @param list (string|integer)[]
+local function pass_on(list) add(list) end
+--- @param list (string|integer)[]
+local function show(list) print(list[1]) end
+--- @param list (string|integer)[]
+local function add_text(list) list[#list + 1] = 'a' end
+--- @param names string[]
+return function(names)
+  show(names)
+  add_text(names)
+  add(names) -- expect: param-type-mismatch
+  insert(names) -- expect: param-type-mismatch
+  pass_on(names) -- expect: param-type-mismatch
+end
+]==] end)
+
+  it('takes a function without a known body to put in what its type allows', function() expects [==[
+--- @param names string[]
+--- @param ages table<string, integer>
+--- @param user { name: string }
+--- @param visit fun(list: (string|integer)[])
+--- @param visit_map fun(map: table<string, string|integer>)
+--- @param visit_user fun(user: { name: string|integer })
+return function(names, ages, user, visit, visit_map, visit_user)
+  visit(names) -- expect: param-type-mismatch
+  visit_map(ages) -- expect: param-type-mismatch
+  visit_user(user) -- expect: param-type-mismatch
+end
+]==] end)
+
+  it(
+    'accepts a table for a function without a known body when the types agree',
+    function() expects [==[
+--- @param names string[]
+--- @param node demo.Node
+--- @param same fun(list: string[], node: demo.Node)
+--- @param either fun(list: string[]|(string|integer)[])
+--- @param anything fun(list: any[])
+--- @param generic fun<T>(list: T[]): T
+return function(names, node, same, either, anything, generic)
+  same(names, node)
+  either(names)
+  anything(names)
+  return generic(names)
+end
+]==] end
+  )
+
+  it('counts what a callback may put in a parameter of its caller', function() expects [==[
+--- @param list (string|integer)[]
+--- @param visit fun(list: (string|integer)[])
+local function pass_on(list, visit) visit(list) end
+--- @param names string[]
+return function(names)
+  pass_on(names, function(list) print(#list) end) -- expect: param-type-mismatch
+end
+]==] end)
+
+  it('checks what the library puts in a list', function() expects [==[
+--- @param names string[]
+--- @param maybe string?
+return function(names, maybe)
+  table.insert(names, 'a')
+  table.insert(names, 1) -- expect: param-type-mismatch
+  table.insert(names, 1, 'a')
+  table.insert(names, 1, 2) -- expect: param-type-mismatch
+  vim.list_extend(names, { 'a' })
+  vim.list_extend(names, { 1 }) -- expect: param-type-mismatch
+  local mixed = { 'a' }
+  table.insert(mixed, 1)
+  table.insert(mixed, maybe)
+  return mixed
+end
+]==] end)
+
+  it('widens a list without a declared type', function() expects [==[
+--- @param list (string|integer)[]
+local function add(list) list[#list + 1] = 1 end
+local names = { 'a' }
+add(names)
+local first = names[1] --- @type string -- expect: assign-type-mismatch
+return first
+]==] end)
+
+  it('reports a map and a field that a function may put another type in', function() expects [==[
+--- @param map table<string, string|integer>
+--- @param key string
+local function set(map, key) map[key] = 1 end
+--- @param opts { name: string|integer }
+local function rename(opts) opts.name = 1 end
+--- @param map table<string, string>
+--- @param opts { name: string }
+return function(map, opts)
+  set(map, 'a') -- expect: param-type-mismatch
+  rename(opts) -- expect: param-type-mismatch
+end
+]==] end)
+end)
+
+describe('check: Readonly', function()
+  it('reads like the type inside it, and reports writes', function() expects [==[
+--- @param names Readonly<string[]>
+--- @param node Readonly<demo.Node>?
+return function(names, node)
+  for _, name in ipairs(names) do print(name:upper()) end
+  if node then
+    print(node.name:upper(), #names)
+    node.name = 'b' -- expect: readonly
+  end
+  names[1] = 'a' -- expect: readonly
+  names[#names + 1] = 'a' -- expect: readonly
+  table.insert(names, 'a') -- expect: param-type-mismatch
+  table.remove(names) -- expect: param-type-mismatch
+  table.sort(names) -- expect: param-type-mismatch
+end
+]==] end)
+
+  it('takes a table with a narrower type, also from a callback', function() expects [==[
+--- @param names string[]
+--- @param show fun(list: Readonly<(string|integer)[]>)
+--- @param change fun(list: string[])
+--- @param fixed Readonly<string[]>
+return function(names, show, change, fixed)
+  show(names)
+  show(fixed)
+  change(names)
+  change(fixed) -- expect: param-type-mismatch
+end
+]==] end)
+
+  it('goes only to functions that leave the table alone', function() expects [==[
+--- @param list string[]
+local function show(list) print(list[1], table.concat(list), vim.inspect(list)) end
+--- @param list string[]
+local function pop(list) table.remove(list) end
+--- @param list string[]
+local function clear(list) list[#list] = nil end
+--- @param list string[]
+local function pass_on(list) clear(list) end
+--- @param list string[]
+--- @param visit fun(list: string[])
+local function give_away(list, visit) visit(list) end
+--- @param list any[]
+--- @param value any
+local function add(list, value) list[#list + 1] = value end
+--- @param names Readonly<string[]>
+--- @param visit fun(list: string[])
+return function(names, visit)
+  show(names)
+  pop(names) -- expect: param-type-mismatch
+  pass_on(names) -- expect: param-type-mismatch
+  give_away(names, visit) -- expect: param-type-mismatch
+  add(names, 'a') -- expect: param-type-mismatch
+end
+]==] end)
+
+  it('counts what a method or a later callback writes', function() expects [==[
+--- @class demo.Stack
+--- @field items string[]
+local Stack = {}
+Stack.__index = Stack
+--- @param item string
+function Stack:replace(item) self.items = { item } end
+--- @return integer
+function Stack:size() return #self.items end
+--- @param list string[]
+local function later(list)
+  vim.schedule(function() list[#list + 1] = 'a' end)
+end
+--- @param stack Readonly<demo.Stack>
+--- @param names Readonly<string[]>
+return function(stack, names)
+  print(stack:size(), vim.iter(names):totable())
+  stack:replace 'a' -- expect: param-type-mismatch
+  later(names) -- expect: param-type-mismatch
+end
+]==] end)
+
+  it('does not go to a function that keeps the table under a writable type', function() expects [==[
+local kept = {} --- @type { list?: string[] }
+--- @param list string[]
+local function store(list) kept.list = list end
+--- @param list string[]
+local function rename(list)
+  local other = list or {}
+  other[1] = 'a'
+end
+--- @param list string[]
+local function same(list) return list end
+--- @param list string[]
+local function wrap(list) return { items = list } end
+--- @param list Readonly<string[]>
+local function same_readonly(list) return list end
+--- @param list string[]
+local function first(list) return list[1] end
+--- @param names Readonly<string[]>
+return function(names)
+  store(names) -- expect: param-type-mismatch
+  rename(names) -- expect: param-type-mismatch
+  same(names) -- expect: param-type-mismatch
+  wrap(names) -- expect: param-type-mismatch
+  print(same_readonly(names), first(names))
+end
+]==] end)
+
+  it('covers the tables inside', function() expects [==[
+--- @class demo.Tree
+--- @field name string
+--- @field kids demo.Tree[]
+--- @param rows Readonly<string[][]>
+--- @param by_name Readonly<table<string, string[]>>
+--- @param tree Readonly<demo.Tree>
+--- @return string[]?
+return function(rows, by_name, tree)
+  for _, row in ipairs(rows) do
+    row[1] = 'a' -- expect: readonly
+  end
+  for _, row in pairs(by_name) do
+    table.insert(row, 'a') -- expect: param-type-mismatch
+  end
+  local kid = tree.kids[1]
+  if kid then
+    print(kid.name, #kid.kids)
+    kid.name = 'b' -- expect: readonly
+    kid.kids[1] = nil -- expect: readonly
+  end
+  tree.kids[2] = tree -- expect: readonly
+  return rows[1] -- expect: return-type-mismatch
+end
+]==] end)
+
+  it('takes a table with a narrower type inside', function() expects [==[
+--- @param rows string[][]
+--- @param marked Readonly<string[]>[]
+--- @param show fun(rows: Readonly<(string|integer)[][]>)
+--- @param change fun(rows: (string|integer)[][])
+return function(rows, marked, show, change)
+  show(rows)
+  show(marked)
+  change(rows) -- expect: param-type-mismatch
+end
+]==] end)
+
+  it('goes only to functions that leave the tables inside alone', function() expects [==[
+local last = {} --- @type string[]
+local cache = {}
+--- @param rows string[][]
+local function show(rows)
+  for _, row in ipairs(rows) do print(row[1]) end
+end
+--- @param rows string[][]
+local function direct(rows)
+  if rows[1] then rows[1][1] = 'a' end
+end
+--- @param rows string[][]
+local function by_loop(rows)
+  for _, row in ipairs(rows) do table.sort(row) end
+end
+--- @param row string[]
+local function clear(row) row[#row] = nil end
+--- @param rows string[][]
+local function by_helper(rows) vim.iter(rows):each(function(row) print(row) end); clear(rows[1] or {}) end
+--- @param rows string[][]
+local function store(rows) last = rows[1] or {} end
+--- @param rows string[][]
+local function store_in_field(rows) cache.rows = rows end
+--- @param rows string[][]
+local function first(rows) return rows[1] end
+--- @param rows string[][]
+--- @return integer
+local function count(rows) return #rows + (rows[2] and count(rows) or 0) end
+--- @param rows Readonly<string[][]>
+return function(rows)
+  show(rows)
+  direct(rows) -- expect: param-type-mismatch
+  by_loop(rows) -- expect: param-type-mismatch
+  by_helper(rows) -- expect: param-type-mismatch
+  store(rows) -- expect: param-type-mismatch
+  store_in_field(rows) -- expect: param-type-mismatch
+  first(rows) -- expect: param-type-mismatch
+  store_in_field({ { 'a' } })
+  if cache.rows and cache.rows[1] then cache.rows[1][1] = 'a' end
+  return last, count(rows)
+end
+]==] end)
+
+  it('stays read-only under another name', function() expects [==[
+local M = {}
+--- @param names Readonly<string[]>
+--- @return string[]
+function M.same(names)
+  local list = names
+  list[1] = 'a' -- expect: readonly
+  local open = names --- @type string[] -- expect: assign-type-mismatch
+  open[1] = 'a'
+  return names -- expect: return-type-mismatch
+end
+--- @param names string[]
+function M.closed(names)
+  local list = names --- @type Readonly<string[]>
+  list[1] = 'a' -- expect: readonly
+  list = names
+  list[1] = 'a' -- expect: readonly
+  names[1] = 'a'
+end
+return M
+]==] end)
+
+  it('ends at a copy, and works with type parameters', function() expects [==[
+local M = {}
+--- @generic T
+--- @param list Readonly<T[]>
+--- @return Readonly<T>?
+function M.last(list) return list[#list] end
+--- @generic T
+--- @param value Readonly<T>
+--- @param visit fun(value: Readonly<T>)
+function M.with(value, visit) visit(value) end
+--- @param names Readonly<string[]>
+--- @return integer
+function M.use(names)
+  local copy = vim.deepcopy(names)
+  copy[1] = 'a'
+  M.with(names, function(list)
+    list[1] = 'a' -- expect: readonly
+  end)
+  return M.last(names) -- expect: return-type-mismatch
+end
+return M
+]==] end)
+end)
+
+describe('check: casts', function()
+  it(
+    'allows a cast that says more, and reports one that says something else',
+    function() expects [==[
+--- @param value string|integer
+--- @param name string?
+--- @param given any
+return function(value, name, given)
+  local text = value --[[@as string]]
+  local other = value --[[@as string|boolean]] -- expect: cast-type-mismatch
+  local sure = name --[[@as string]]
+  local items = {} --[[@as string[] ]]
+  local anything = value --[[@as any]]
+  return text, other, sure, items, anything, given --[[@as integer]]
+end
+]==] end
+  )
+
+  it('reports a cast that changes nothing', function() expects [==[
+--- @param name string
+return function(name)
+  return name --[[@as string]] -- expect: redundant-cast
+end
+]==] end)
+end)
+
+describe('check: nil', function()
+  it('wants a test before a value that may be nil is used', function() expects [==[
+--- @param node demo.Node?
+return function(node)
+  print(node.name) -- expect: need-check-nil
+end
+]==] end)
+
+  it('knows more after a guard, an early return, an assert and an `and`', function() expects [==[
+local M = {}
+--- @param node demo.Node?
+function M.guard(node) if node then print(node.name) end end
+--- @param node demo.Node?
+function M.early(node)
+  if not node then return end
+  print(node.name)
+end
+--- @param node demo.Node?
+function M.assert(node) assert(node) print(node.name) end
+--- @param node demo.Node?
+function M.both(node) return node and node.next and node.next.name end
+--- @param node demo.Node?
+function M.loop(node) while node do print(node.name) node = node.next end end
+--- @param node demo.Node?
+function M.error(node) if node == nil then error 'none' end return node.name end
+return M
+]==] end)
+
+  it(
+    'treats list items and table values as missing until the code tests them',
+    function() expects [==[
+--- @param list string[]
+--- @param map table<string, demo.Node>
+return function(list, map)
+  print(list[1]:upper()) -- expect: need-check-nil
+  print(map.a.name) -- expect: need-check-nil
+  if map.b then print(map.b.name) end
+  if #list > 0 then print(list[1]:upper(), list[#list]:upper()) end
+  for i = 1, #list do print(list[i]:upper()) end
+  for i = 1, #list do
+    print(list[i + 1]:upper()) -- expect: need-check-nil
+  end
+  for _, item in ipairs(list) do print(item:upper()) end
+end
+]==] end
+  )
+
+  it('follows an index that code computes', function() expects [==[
+local M = {}
+--- @param list string[]
+--- @param i integer
+function M.after(list, i)
+  if not list[i + 1] then return end
+  print(list[i + 1]:upper())
+  i = i + 1
+  print(list[i + 1]:upper()) -- expect: need-check-nil
+end
+--- @param list string[]
+function M.last(list)
+  if #list == 0 then return end
+  local n = #list
+  print(list[n]:upper())
+  table.remove(list)
+  print(list[n]:upper()) -- expect: need-check-nil
+end
+--- @param list string[]
+function M.pushed(list)
+  local n = #list
+  list[#list + 1] = 'x'
+  print(list[#list]:upper())
+  print(list[n]:upper()) -- expect: need-check-nil
+end
+--- @param list string[]
+--- @param i integer
+--- @param j integer
+function M.other(list, i, j)
+  if not list[i + 1] then return end
+  list[j] = nil -- expect: assign-type-mismatch
+  print(list[i + 1]:upper()) -- expect: need-check-nil
+end
+return M
+]==] end)
+
+  it('keeps a row while code fills its cells', function() expects [==[
+local rows = {} --- @type table<integer, table<integer, integer>>
+for i = 1, 3 do
+  rows[i] = {}
+  for j = 1, 3 do
+    rows[i][j] = i + j
+  end
+  print(#rows[i])
+end
+return rows
+]==] end)
+
+  it('reads a field of `value or {}` as one that may be missing', function() expects [==[
+--- @param node demo.Node?
+return function(node)
+  local name = (node or {}).name
+  print(name:upper()) -- expect: need-check-nil
+  if name then print(name:upper()) end
+end
+]==] end)
+
+  it('takes a map from a fixed set of names to have them all', function() expects [==[
+--- @type table<'a'|'b', string>
+local names = { a = 'x', b = 'y' }
+print(names.a:upper())
+return names
+]==] end)
+
+  it('lets a callback see the variable that its own call gives a value', function() expects [==[
+local id
+id = vim.api.nvim_create_autocmd('User', {
+  callback = function() vim.api.nvim_del_autocmd(id --[[@as integer]]) end,
+})
+return id
+]==] end)
+
+  it('forgets what it knew when the value may have changed', function() expects [==[
+local M = {}
+--- @param node demo.Node
+local function clear(node) node.next = nil end
+--- @param node demo.Node
+local function rename(node) node.name = 'x' end
+--- @param node demo.Node
+function M.call(node)
+  if not node.next then return end
+  rename(node)
+  print(node.next.name)
+  clear(node)
+  print(node.next.name) -- expect: need-check-nil
+end
+--- @param a demo.Node
+--- @param b demo.Node
+function M.alias(a, b)
+  if not a.next then return end
+  b.next = nil
+  print(a.next.name) -- expect: need-check-nil
+end
+--- @param node demo.Node
+--- @param callback fun()
+function M.unknown(node, callback)
+  if not node.next then return end
+  callback()
+  print(node.next.name) -- expect: need-check-nil
+end
+--- @param node demo.Node?
+function M.closure(node)
+  if not node then return end
+  local function late() return node.name end -- expect: need-check-nil
+  node = nil
+  return late
+end
+--- @param list string[]
+function M.remove(list)
+  for i = 1, #list do
+    table.remove(list)
+    print(list[i]:upper()) -- expect: need-check-nil
+  end
+end
+return M
+]==] end)
+
+  it('checks the fallback for a function that an older Neovim lacks', function() expects [==[
+--- @param bytes string
+local function send(bytes) return bytes end
+local M = {}
+function M.guard()
+  if vim.api.nvim_buf_set_lines then return end
+  send(1) -- expect: param-type-mismatch
+end
+function M.compared()
+  if vim.api.nvim_buf_set_lines ~= nil then return end
+  send(2) -- expect: param-type-mismatch
+end
+function M.negated()
+  if not vim.api.nvim_buf_set_lines then send(3) end -- expect: param-type-mismatch
+end
+function M.module()
+  if vim.treesitter then return end
+  send(4) -- expect: param-type-mismatch
+end
+return M
+]==] end)
+
+  it('knows that a default is never missing', function() expects [==[
+local DEFAULT = 5
+--- @param ttl integer?
+return function(ttl)
+  local kept = ttl == nil and DEFAULT or ttl
+  return kept + 1
+end
+]==] end)
+
+  it('gives a table behind an `and` or an `or` the type of its parameter', function() expects [==[
+--- @param roles table<string, 'entry'|'library'>
+local function link(roles) return roles end
+--- @param id string?
+return function(id)
+  link(id and { [id] = 'entry' } or {})
+  link(id and { [id] = 'other' } or {}) -- expect: assign-type-mismatch
+end
+]==] end)
+
+  it('gives a function the parameter types of the variable that it fills', function() expects [==[
+local shout --- @type fun(text: string): string
+function shout(text) return text:upper() end
+function shout(text) return #text end -- expect: return-type-mismatch
+return shout
+]==] end)
+
+  it(
+    'defines a method on a class whose variable was cast to be callable too',
+    function() expects [==[
+--- @class Pos
+--- @field row integer
+local Pos = {}
+
+--- @cast Pos Pos & fun(row: integer): Pos
+
+--- @return string
+function Pos.name() return 'pos' end
+
+return Pos.name() .. Pos(1).row + Pos.name -- expect: operand-type-mismatch
+]==] end
+  )
+
+  it('leaves the type of a generic argument behind an `or` to its value', function() expects [==[
+--- @param rows { subrs?: string[] }[]?
+--- @param subrs string[]
+return function(rows, subrs)
+  return vim.tbl_map(function(row) return #(row.subrs or {}) end, rows or { { subrs = subrs } })
+end
+]==] end)
+
+  it('chooses an overload by the value of an argument with an `or`', function() expects [==[
+--- @generic T
+--- @param next fun(state: integer): T
+--- @return T
+--- @overload fun<T>(list: T[]): T
+local function first(next) return next(1) end
+--- @param names string[]?
+return function(names)
+  print(first(names or {}):upper())
+  print(first(names or {}) + 1) -- expect: operand-type-mismatch
+end
+]==] end)
+
+  it('applies a cast that stands above a blank line', function() expects [==[
+--- @param value string?
+return function(value)
+  --- @cast value string
+
+  print(value:upper())
+end
+]==] end)
+
+  it('knows the last item of a list that has a first one', function() expects [==[
+--- @param names string[]
+return function(names)
+  local first = names[1]
+  if not first then return end
+  print(first:upper(), names[#names]:upper())
+  print(names[2]:upper()) -- expect: need-check-nil
+end
+]==] end)
+
+  it('knows the items after those of another list', function() expects [==[
+--- @param given string[]
+--- @param names string[]
+--- @param from integer
+return function(given, names, from)
+  for i = #given + 1, #names do print(names[i]:upper()) end
+  for i = #given, #names do print(names[i]:upper()) end -- expect: need-check-nil
+  for i = from, #names do print(names[i]:upper()) end -- expect: need-check-nil
+end
+]==] end)
+
+  it('keeps a guard in a loop that only assigns tested values', function() expects [==[
+local M = {}
+--- @param node demo.Node?
+function M.kept(node)
+  if not node then return end
+  for _ = 1, 3 do
+    print(node.name)
+    local after = node.next
+    if after then node = after end
+  end
+end
+--- @param node demo.Node?
+function M.lost(node)
+  if not node then return end
+  for _ = 1, 3 do
+    print(node.name) -- expect: need-check-nil
+    node = node.next
+  end
+end
+return M
+]==] end)
+
+  it('keeps what a call and its error say after an `and`', function() expects [==[
+local ok, info = pcall(vim.api.nvim_get_hl, 0, { name = 'Normal' })
+local bg = ok and info and info.bg
+print(bg and bg + 1)
+print(info.bg) -- expect: need-check-unknown
+if ok then print(info.bg) end
+return bg
+]==] end)
+
+  it(
+    'keeps what it knew in a closure over a variable that no longer changes',
+    function() expects [==[
+--- @param node demo.Node?
+return function(node)
+  node = node or { name = 'x' }
+  return function() return node.name end
+end
+]==] end
+  )
+
+  it('links the values that one call returns', function() expects [==[
+local M = {}
+function M.pcall()
+  local ok, value = pcall(function() return 'x' end)
+  if ok then return value:upper() end
+end
+function M.open()
+  local file, err = io.open 'x'
+  if not file then error('cannot open: ' .. err) end
+  return file:read '*a':upper()
+end
+--- @param text string
+function M.match(text)
+  local name, pos = text:match '^(%a+)()'
+  if not name then return end
+  return name:upper(), pos + 1
+end
+function M.callback()
+  vim.uv.fs_stat('x', function(err, stat)
+    if err then return end
+    print(stat.size + 1)
+  end)
+end
+return M
+]==] end)
+end)
+
+describe('check: unions', function()
+  it('narrows a union by its tag', function() expects [==[
+local M = {}
+--- @param shape demo.Shape
+function M.branches(shape)
+  if shape.kind == 'circle' then
+    print(shape.radius + 1)
+    print(shape.side + 1) -- expect: undefined-field
+  else
+    print(shape.side + 1)
+  end
+end
+--- @param shape demo.Shape
+function M.early(shape)
+  if shape.kind ~= 'square' then return shape.radius + 1 end
+  return shape.side + 1
+end
+--- @param shape demo.Shape
+function M.copied(shape)
+  local kind = shape.kind
+  if kind == 'circle' then return shape.radius + 1 end
+  return shape.side + 1
+end
+--- @param shapes demo.Shape[]
+function M.each(shapes)
+  for _, shape in ipairs(shapes) do
+    if shape.kind == 'circle' then print(shape.radius + 1) end
+  end
+end
+--- @param box { shape: demo.Shape }
+function M.nested(box)
+  if box.shape.kind == 'circle' then print(box.shape.radius + 1) end
+end
+--- @param shape demo.Shape
+--- @return number
+function M.all(shape)
+  if shape.kind == 'circle' then
+    return shape.radius
+  elseif shape.kind == 'square' then
+    return shape.side
+  end
+end
+return M
+]==] end)
+
+  it('narrows a union by a field that only some members have', function() expects [==[
+--- @param shape demo.Shape
+return function(shape)
+  if shape.radius then return shape.radius + 1 end
+  return shape.side + 1
+end
+]==] end)
+
+  it('narrows by type(), directly and through a variable', function() expects [==[
+--- @param value string|demo.Node
+return function(value)
+  local kind = type(value)
+  if kind == 'string' then
+    print(value:upper())
+    print(value.name) -- expect: undefined-field
+  end
+  if type(value) == 'table' then return value.name end
+  return value:upper()
+end
+]==] end)
+
+  it('builds the member that a literal tag names', function() expects [==[
+local list = {} --- @type demo.Shape[]
+list[1] = { kind = 'circle', radius = 1 }
+list[2] = { kind = 'circle' } -- expect: missing-fields
+list[3] = { kind = 'square', side = 'x' } -- expect: assign-type-mismatch
+return list
+]==] end)
+end)
+
+describe('check: calls', function()
+  it('checks arguments, their number, and what a function returns', function() expects [==[
+--- @param count integer
+--- @param name? string
+--- @return string
+local function make(count, name)
+  if count > 1 then return count end -- expect: return-type-mismatch
+  return name or 'x'
+end
+make('x') -- expect: param-type-mismatch
+make() -- expect: missing-parameter
+make(1, 'a', 2) -- expect: redundant-parameter
+make(1.5) -- expect: param-type-mismatch
+print(make(1) + 1) -- expect: operand-type-mismatch
+--- @return integer
+return function(x) -- expect: missing-param-type
+  if x then return 1 end
+end -- expect: missing-return
+]==] end)
+
+  it('gives a callback the parameter types that its caller declares', function() expects [==[
+--- @param run fun(node: demo.Node)
+local function each(run) run { name = 'x' } end
+each(function(node)
+  print(node.name)
+  print(node.nope) -- expect: undefined-field
+end)
+return each
+]==] end)
+
+  it('gives a function the parameter types of the field that it fills', function() expects [==[
+--- @type table<string, fun(n: integer): string>
+local handlers = {}
+function handlers.good(n) return ('x'):rep(n) end
+function handlers.bad(n) return n:upper() end -- expect: undefined-field
+--- @class demo.Hooks
+--- @field on_name fun(name: string): integer
+local hooks = {} --- @type demo.Hooks
+function hooks.on_name(name) return #name end
+return { handlers, hooks }
+]==] end)
+
+  it('knows that gsub calls its function with strings', function() expects [==[
+local upper = ('x'):gsub('x', function(char) return char:upper() end)
+local wrong = ('x'):gsub('x', function(char) return char.name end) -- expect: undefined-field
+return { upper, wrong }
+]==] end)
+
+  it('gives a local function the parameter types that its calls pass', function() expects [==[
+local function shout(text) return text:upper() end
+return shout 'x' .. shout 'y'
+]==] end)
+
+  it('does not let unknown values through', function() expects [==[
+--- @param value unknown
+--- @param other unknown
+--- @param want fun(count: integer)
+return function(value, other, want)
+  if type(value) == 'number' then print(value + 1) end
+  want(value) -- expect: param-type-mismatch
+  print(other.name) -- expect: need-check-unknown
+end
+]==] end)
+
+  it('lets a cast narrow a type, not replace it', function() expects [==[
+--- @param name string?
+--- @param text string
+return function(name, text)
+  print(name --[[@as string]]:upper())
+  return text --[[@as integer]] -- expect: cast-type-mismatch
+end
+]==] end)
+end)
+
+describe('check: generics', function()
+  it('solves type parameters from the arguments', function() expects [==[
+--- @generic T, R
+--- @param list T[]
+--- @param fn fun(item: T): R
+--- @return R[]
+local function map(list, fn)
+  local out = {}
+  for i, item in ipairs(list) do out[i] = fn(item) end
+  return out
+end
+--- @param nodes demo.Node[]
+return function(nodes)
+  for _, size in ipairs(map(nodes, function(node) return #node.name end)) do
+    print(size + 1)
+    print(size:upper()) -- expect: undefined-field
+  end
+end
+]==] end)
+
+  it('checks a bound, and keeps a type parameter opaque in the body', function() expects [==[
+--- @generic T: demo.Node
+--- @param node T
+--- @return T
+local function same(node) return node end
+same 'x' -- expect: param-type-mismatch
+--- @generic T
+--- @param _value T
+--- @return T
+return function(_value)
+  same { name = 'x' }
+  return 'x' -- expect: return-type-mismatch
+end
+]==] end)
+
+  it('fills in generic classes and aliases', function() expects [==[
+--- @class demo.Box<T>
+--- @field value T
+--- @alias demo.Maybe<T> { some: T }|{ none: true }
+--- @param box demo.Box<string>
+--- @param maybe demo.Maybe<integer>
+return function(box, maybe)
+  print(box.value:upper())
+  print(box.value + 1) -- expect: operand-type-mismatch
+  if maybe.some then print(maybe.some + 1) end
+end
+]==] end)
+
+  it('names a class by a string argument', function() expects [==[
+--- @generic T
+--- @param value any
+--- @param _name `T`
+--- @return T
+local function check(value, _name) return value end
+local node = check({}, 'demo.Node')
+print(node.name)
+print(node.nope) -- expect: undefined-field
+return check
+]==] end)
+
+  it('solves a mapped type field by field', function() expects [==[
+--- @class demo.Guard<T>
+--- @field parse fun(value: any): T
+--- @generic S
+--- @param _shape { [K in keyof S]: demo.Guard<S[K]> }
+--- @return demo.Guard<S>
+local function object(_shape) return { parse = function(value) return value end } end
+--- @type demo.Guard<string>
+local text = { parse = function(value) return value end }
+local user = object({ name = text }).parse {}
+print(user.name:upper())
+print(user.nope) -- expect: undefined-field
+return object
+]==] end)
+end)
+
+describe('check: tables', function()
+  it('lets a table grow, and knows its fields', function() expects [==[
+local M = {}
+function M.one() return M.two() + 1 end
+function M.two() return 2 end
+local names = {}
+for _, name in ipairs { 'a', 'b' } do names[#names + 1] = name end
+print(table.concat(names), M.three) -- expect: undefined-field
+return M
+]==] end)
+
+  it('knows the field that a key with one value names', function() expects [==[
+--- @param shape { side: integer }
+local function draw(shape) return shape end
+local key = (vim.fn.has 'nvim-0.12' == 1 and 'side' or 'edge') --[[@as 'side']]
+draw { [key] = 1 }
+draw { [key] = 'x' } -- expect: assign-type-mismatch
+]==] end)
+
+  it('knows that a function may fill the empty table that it gets', function() expects [==[
+--- @param out { message: string }[]
+local function collect(out) out[#out + 1] = { message = 'x' } end
+local problems = {}
+collect(problems)
+if problems[1] then print(problems[1].message:upper()) end
+print(problems[1].message) -- expect: need-check-nil
+--- @param code string
+return function(code) return ('x'):rep(tonumber(code, 16) or 0) end
+]==] end)
+
+  it('follows setmetatable to a class and to an unannotated prototype', function() expects [==[
+--- @class demo.Counter
+--- @field count integer
+local Counter = {}
+Counter.__index = Counter
+--- @return demo.Counter
+function Counter.new() return setmetatable({ count = 0 }, Counter) end
+function Counter:add() self.count = self.count + 1 end
+function Counter:bad() self.count = 'x' end -- expect: assign-type-mismatch
+function Counter.broken() return setmetatable({ coun = 0 }, Counter) end -- expect: inject-field, missing-fields
+Counter.new():add()
+Counter.new():nope() -- expect: undefined-field
+
+local Plain = {}
+Plain.__index = Plain
+function Plain.new() return setmetatable({ size = 1 }, Plain) end
+function Plain:grow() return self.size + 1 end
+print(Plain.new():grow() + 1)
+return { Counter, Plain }
+]==] end)
+
+  it('lets a returned table keep private fields for its methods', function() expects [==[
+--- @return { add: fun(self: table), size?: integer }
+local function new()
+  return { _count = 0, add = function(self) self._count = self._count + 1 end }
+end
+--- @return { size: integer }
+local function plain() return { size = 1, _count = 0 } end -- expect: inject-field
+return { new, plain }
+]==] end)
+
+  it('calls a class through __call', function() expects [==[
+--- @class demo.Point
+--- @field x integer
+local Point = {}
+Point.__index = Point
+setmetatable(Point, {
+  --- @param x integer
+  --- @return demo.Point
+  __call = function(_, x) return setmetatable({ x = x }, Point) end,
+})
+print(Point(1).x + 1)
+Point 'x' -- expect: param-type-mismatch
+return Point
+]==] end)
+
+  it('reads another module, and Neovim itself', function()
+    expects(
+      [[
+local other = require 'demo.other'
+print(other.size + 1)
+print(other.nope) -- expect: undefined-field
+print(vim.api.nvim_buf_get_name(0):upper())
+vim.api.nvim_buf_get_name 'x' -- expect: param-type-mismatch
+print(vim.bo[0].buftype:upper(), vim.o.columns + 1)
+print(vim.nope) -- expect: undefined-field
+print(vim.treesitter.language.get_lang 'lua':upper()) -- expect: need-check-nil
+require 'demo.missing' -- expect: unresolved-require
+return other
+]],
+      { ['lua/demo/other.lua'] = 'return { size = 1 }\n' }
+    )
+  end)
+end)
+
+describe('check: comments and the command', function()
+  it('obeys @diagnostic comments and @cast', function() expects [==[
+--- @param node demo.Node?
+return function(node)
+  --- @diagnostic disable-next-line: need-check-nil
+  print(node.name)
+  --- @diagnostic disable: need-check-nil
+  print(node.next.name)
+  --- @diagnostic enable: need-check-nil
+  local other = node
+  --- @cast other demo.Node
+  print(other.name)
+end
+]==] end)
+
+  it('reports a file that does not parse, and checks the rest', function()
+    local project = h.fixture {
+      ['lua/demo/broken.lua'] = "local x = 'a' + 1\nif x then return {} \n",
+      ['lua/demo/whole.lua'] = "return 'a' + 1\n",
+    }
+    local codes = {}
+    for i, finding in ipairs((check.check(project))) do
+      codes[i] = finding.path .. ': ' .. finding.code
+    end
+    assert.deep_equal(codes, {
+      'lua/demo/broken.lua: syntax',
+      'lua/demo/whole.lua: operand-type-mismatch',
+    })
+  end)
+
+  it('reports as a command, and exits 1 only with findings', function()
+    local project = h.fixture { ['lua/myplug/init.lua'] = "local x = 'a' + 1\nreturn x\n" }
+    local proc = h.cli { '-C', project, 'check' }
+    assert.equal(proc.code, 1, proc.stderr)
+    assert.equal(
+      proc.stdout,
+      "lua/myplug/init.lua:1:11: operand-type-mismatch: cannot do arithmetic on a value of type `'a'`\n"
+        .. '1 findings in 1 file\n'
+    )
+    project = h.fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    proc = h.cli { '-C', project, 'check' }
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(proc.stdout, '0 findings in 1 file\n')
+  end)
+
+  it('colors its report in a terminal', function()
+    local project = h.fixture { ['lua/myplug/init.lua'] = "return 'a' + 1\n" }
+    local out = {}
+    --- @param data string[]
+    local function collect(_, data) vim.list_extend(out, data) end
+    local job = vim.fn.jobstart(
+      { 'nvim', '--clean', '-l', 'lua/nvelope.lua', '-C', project, 'check' },
+      { pty = true, on_stdout = collect }
+    )
+    assert.deep_equal(vim.fn.jobwait({ job }, 10000), { 1 })
+    local report = table.concat(out, '\n')
+    assert.contains(report, '\27[1mlua/myplug/init.lua\27[0m\27[2m:1:8:\27[0m')
+    assert.contains(report, '\27[33moperand-type-mismatch\27[0m')
+    assert.contains(report, "\27[36m`'a'`\27[0m")
+    assert.contains(report, '\27[31m1 findings in 1 file\27[0m')
+  end)
+end)

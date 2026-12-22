@@ -37,8 +37,7 @@ describe('dead code', function()
   end)
 
   it('makes a true elseif the else and drops the arms after it', function()
-    local value, module =
-      run_entry 'if vim.g.flag then return 1 elseif true then return 2 elseif vim.g.other then return 3 else return 4 end\n'
+    local value, module = run_entry 'if vim.g.flag then return 1 elseif true then return 2 elseif vim.g.other then return 3 else return 4 end\n'
     assert.equal(value, 2)
     assert.equal(module, 'if vim.g.flag then return 1 else return 2 end\n')
   end)

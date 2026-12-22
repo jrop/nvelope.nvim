@@ -10,6 +10,7 @@ local visit = require 'nvelope.parser.visit'
 ---@field bindings Binding[]
 ---@field binding_of table<NameExpr, Binding>
 ---@field globals NameExpr[]
+---@field self_of table<FunctionBody, Binding> the implicit `self` of each method
 
 ---@type table<string, boolean>
 local NAMES_A_FIELD = { ['.'] = true, ['?.'] = true, [':'] = true, ['?.:'] = true }
@@ -20,17 +21,13 @@ local NO_NAMES = {}
 ---@param node Node
 ---@return NameExpr[]
 local function body_names(node)
-  if node.kind == 'FunctionBody' then
-    return (node --[[@as FunctionBody]]).params
-  end
+  if node.kind == 'FunctionBody' then return node.params end
   if node.kind == 'NumericForStmt' then
     return {
-      (node --[[@as NumericForStmt]]).name,
+      node.name,
     }
   end
-  if node.kind == 'GenericForStmt' then
-    return (node --[[@as GenericForStmt]]).names
-  end
+  if node.kind == 'GenericForStmt' then return node.names end
   return NO_NAMES
 end
 
@@ -38,7 +35,7 @@ end
 ---@return Scope
 local function analyze(chunk)
   ---@type Scope
-  local result = { bindings = {}, binding_of = {}, globals = {} }
+  local result = { bindings = {}, binding_of = {}, globals = {}, self_of = {} }
   ---@type table<string, Binding>[]
   local open = {}
   ---@type table<Node, boolean>
@@ -51,11 +48,13 @@ local function analyze(chunk)
 
   ---@param name string
   ---@param declaration NameExpr?
+  ---@return Binding
   local function bind(name, declaration)
     local binding = { name = name, declaration = declaration, reads = {}, writes = {} }
     result.bindings[#result.bindings + 1] = binding
     if declaration then result.binding_of[declaration] = binding end
-    open[#open][name] = binding
+    assert(open[#open])[name] = binding
+    return binding
   end
 
   ---@param name NameExpr
@@ -72,7 +71,7 @@ local function analyze(chunk)
   ---@return Binding?
   local function resolve(name)
     for i = #open, 1, -1 do
-      local binding = open[i][name] --[[@as Binding?]]
+      local binding = open[i][name]
       if binding then return binding end
     end
     return nil
@@ -82,7 +81,9 @@ local function analyze(chunk)
     Block = function(_, parent)
       open[#open + 1] = {}
       if not parent then return end
-      if method_bodies[parent] then bind('self', nil) end
+      if method_bodies[parent] then
+        result.self_of[parent --[[@as FunctionBody]]] = bind('self', nil)
+      end
       for _, name in ipairs(body_names(parent)) do
         declare(name)
       end
@@ -102,9 +103,7 @@ local function analyze(chunk)
     end,
     TableField = function(node)
       if node.style == 'named' then
-        not_references[
-          node.key --[[@as NameExpr]]
-        ] = true
+        not_references[node.key --[[@as NameExpr]]] = true
       end
     end,
     GotoStmt = function(node) not_references[node.label] = true end,
@@ -137,7 +136,7 @@ local function analyze(chunk)
         result.globals[#result.globals + 1] = node
         return
       end
-      local write = writes[node] --[[@as ('write'|'read_write')?]]
+      local write = writes[node]
       if write then binding.writes[#binding.writes + 1] = node end
       if write ~= 'write' then binding.reads[#binding.reads + 1] = node end
       result.binding_of[node] = binding

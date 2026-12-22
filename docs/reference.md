@@ -11,13 +11,16 @@ Usage: nvl <command> [options]
 Commands:
   init [<name>]      Scaffold a project in the current directory
   build              Run the build scripts (*.build.lua)
+  types              Write the checkers of the LuaCATS annotations
   bundle [<entry>]   Bundle a source tree into one Lua file
   install [<spec>]   Vendor a dependency, or sync lua/<name>/vendor/
   remove <alias>     Delete a vendored dependency
   update [<alias>]   Move dependencies to newer tags or branch heads
   outdated           List dependencies that update would move
   ls                 Print the tree of vendored dependencies
-  lint               Check the project's own Lua for mistakes
+  fmt                Format the project's own Lua
+  check              Check the types and the style of the project's own Lua
+                     (experimental)
   migrate            Move a project from nvim-bundle to nvelope
   nvim <command>     Install and run Neovim releases
   skill              Print a SKILL.md that teaches coding agents to use nvl
@@ -57,13 +60,13 @@ It writes these files:
 
 | File                           | Contents                                                     |
 | ------------------------------ | ------------------------------------------------------------ |
-| `nvelope.json`             | The name, and `jrop/test.nvim` as the dev dependency `test`. |
+| `nvelope.json`             | The name, `jrop/test.nvim` as the dev dependency `test`, and the scripts described below. |
 | `lua/<name>.lua`               | A module with one function.                                  |
 | `spec/<name>_spec.lua`         | One case for that function, run by the vendored test.nvim.   |
-| `mise.toml`                    | The tools and tasks described below.                         |
-| `.emmyrc.json`, `.stylua.toml` | The type checker's and the formatter's settings.             |
+| `mise.toml`                    | The tools described below.                                   |
+| `.emmyrc.json`                 | The type checker's settings.                                 |
 | `.luarc.json`                  | lua-language-server settings: read the files git ignores, except `dist/`. |
-| `.styluaignore`, `.gitignore`  | Ignores for `dist/`, and for `lua/<name>/vendor/` in stylua. |
+| `.gitignore`                   | Ignores for `dist/` and `nvelope.local.json`.                |
 | `.github/workflows/ci.yaml`    | A GitHub Actions job that installs the tools, runs `nvl install --frozen`, and runs `ci`. |
 
 When `git` is installed, `init` also runs `git init`, unless the directory is
@@ -75,32 +78,24 @@ repository rather than by a nested one.
 The test.nvim tag is fixed per nvelope release, so every scaffold made by one
 release runs the same test runner.
 
-`mise.toml` pins Neovim, stylua, emmylua, and the `nvelope` that ran `init`
-(`"github:jrop/nvelope.nvim" = "<version>"`). It defines these tasks:
+`mise.toml` pins Neovim, emmylua, and the `nvelope` that ran `init`
+(`"github:jrop/nvelope.nvim" = "<version>"`). `nvelope.json` defines these
+scripts, which [`nvl run`](#run) runs:
 
-| Task                                    | Runs                                                         |
-| --------------------------------------- | ------------------------------------------------------------ |
-| `fmt`, `fmt:check`                      | stylua                                                       |
-| `lint`                                  | `emmylua_check --warnings-as-errors .`, with the runtime of `vars.nvim_default` |
-| `test`                                  | the specs against `vars.nvim_default`                        |
-| `test:all`                              | the specs against every version in `vars.nvim_versions`, one after another |
-| `test:coverage`                         | `test` with line coverage                                    |
-| `ci`                                    | `fmt:check`, `lint`, `test:all`                              |
-
-Each `test` task runs the specs with `nvl nvim@<version>`, which installs a
-missing version first; see [`nvim`](#nvim). The versions the specs run against
-are set once, in `[vars]`. `lint` and the
-`test` tasks need the vendored test runner, which a fresh clone lacks, so they
-stop first with
-`lua/<name>/vendor/test.lua is missing: run \`nvl install\``.
+| Script             | Runs                                                              |
+| ------------------ | ----------------------------------------------------------------- |
+| `fmt`, `fmt:check` | `nvl fmt`, and `nvl fmt --check`                                  |
+| `lint`             | `emmylua_check --warnings-as-errors .`                            |
+| `test`             | `nvl build`, then the specs                                       |
+| `test:all`         | `test` on 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly             |
+| `test:coverage`    | `test` with line coverage                                         |
+| `ci`               | `fmt:check`, `lint`, `test:all`                                   |
 
 `.emmyrc.json` loads Neovim's runtime as a type library through
 `$VIMRUNTIME`. Neovim sets that variable for the language server it starts,
-so the types work in Neovim without any setup. A shell does not set it, so
-`lint` evaluates `nvl nvim env {{vars.nvim_default}}` first, and checks
-against that version's runtime. Another editor gets the types only when
-`VIMRUNTIME` is set before it starts, for example with
-`eval "$(nvl nvim env 0.12.6)"`.
+and `nvl run` sets it for `lint`, so the types work in both without any setup.
+Another editor gets the types only when `VIMRUNTIME` is set before it starts,
+for example with `eval "$(nvl nvim env 0.12.6)"`.
 
 `init` fails, and writes nothing, when `nvelope.json` already exists. Any
 other file that already exists is kept as it is, and the output names it, for
@@ -137,10 +132,9 @@ returns one of these:
 
 Every output starts with a `-- Generated by nvl build from <script>. Do not
 edit.` line. A `-- stylua: ignore start` line follows it, and the output ends
-with `-- stylua: ignore end`. So stylua leaves the output as `build` formatted
-it, and `stylua --check` and `build --check` agree. This also holds when an
-editor passes the file's path to stylua, which formats a file it is given even
-when `.styluaignore` lists it.
+with `-- stylua: ignore end`. So in a project that uses stylua, stylua leaves
+the output as `build` formatted it, and `stylua --check` and `build --check`
+agree.
 
 A table may hold strings, numbers, booleans, and other tables, under string
 or number keys, and no table twice on one path. `build` fails, and names the
@@ -174,6 +168,21 @@ CI runs it to make sure the committed outputs are current.
 [`bundle`](#bundle) and [`install`](#install) run `build` first.
 `install --frozen` fails instead of rewriting a tracked output or
 `.gitignore`.
+
+A build script may require the build-time
+[virtual module](#virtual-modules) `<name>.vendor.nvl.types`. Its
+`generate()` writes a types module; see [Types](#types).
+
+A script that holds a `--- @nvl no-ignore` line is never listed in the
+`.gitignore` block, so its output is committed from the start, with no
+`git add -f`. Use it for an output that the source needs at runtime, such as a
+types module:
+
+```lua
+-- lua/myplugin/types.build.lua
+--- @nvl no-ignore
+return require('myplugin.vendor.nvl.types').generate()
+```
 
 ### `bundle`
 
@@ -374,10 +383,13 @@ generated [virtual module](#virtual-modules) files under `nvl/`, and each
 folder this leaves empty. An example is a folder left behind by an older lock,
 or a module put there by hand: both are deleted. `install` then rewrites
 [`vendor/.gitignore`](#git-ignored-dev-dependencies) and reports each missing
-or edited virtual module file as `restored virtual module <kind>`.
+or edited virtual module file as `restored virtual module <kind>`. The types
+module files are the same in every project, so a change to one is an edit to
+undo.
 
 `--frozen` changes no file that git tracks. It reports the planned outcomes,
-the files it would delete, and an out-of-date `vendor/.gitignore` as an error,
+the files it would delete, an out-of-date `vendor/.gitignore`, and a virtual
+module file that differs from what `install` would write as an error,
 and changes nothing, so CI fails on a stale `vendor/` directory. The one
 outcome it carries out is restoring a dev dependency, whose files git ignores,
 so a fresh clone in CI gets its test runner from the same command that checks
@@ -454,29 +466,178 @@ example is a dev dependency in a fresh clone, before `nvl install` restores it.
 A dependency that [`nvelope.local.json`](#local-overrides-nvelopelocaljson)
 replaces is labeled `(local)`, wherever it appears in the tree.
 
-### `lint`
+### `fmt`
 
-`lint` checks every Lua file of the project in the current directory, except
-the files under `lua/<name>/vendor/`, `dist/`, and hidden folders. Those
-belong to dependencies, builds, and tools. It has no options yet. It reports:
+`fmt` formats every Lua file of the project in the current directory, except
+the files under `lua/<name>/vendor/`, `dist/`, hidden folders, and git
+submodules, and the outputs of build scripts, which `build` formats. The style
+has no settings. It is close to stylua's, but some lines break in other places,
+so use one of the two in a project.
 
-- syntax errors (`syntax`), and then skips the other rules for that file
-- `goto` statements and labels (`no_goto`)
-- an `else` after branches that all return (`else_after_return`)
-- an `if` that wraps a whole function body (`if_wraps_function_body`)
-- blocks nested more than 4 deep (`nesting_depth`)
-- locals that are never read, except names that start with `_` (`unused_local`)
-- globals that are not LuaJIT's or `vim` (`undefined_global`)
+- A line has at most 100 columns, and an indent is 2 spaces. A name, string, or
+  comment that is longer than that does not break.
+- Strings use single quotes, unless double quotes need fewer escapes.
+- A call whose only argument is a string or a table has no parentheses, as in
+  `f 'x'`, unless an index or another call follows it.
+- A function or an `if` whose body is one short statement goes on one line when
+  it fits.
+- Each run of adjacent top-level `local x = require 'x'` statements is sorted by
+  name. A blank line or a comment starts a new run.
+
+Three things carry over from the source: comments, blank lines (at most one in a
+row), and open tables. A table is open when its first field starts on a new
+line, and it keeps one field per line even when it fits on one:
+
+```lua
+local open = {
+  a = 1,
+}
+local closed = { a = 1 }
+```
+
+A `-- stylua: ignore` comment leaves the statement below it alone. The
+`-- stylua: ignore start` and `end` pair has no effect.
+
+`fmt` prints one line for each file it changes, and then a summary:
+
+```text
+formatted lua/myplugin/init.lua
+1 of 3 files changed
+```
+
+With `--check`, it writes nothing, lists the files that would change, and exits
+with status 1 when there are any. A file with a syntax error is left as it is
+and reported as `<file>:<line>:<column>: <message>`, and `fmt` then exits with
+status 1.
+
+`nvl fmt -` formats stdin to stdout, for an editor that formats a buffer. It
+returns a build output as it is. When stdin has a syntax error, it writes
+nothing to stdout, reports `nvl: stdin:<line>:<column>: <message>` on stderr,
+and exits with status 1. It does not accept `--check`.
+
+### `check`
+
+`check` checks every Lua file of the project in the current directory, except
+the files under `lua/<name>/vendor/`, `dist/`, hidden folders, and git
+submodules. Those belong to dependencies, builds, and tools. It checks the types
+against the LuaCATS annotations of the project, of its `vendor/`, and of the
+Neovim that runs `nvl`, and it checks how the code is written. It is
+experimental, it has no options, and no scaffolded script runs it.
+
+The type rules are stricter than those of `emmylua_check`:
+
+- A value that may be nil needs a test before use. This includes list items and
+  table values, such as `list[1]`. `for i = 1, #list`, `ipairs`, and a test of
+  `#list` count as tests.
+- A call can undo a test. After `if node.next then rename(node) end`, the
+  checker reads what `rename` assigns, and forgets `node.next` only when
+  `rename` may change it. A call to a function that it cannot read, such as a
+  callback, undoes the tests of all fields. Calls to `vim.*` undo none.
+- A parameter needs a type (`missing-param-type`). A function that is passed to
+  a call gets its types from that call, and a local function that is only ever
+  called gets them from its calls.
+- A value of type `unknown` needs a test before use (`need-check-unknown`).
+  `vim.json.decode` gives such a value, although Neovim's own annotation says
+  `any`.
+- A function may not put a value in your table that its type does not allow. A
+  `string[]` fits a parameter of the type `(string|integer)[]`, but when that
+  function adds an integer, the call is an error. A table without a declared
+  type gets the wider type instead.
+  When only a function's type is known, as for a callback, the checker expects it
+  to put in anything that its parameter allows. If the callback only reads the
+  list, give it the exact type, such as `fun(list: string[])`, or `Readonly`.
+- `Readonly<T>` is a table that nothing may write through that name, such as
+  `fun(list: Readonly<(string|integer)[]>)`. That callback accepts a `string[]`,
+  because it cannot add an integer to it. A write is an error (`readonly`), and
+  so is a call that can change the table, or that keeps it under a type without
+  `Readonly`. The tables inside are read-only too: an item of a
+  `Readonly<string[][]>` is a `Readonly<string[]>`. A `vim.deepcopy` of it can be
+  written. To see whether a function of the project changes the table, the checker
+  runs its body with that parameter as `Readonly`. It does not read the bodies of
+  vendored functions, so it does not report what they do to such a table.
+- A cast has to say more or less about the same value. `--[[@as string]]` on a
+  `string|integer` is fine, and `--[[@as string|boolean]]` is an error
+  (`cast-type-mismatch`). A cast to the type that the value already has is one
+  too (`redundant-cast`). A cast to `any` is always allowed.
+- The values of a constant `string.format` format have to fit its conversions,
+  such as a number for `%d`. A conversion that Lua does not know is
+  `invalid-format`.
+
+`Readonly` is nvelope's own, so emmylua reports it as an unknown type. Declare
+it once in a project to make the editor read it as the type inside it:
+
+```lua
+--- @alias Readonly<T> T
+```
+
+A test of a tag narrows a union to the members with that tag, whatever the name
+of the field. An example is a list of shapes:
+
+```lua
+--- @alias Shape { kind: 'circle', radius: number }|{ kind: 'square', side: number }
+
+--- @param shape Shape
+--- @return number
+local function width(shape)
+  if shape.kind == 'circle' then return shape.radius * 2 end
+  return shape.side
+end
+```
+
+A table from an enumeration to a type, such as `table<'left'|'right', string>`,
+has a value for each key, so its values need no test.
+
+The rules about how the code is written need no types. They report:
+
+- `goto` statements and labels (`no-goto`)
+- an `else` after branches that all return (`else-after-return`)
+- an `if` that wraps a whole function body (`if-wraps-function-body`)
+- blocks nested more than 4 deep (`nesting-depth`)
+- locals that are never read, except names that start with `_` (`unused-local`)
+- globals that are not LuaJIT's or `vim` (`undefined-global`)
+- names that every vendored copy of a library would share (`shared-name`)
+- type names in LuaCATS annotations that nothing declares (`undefined-type`)
+- types in LuaCATS annotations that cannot be read (`invalid-type`)
+
+`undefined-type` knows the classes, aliases, and enums of the project, of its
+`vendor/`, and of the Neovim that runs `nvl`, and the types that emmylua builds
+in. A type parameter, such as `T` in `@generic T`, counts as declared in its
+whole file.
+
+Each plugin that vendors a library loads its own copy, and all the copies run
+in one Neovim session. So `shared-name` reports a global written through `_G`,
+an augroup, or a namespace whose name is a fixed string. An example is
+`nvim_create_augroup('mylib', {})`: the second copy to load clears the
+handlers of the first. The id of an anonymous namespace is unique in the
+session, so it makes a name for each copy:
+
+```lua
+local ns = vim.api.nvim_create_namespace ''
+local group = vim.api.nvim_create_augroup('mylib.' .. ns, {})
+```
+
+The rule checks only files under `lua/`, and only in a project without a
+`plugin/` folder. A project with that folder is a plugin that a user installs,
+so only one copy of it runs.
+
+A file with a syntax error gets only that finding (`syntax`).
+
+The codes are those of `emmylua_check` where both report the same mistake, so
+one `--- @diagnostic disable-next-line: need-check-nil` comment serves both.
+`missing-param-type`, `need-check-unknown`, `operand-type-mismatch`, and the
+codes of the rules above exist only here.
 
 Each finding is one line on stdout, and a summary line follows. An example is a
 project with one unused local:
 
 ```text
-lua/myplugin/init.lua:1:7: unused_local: 'unused' is never read
+lua/myplugin/init.lua:1:7: unused-local: 'unused' is never read
 1 findings in 3 files
 ```
 
-`lint` exits with status 1 when it finds anything, and with status 0 when it
+The output has color when it goes to a terminal.
+
+`check` exits with status 1 when it finds anything, and with status 0 when it
 finds nothing.
 
 ### `migrate`
@@ -557,6 +718,62 @@ cannot be read, for example offline, nvl warns and uses the installed nightly.
 `https://api.github.com/repos/neovim/neovim/releases` by default. When
 `GITHUB_TOKEN` is set, nvl sends it to the GitHub API, which allows more
 requests than an anonymous client gets.
+
+### `run`
+
+```text
+Usage: nvl run [--neovim <versions>] [<script>] [-- <args>]
+```
+
+`run` runs a script: a shell command under `scripts` in
+[`nvelope.json`](#manifest-nvelopejson). An example is this manifest, in which
+`nvl run test` builds the project and then runs its specs:
+
+```json
+{
+  "name": "myplugin",
+  "scripts": {
+    "test": "nvl build && nvim --clean -l lua/myplugin/vendor/test.lua",
+    "test:all": "nvl run --neovim 0.10.4,0.11.7,nightly test"
+  }
+}
+```
+
+The command runs through `sh -c` in the project folder, and `run` exits with
+its status. When a signal ends the command, the status is 128 plus the
+signal's number, as in a shell. Without `<script>`, `run` lists the scripts.
+
+`<args>` are added to the end of the command, each as one word. So
+`nvl run test -- --filter 'two words'` passes the filter to the test runner,
+the last command of the script above.
+
+A script gets the environment of `nvl`, with two differences:
+
+- `nvl` is the copy that runs the script, so a script that runs `nvl` never mixes
+  two versions.
+- `VIMRUNTIME` is the runtime of the Neovim that the script runs on.
+
+nvl does not put other tools on `PATH`. When mise installs them and your shell
+does not activate mise, use `mise exec -- nvl run <script>`.
+
+`--neovim <version>` runs the script on another Neovim, which nvl installs first,
+as [`nvl nvim exec`](#nvim) does. Several versions, separated by commas, run
+one after another. nvl checks and installs all of them before it runs the
+script. A version that fails does not stop the others. `run` then names each one
+that failed, and exits with status 1:
+
+```text
+nvl: test failed on Neovim 0.10.4, nightly
+```
+
+A fresh clone lacks the git-ignored dev dependencies, so `run` stops before the
+script when a dependency has no vendored file:
+
+```text
+nvl: not installed: test; run `nvl install`
+```
+
+nvl never reads the scripts of a dependency, so `nvl install` cannot run them.
 
 ### `skill`
 
@@ -771,13 +988,12 @@ A dev dependency is only for developing the project, so git ignores its files,
 and each developer and CI job restores them with `nvl install`. Every command
 that changes `vendor/` writes `lua/<name>/vendor/.gitignore`, which lists each
 dev dependency's shim and the registry files that only dev dependencies reach,
-one path per line, anchored to `vendor/`. The list also always holds `/nvl/`,
-which ignores every generated [virtual module](#virtual-modules) development
-implementation:
+one path per line, anchored to `vendor/`. The list never holds the generated
+[virtual module](#virtual-modules) files under `nvl/`, because the source
+requires them at run time:
 
 ```text
 # Written by `nvl install`: the files only development uses.
-/nvl/
 /github+com/jrop/test+nvim@ad7f531c963a/test/assert.lua
 /github+com/jrop/test+nvim@ad7f531c963a/test/cli.lua
 …
@@ -804,7 +1020,10 @@ every update, and nvelope rewrites it rather than relying on a pattern.
     "test": "https://example.com/test.nvim@v1.0.0"
   },
   "name": "myplugin",
-  "storage": "fs"
+  "storage": "fs",
+  "scripts": {
+    "fmt": "nvl fmt"
+  }
 }
 ```
 
@@ -814,6 +1033,7 @@ every update, and nvelope rewrites it rather than relying on a pattern.
 | `storage`          | `fs` (the default) or `bundle`, for every dependency; see [Storage](#storage). |
 | `dependencies`     | Alias → [dependency](#dependencies). The alias names `vendor/<alias>.lua`. |
 | `dev_dependencies` | The same, for [dev dependencies](#dev-dependencies). Omitted when empty.   |
+| `scripts`          | Script name → shell command, for [`nvl run`](#run).                        |
 
 An alias may appear in only one of the two sections, because both name the
 same `vendor/<alias>.lua`. An object entry accepts only `repo`, `ref`, `entry`,
@@ -928,15 +1148,19 @@ layout with `module id collision`.
 A module id of the form `<name>.vendor.nvl.<kind>` is reserved for nvelope.
 Nvelope supplies both its development implementation and its build-time
 evaluation. The current virtual modules are `build`, `embed`, and `types`.
+`types` is build-time only: its file is a stub whose `generate()` raises,
+and `nvl build` supplies the real function to build scripts. A bundle never
+holds it.
 
 Development behavior for every module:
 
 - `nvl install` writes `lua/<name>/vendor/nvl/<kind>.lua` for every current
   virtual module, even when the source does not use it yet.
 - Each file is a real development implementation, not a no-op.
-- `vendor/.gitignore` lists `/nvl/`, so the files are never committed.
-- `nvl install` restores a missing or edited file, including under `--frozen`,
-  and reports it as `restored virtual module <kind>`.
+- Git tracks the files: `vendor/.gitignore` does not list them, so a fresh
+  clone runs without `nvl install`.
+- `nvl install` restores a missing or edited file, and reports it as
+  `restored virtual module <kind>`. `install --frozen` fails on one instead.
 - `nvl bundle` skips the generated development files.
 
 No `nvelope.json` entry is needed.
@@ -999,10 +1223,22 @@ Build and install behavior:
 - Dependencies installed as bundles or `fs` files are evaluated the same way,
   so a consumer never needs their asset files at runtime.
 
-### `types`
+## Types
 
-`<name>.vendor.nvl.types` checks a value against a LuaCATS class or alias at
-runtime. The annotations are the only definition of each type:
+A types module checks a value against a LuaCATS class or alias at runtime.
+The annotations are the only definition of each type. A build script writes
+the module with the build-time virtual module `<name>.vendor.nvl.types`:
+
+```lua
+-- lua/myplugin/types.build.lua
+--- @nvl no-ignore
+return require('myplugin.vendor.nvl.types').generate()
+```
+
+`generate()` returns the source of the module that the script writes, here
+`myplugin.types`. It reads the `.lua` files under `lua/`, finds each check
+through a local that requires that module, and writes a checker for each class
+that a check names. Code then requires the module:
 
 ```lua
 --- @class (exact) myplugin.Opts
@@ -1010,7 +1246,7 @@ runtime. The annotations are the only definition of each type:
 --- @field mode? 'n'|'v'
 --- @field keys table<string, fun()>
 
-local types = require 'myplugin.vendor.nvl.types'
+local types = require 'myplugin.types'
 
 function M.setup(opts)
   opts = types.check(opts, 'myplugin.Opts')
@@ -1019,12 +1255,12 @@ end
 
 `types.check(value, name, what)` returns `value` itself when it matches.
 Otherwise it raises an error that lists each mismatch. It also raises when
-`name` is not a class or alias, or when the type cannot be checked (see
-below). For the editor, `check` returns the type that `name` names.
+the module holds no class or alias `name`. For the editor, `check` returns the
+type that `name` names.
 
 To get a result in place of an error, call it through `pcall`:
-`local ok, err = pcall(types.check, value, 'myplugin.Opts')`. A bundle
-validates the name in this form too. The message then has no location,
+`local ok, err = pcall(types.check, value, 'myplugin.Opts')`. `nvl build`
+finds the name in this form too. The message then has no location,
 because `pcall` is the caller.
 
 `what` is optional. It names the value in the error, in place of the type
@@ -1068,8 +1304,8 @@ problems of one alternative when it can choose one:
   `{ kind = 'square', r = 2 }` gives `.r: unexpected key` and
   `.side: expected number, got nil`.
 - Otherwise it names the whole union. For `integer|'auto'` and the value
-  `1.5`, the error is `expected integer|'auto', got 1.5`. An alias also lists
-  its alternatives, as in `expected my.Mode ('n'|'v'), got "x"`.
+  `1.5`, the error is `expected integer|'auto', got 1.5`. An alias is its
+  type, so `my.Mode` gives `expected 'n'|'v', got "x"`.
 
 A path is `.name`, `["other key"]`, or `[1]`. A tail call such as
 `return types.check(...)` has no location, because Lua drops the caller's
@@ -1083,11 +1319,8 @@ Supported annotations:
   index type (`[string]`). A trailing `?` makes the field optional. Access
   modifiers such as `private` are ignored.
 - `@alias`, on one line or with `---|` alternatives.
-- `@enum` before the assignment of a table, such as
-  `local Mode = { NORMAL = 'n', VISUAL = 'v' }`. The enum accepts the values
-  of the table, which must be string, number, or boolean literals, so a
-  mismatch reads `expected my.Mode ('n'|'v'), got "x"`. `@enum (key)` accepts
-  the keys instead.
+- Annotations are read from lines that start with `---`. A line in a
+  multi-line string that starts with `---@class` is read too.
 - In a type: `any`, `unknown`, `nil`, `boolean`, `number`, `integer`, `string`,
   `table`, `function`, `thread`, `userdata`, `lightuserdata`, unions (`A|B`),
   optional types (`T?`), arrays (`T[]`), `table<K, V>`, shapes
@@ -1098,45 +1331,107 @@ Supported annotations:
   it, so a hole such as `{ [1] = 'a', [3] = 'c' }` reports
   `[2]: expected string, got nil`.
 
-These forms cannot be checked, so `check` raises when it reaches one:
-a generic class or alias, an `@enum` whose table holds a value that is not a
-literal, any class modifier other than `(exact)`,
+These forms cannot be checked, so the build fails when a check reaches one:
+a generic class or alias, any class modifier other than `(exact)`,
 and a generic type other than `table<K, V>`. A table whose fields come from its
 constructor, with no `@field` lines, has no fields to check.
 
-The development implementation reads the annotations of every `.lua` file
-under the project's `lua/` folder on the first call. It reads them again when
-a name is unknown, so a class added during a session is found without a
-restart.
-
-Each class or alias becomes one checker, made from combinators named after
-the LuaCATS forms. An example is `myplugin.Opts` above:
+The types module is generated Lua: the combinators of
+`lua/nvelope/types/lib.lua`, then one entry per class or alias that a literal
+`check` name reaches, written as the combinator calls that make its checker:
 
 ```lua
-['myplugin.Opts'] = t.class('myplugin.Opts', {
-  keys = t.table(t.string(), t.fun('fun()')),
+entries['myplugin.Opts'] = t.record('myplugin.Opts', {
   mode = t.optional(t.union(t.literal 'n', t.literal 'v')),
-  name = t.string(),
-}, { exact = true }),
+  name = t.string,
+}, { exact = true })
 ```
 
-A checker names another class or alias with `ref '<name>'`. A class or alias
-that cannot be checked becomes `t.invalid '<why>'`, which raises when a check
-reaches it. Literal strings are written with single quotes in these checkers
-and in their errors.
+The runtime has seven combinators:
 
-Bundle and install behavior:
+- a checker for each built-in type, such as `t.string`, `t.integer`, or
+  `t['nil']`. A `fun(...)` type is `t['function']`.
+- `t.literal(value)`, for `'n'`, `42`, or `true`.
+- `t.record(text, fields, opts)`, for a class, a table literal type such as
+  `{ x: number }`, a tuple, or `table<K, V>`. Errors name it by `text`: the
+  class name, or the type as written. `opts` holds `exact`, and `key` and
+  `value` for a `[K]: V` field.
+- `t.array(item)` for `T[]`, and `t.optional(inner)` for `T?`.
+- `t.union(...)`, for `A|B`.
+- `t.ref(name)`, for a field that names another class or alias.
+- `t.refined(name, inner)`, for a refined name. It runs `inner`, the type's
+  checker, then the predicate that `types.refine` stored. A refined class
+  has no `inner`.
 
-- A module that requires `<name>.vendor.nvl.types` adds a generated types
-  module to the bundle. It holds the checkers of the classes that its calls
-  name, and of the classes and aliases those reach, and no other. The bundle
-  does not read source files at runtime.
-- The bundle fails when a call names a class that is unknown or cannot be
-  checked, when the name is not a literal string, or when the local binding
-  calls a function other than `check`. The error names the file and line of
-  the call.
-- Calls inside a branch removed by dead-code elimination are not validated.
-- Dependencies installed as bundles or `fs` files carry their own types module.
+An alias is its type, with no combinator of its own. `t.ref` finds its
+checker when the check runs, so a class can name itself. The
+module reads no source file at runtime. A name it does not hold raises
+``unknown class or alias '<name>': run `nvl build` after adding a check``, after
+the location of the call.
+Literal strings are written with single quotes in the checkers and in their
+errors.
+
+A union of tables reports the problems of the one alternative that the value
+does not rule out. A value rules out an alternative when it has another type,
+or when one of its literal fields holds another value. An example is
+`my.Circle|my.Square`, whose classes declare `kind: 'circle'` and
+`kind: 'square'`: a table with `kind = 'square'` reports only the problems of
+`my.Square`.
+
+Build behavior:
+
+- The build fails when a check names a class that is unknown or cannot be
+  checked, or passes a name that is not a string literal. The error names the
+  file and line of the check, as in
+  `nvl: lua/myplugin/types.build.lua failed: lua/myplugin/init.lua:4: myplugin/init.lua:3: field 'inner' of myplugin.Bad: unknown type 'myplugin.Missing'`.
+  It reads every check, including one in a branch that a bundle removes.
+- A bundle bundles the module as any other module, and a dependency builds
+  its own.
+- A package released before types modules were build outputs requires
+  `<name>.vendor.nvl.types` at runtime and calls its `check`. For now, a
+  bundle writes that module as `generate()` would.
+
+### Refinements
+
+`types.refine(name, predicate, expects)` adds a test that a type cannot
+express, such as a range or a non-empty string. `name` names an alias or a
+class, `predicate` takes the value and returns true when the value is
+allowed, and `expects` describes an allowed value in the error:
+
+```lua
+--- @alias myplugin.Port integer
+
+types.refine('myplugin.Port', function(n) return n >= 1 and n <= 65535 end, 'a port in 1..65535')
+
+--- @class (exact) myplugin.Opts
+--- @field port? myplugin.Port
+```
+
+`types.check({ port = 0 }, 'myplugin.Opts', 'setup opts')` then raises
+`setup opts: .port: expected a port in 1..65535, got 0`. The editor infers the
+predicate's parameter from `name`, so `n` above is an `integer`.
+
+- **A refined alias** runs the check of its type first, then the predicate.
+  So the predicate gets only a value of the right type, and `{ port = 'x' }`
+  gives `.port: expected integer, got "x"`.
+- **A refined class** runs the predicate alone, and the build writes no field
+  checks for it. Use this for an object that its own module makes, such as
+  `types.refine('myplugin.Path', Path.is, 'a path from myplugin.path()')`,
+  where `Path.is` compares the metatable. The predicate should not read
+  fields, because it gets a value of any type.
+- **A refined key**, as in `table<myplugin.Name, true>`, gives an error such
+  as `[""]: key expected a non-empty name, got ""`.
+
+Every refinement must run before the first check that reaches its name.
+Call `refine` at the top level of the module that defines the type. A module
+whose class names a refined type of another module requires that module,
+even when it uses nothing else from it. A check that reaches a refined name
+before its `refine` has run raises
+``myplugin.Port is refined, but types.refine('myplugin.Port', ...) has not run``.
+
+The build reads `refine` calls as it reads checks: the name must be a string
+literal, and an unknown name fails the build with the file and line of the
+call. A name that only `refine` names gets a checker too.
 
 ## Generated bundle
 
@@ -1297,7 +1592,12 @@ final newline is added.
 - `lua/nvelope/virtual.lua` — virtual module names, development sources,
   asset root resolution, and build metadata.
 - `lua/nvelope/types/annotations.lua` — reads LuaCATS annotations.
-- `lua/nvelope/types/generate.lua` — writes annotations as `types` checkers.
+- `lua/nvelope/types/build.lua` — reads annotation types, and builds checkers
+  or their code from them.
+- `lua/nvelope/types/code.lua` — writes a types module as code, which
+  `generate()` returns in a build script.
+- `lua/nvelope/checks.build.lua` — writes `lua/nvelope/checks.lua`, nvelope's
+  own types module.
 - `lua/nvelope/types/lib.lua` — the combinators that the checkers use.
 - `lua/nvelope/parser/ast.build.lua` — the build script that writes the AST
   classes, `lua/nvelope/parser/ast.lua`.

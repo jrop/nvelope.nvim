@@ -2,16 +2,15 @@
 --- source transforms, and emit one bundle. It lives apart from the CLI so that
 --- `install` can build dependencies without requiring the CLI module, which is
 --- still loading while it runs a command.
-local annotations = require 'nvelope.types.annotations'
 local build = require 'nvelope.build'
 local files = require 'nvelope.files'
 local fold = require 'nvelope.transform.fold'
 local parser = require 'nvelope.parser'
 local registry = require 'nvelope.registry'
-local syntax = require 'nvelope.transform.syntax'
+local requires = require 'nvelope.transform.requires'
 local transform = require 'nvelope.transform'
-local types = require 'nvelope.vendor.nvl.types'
-local types_generate = require 'nvelope.types.generate'
+local types = require 'nvelope.checks'
+local types_code = require 'nvelope.types.code'
 local virtual = require 'nvelope.virtual'
 
 local M = {}
@@ -74,9 +73,7 @@ end
 
 local function list_lua_files(root, patterns)
   local found = {}
-  -- math.huge is unbounded, but emmylua types `depth` as integer.
-  --- @diagnostic disable-next-line: param-type-mismatch
-  for rel, kind in vim.fs.dir(root, { depth = math.huge }) do
+  for rel, kind in vim.fs.dir(root, { depth = math.huge --[[@as integer]] }) do
     if
       kind == 'file'
       and rel:sub(-4) == '.lua'
@@ -123,30 +120,35 @@ end
 --- @param links table<string, table<string, true>> module id -> ids it calls
 --- @return string[][] # the components, each sorted by id
 local function require_cycles(ids, links)
-  local index, low, on_stack, stack, order = {}, {}, {}, {}, {}
+  local index = {} --- @type table<string, integer> the order in which `visit` reached each id
+  local on_stack, stack, order = {}, {}, {}
   local visited = 0
+  --- @param id string
+  --- @return integer low the lowest index on the stack that `id` leads back to
   local function visit(id)
     visited = visited + 1
-    index[id], low[id] = visited, visited
+    local own, low = visited, visited
+    index[id] = own
     stack[#stack + 1] = id
     on_stack[id] = true
-    for linked in pairs(links[id]) do
-      if not index[linked] then
-        visit(linked)
-        low[id] = math.min(low[id], low[linked])
+    for linked in pairs(assert(links[id])) do
+      local seen = index[linked]
+      if not seen then
+        low = math.min(low, visit(linked))
       elseif on_stack[linked] then
-        low[id] = math.min(low[id], index[linked])
+        low = math.min(low, seen)
       end
     end
-    if low[id] ~= index[id] then return end
+    if low ~= own then return low end
     local component = {}
     repeat
-      local member = table.remove(stack)
+      local member = assert(table.remove(stack))
       on_stack[member] = nil
       component[#component + 1] = member
     until member == id
     table.sort(component)
     order[#order + 1] = component
+    return low
   end
   for _, id in ipairs(ids) do
     if not index[id] then visit(id) end
@@ -235,10 +237,10 @@ local function link_modules(sources, roles, define, salt, virtual_root, known)
       define = define,
       link = render or canonical_call,
       virtual_root = virtual_root,
-      types = known.types,
       constants = known.constants,
     }
-    return transform.run(by_id[id].src, by_id[id].path, build)
+    local source = assert(by_id[id])
+    return transform.run(source.src, source.path, build)
   end
   --- @param id string
   --- @return 'entry'|'library'
@@ -257,7 +259,7 @@ local function link_modules(sources, roles, define, salt, virtual_root, known)
   local hashes, cycles, canonical = {}, {}, {}
   for _, component in ipairs(require_cycles(order, links)) do
     local first = component[1] --[[@as string]]
-    if #component == 1 and not links[first][first] then
+    if #component == 1 and not assert(links[first])[first] then
       canonical[first] = link(first)
       hashes[first] = hash(salt_of(first), role(first), canonical[first])
     else
@@ -302,12 +304,12 @@ end
 --- @param ids table<string, string> path -> module id
 --- @return nvelope.bundle.Source[]
 local function read_sources(files, ids)
-  return vim.tbl_map(
-    function(file)
-      return { id = ids[file.path], path = file.path, rel = file.rel, src = read_source(file.path) }
-    end,
-    files
-  )
+  local sources = {}
+  for i, file in ipairs(files) do
+    local id = assert(ids[file.path])
+    sources[i] = { id = id, path = file.path, rel = file.rel, src = read_source(file.path) }
+  end
+  return sources
 end
 
 --- The output records no path, so the same tree produces the same bytes from
@@ -332,7 +334,10 @@ local function generate(sources, entry_id, bin, define, salt, virtual_root, know
   local hashes = linked.hashes
   --- @param id string
   --- @return string
-  local function cache_key(id) return 'nvelope/1:' .. hashes[id] end
+  local function cache_key(id) return 'nvelope/1:' .. assert(hashes[id]) end
+  --- @param hash string
+  --- @param args string
+  --- @return string
   local function bundle_call(hash, args) return ('__mods._%s(%s)'):format(hash, args) end
 
   local out = {}
@@ -381,13 +386,14 @@ local function generate(sources, entry_id, bin, define, salt, virtual_root, know
   -- first module that has it.
   local unique, emitted = {}, {}
   for _, source in ipairs(sources) do
-    if not emitted[hashes[source.id]] then
-      emitted[hashes[source.id]] = true
+    local source_hash = assert(hashes[source.id])
+    if not emitted[source_hash] then
+      emitted[source_hash] = true
       unique[#unique + 1] = source.id
     end
   end
   for _, id in ipairs(unique) do
-    local field, src, key = '_' .. hashes[id], linked.relink(id, bundle_call), cache_key(id)
+    local field, src, key = '_' .. assert(hashes[id]), linked.relink(id, bundle_call), cache_key(id)
 
     emit ''
     if id == entry_id then
@@ -453,29 +459,6 @@ local function generate(sources, entry_id, bin, define, salt, virtual_root, know
   return table.concat(out, '\n')
 end
 
---- The value of the string literal `node` of `src`.
---- @param src string
---- @param node Node
---- @return string?
-local function string_value(src, node)
-  if node.kind ~= 'StringExpr' then return nil end
-  local chunk = loadstring('return ' .. src:sub(node.start, node.stop))
-  local value = chunk and chunk()
-  return type(value) == 'string' and value or nil
-end
-
---- The module a `require` call loads, when it names it with a string literal.
---- @param src string
---- @param node Node?
---- @return string?
-local function required(src, node)
-  local call, callee = syntax.plain_call(node)
-  if callee ~= 'require' then return nil end
-  ---@cast call -?
-  local arg = (call.arguments --[[@as Expression[] ]])[1]
-  return arg and string_value(src, arg)
-end
-
 --- The virtual modules of `kind` that the sources require.
 --- @param sources nvelope.bundle.Source[]
 --- @param kind string
@@ -484,53 +467,15 @@ local function required_virtual_modules(sources, kind)
   local found = {}
   for _, source in ipairs(sources) do
     if source.src:find('.vendor.nvl.' .. kind, 1, true) then
-      parser.visit(parser.parse(source.src).ast, {
-        OperatorExpr = function(node)
-          local module = required(source.src, node)
-          if module and virtual.kind(module) == kind then found[module] = true end
-          return nil
-        end,
-      })
+      for _, loaded in pairs(requires(source.src, parser.parse(source.src).ast)) do
+        local module = loaded.module
+        if module and module:match('%.vendor%.nvl%.' .. kind .. '$') then found[module] = true end
+      end
     end
   end
   local ids = vim.tbl_keys(found)
   table.sort(ids)
   return ids
-end
-
---- The class names that `<alias>.check(value, '<name>')` calls, direct or
---- through `pcall`, pass as a literal, where `<alias>` is a local bound to a
---- types virtual module.
---- @param sources nvelope.bundle.Source[]
---- @return string[]
-local function checked_names(sources)
-  local found = {}
-  for _, source in ipairs(sources) do
-    if source.src:find('.vendor.nvl.types', 1, true) then
-      local chunk, aliases = parser.parse(source.src).ast, {}
-      parser.visit(chunk, {
-        LocalStmt = function(node)
-          local local_name = #node.names == 1 and node.names[1]
-          local module = local_name and required(source.src, node.values[1])
-          if local_name and module and virtual.kind(module) == 'types' then
-            aliases[local_name.name.text] = true
-          end
-          return nil
-        end,
-      })
-      parser.visit(chunk, {
-        OperatorExpr = function(node)
-          local _, name = syntax.check_call(node, aliases)
-          local value = name and string_value(source.src, name)
-          if value then found[value] = true end
-          return nil
-        end,
-      })
-    end
-  end
-  local names = vim.tbl_keys(found)
-  table.sort(names)
-  return names
 end
 
 --- @param sources nvelope.bundle.Source[]
@@ -541,25 +486,7 @@ local function add_source(sources, id, src)
   sources[#sources + 1] = { id = id, path = rel, rel = rel, src = src }
 end
 
---- Add each types module the sources require, with the entries their checks
---- reach, and return why each checked name cannot be checked.
---- @param sources nvelope.bundle.Source[]
---- @return table<string, string>?
-local function add_types_modules(sources)
-  local ids = required_virtual_modules(sources, 'types')
-  if #ids == 0 then return nil end
-  local index = annotations.scan(
-    vim.tbl_map(function(source) return { path = source.rel, src = source.src } end, sources)
-  )
-  local entries, problems = types_generate.source(index, checked_names(sources))
-  for _, id in ipairs(ids) do
-    add_source(sources, id, virtual.types_build_source(id, entries))
-  end
-  return problems
-end
-
 --- @class nvelope.bundle.Known
---- @field types? table<string, string> why each class name a types check names cannot be checked
 --- @field constants table<string, table> module id -> the literal table a constant module returns
 
 --- The modules under `root`, read and checked after its project's build
@@ -595,12 +522,21 @@ local function discover(root, exclude, entry)
   for _, id in ipairs(required_virtual_modules(sources, 'build')) do
     add_source(sources, id, virtual.build_source(virtual.asset_root(root)))
   end
-  local types = add_types_modules(sources)
+  -- Transitional: packages released before the types module became a build
+  -- output require `<name>.vendor.nvl.types`, so the bundle writes it as
+  -- `generate()` would. Remove once those packages use a build script.
+  local legacy_sources = vim.tbl_map(
+    function(source) return { path = source.rel, src = source.src } end,
+    sources
+  )
+  for _, id in ipairs(required_virtual_modules(sources, 'types')) do
+    add_source(sources, id, types_code.from_sources(id, legacy_sources))
+  end
   local constants = {}
   for _, source in ipairs(sources) do
     constants[source.id] = fold.constant(source.src)
   end
-  return sources, { types = types, constants = constants }
+  return sources, { constants = constants }
 end
 
 --- `opts.entry` is the module the bundle returns; without one, the bundle
@@ -738,7 +674,6 @@ function M.link(opts)
     define = {},
     link = function(name) return registry.require_text(registry.PLACEHOLDER, name) end,
     virtual_root = virtual_root,
-    types = known.types,
     constants = known.constants,
   }
 
@@ -752,17 +687,18 @@ function M.link(opts)
     local id = table.remove(pending)
     if by_id[id] and not reached[id] then
       reached[id] = true
-      vim.list_extend(pending, vim.tbl_keys(links[id]))
+      vim.list_extend(pending, vim.tbl_keys(assert(links[id])))
     end
   end
 
   local modules = {}
   for id in pairs(reached) do
-    modules[names[id]] = {
-      path = paths[id],
-      name = names[id],
-      key = opts.key .. ':' .. by_id[id].rel,
-      text = texts[id],
+    local name = assert(names[id])
+    modules[name] = {
+      path = assert(paths[id]),
+      name = name,
+      key = opts.key .. ':' .. assert(by_id[id]).rel,
+      text = assert(texts[id]),
     }
   end
   return { modules = modules, entry = opts.entry and names[opts.entry], names = names }

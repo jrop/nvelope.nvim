@@ -13,12 +13,12 @@ local load_module = h.load_module
 after_each(h.remove_created)
 
 describe('public API', function()
-  it('exposes bundle and not run or main', function()
+  it('exposes bundle and the internal behind types.generate, and not run or main', function()
     local Nvelope = load_module()
     local keys = vim.tbl_keys(Nvelope)
     table.sort(keys)
 
-    assert.deep_equal(keys, { 'bundle' })
+    assert.deep_equal(keys, { '_types', 'bundle' })
     assert.equal(type(Nvelope.bundle), 'function')
     assert.is_nil(Nvelope.run)
     assert.is_nil(Nvelope.main)
@@ -32,26 +32,6 @@ describe('public API', function()
     assert.equal(result.out, out)
     assert.equal(result.modules, 1)
     assert.ok(vim.uv.fs_stat(out))
-  end)
-end)
-
-describe('a checkout without development files', function()
-  it('checks the manifest without writing them', function()
-    local checkout = fixture {}
-    vim.system({ 'cp', '-r', 'lua', checkout }):wait()
-    vim.fn.delete(checkout .. '/lua/nvelope/vendor/nvl', 'rf')
-    local project = fixture { ['nvelope.json'] = '{"name": 3}' }
-
-    local proc = vim
-      .system(
-        { 'nvim', '--clean', '-l', checkout .. '/lua/nvelope.lua', '-C', project, 'remove', 'dep' },
-        { text = true }
-      )
-      :wait()
-
-    assert.equal(proc.code, 1)
-    assert.equal(proc.stderr, 'nvl: nvelope.json: .name: expected string, got 3\n')
-    assert.is_nil(vim.uv.fs_stat(checkout .. '/lua/nvelope/vendor/nvl'))
   end)
 end)
 
