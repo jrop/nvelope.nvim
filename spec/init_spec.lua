@@ -327,6 +327,7 @@ describe('init', function()
     local mise_toml = slurp(dir .. '/mise.toml')
     assert.contains(mise_toml, ('"github:jrop/nvelope.nvim" = "%s"'):format(h.cli_version()))
     assert.ok(not mise_toml:find('[tasks', 1, true), mise_toml)
+    assert.ok(not mise_toml:find('emmylua', 1, true), mise_toml)
     local scripts = read_json(dir .. '/nvelope.json').scripts
     local names = vim.tbl_keys(scripts)
     table.sort(names)
@@ -334,6 +335,15 @@ describe('init', function()
       names,
       { 'ci', 'fmt', 'fmt:check', 'lint', 'test', 'test:all', 'test:coverage' }
     )
+  end)
+
+  it('writes a lint script that finds nothing to report in the new project', function()
+    local dir = project_dir 'foo.nvim'
+    assert.equal(init(dir).code, 0)
+
+    local proc = cli { '-C', dir, 'run', 'lint' }
+    assert.equal(proc.code, 0, proc.stdout)
+    assert.contains(proc.stdout or '', '0 findings')
   end)
 
   it('writes a test script that builds, then runs the specs with its arguments', function()

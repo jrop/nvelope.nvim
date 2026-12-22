@@ -19,29 +19,9 @@ local TEMPLATES = {
   ['mise.toml'] = [=[
 # The tools this project runs on. Its scripts are in nvelope.json: `nvl run` lists them.
 
-# Both emmylua tools ship in one GitHub release, and mise lists each repository
-# once, so an alias gives each tool its own name and install directory.
-[tool_alias]
-emmylua_check = "github:EmmyLuaLs/emmylua-analyzer-rust"
-emmylua_ls = "github:EmmyLuaLs/emmylua-analyzer-rust"
-
 [tools]
 "aqua:neovim/neovim" = "0.12.6"
 "github:jrop/nvelope.nvim" = "@VERSION@"
-
-[tools.emmylua_check]
-version = "0.25.1"
-bin = "emmylua_check"
-platforms.linux-x64 = { asset_pattern = "emmylua_check-linux-x64.tar.gz" }
-platforms.macos-arm64 = { asset_pattern = "emmylua_check-darwin-arm64.tar.gz" }
-platforms.macos-x64 = { asset_pattern = "emmylua_check-darwin-x64.tar.gz" }
-
-[tools.emmylua_ls]
-version = "0.25.1"
-bin = "emmylua_ls"
-platforms.linux-x64 = { asset_pattern = "emmylua_ls-linux-x64.tar.gz" }
-platforms.macos-arm64 = { asset_pattern = "emmylua_ls-darwin-arm64.tar.gz" }
-platforms.macos-x64 = { asset_pattern = "emmylua_ls-darwin-x64.tar.gz" }
 ]=],
 
   -- CI runs the same `ci` script a contributor runs locally, so the workflow
@@ -171,7 +151,7 @@ end)
 local SCRIPTS = {
   fmt = 'nvl fmt',
   ['fmt:check'] = 'nvl fmt --check',
-  lint = 'emmylua_check --warnings-as-errors .',
+  lint = 'nvl check',
   test = 'nvl build && nvim --clean -l lua/@NAME@/vendor/test.lua',
   ['test:all'] = 'nvl run --neovim 0.10.4,0.11.7,0.12.6,0.13.0,nightly test',
   ['test:coverage'] = 'nvl run test -- --coverage',

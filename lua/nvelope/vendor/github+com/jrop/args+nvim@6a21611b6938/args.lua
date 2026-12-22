@@ -1,10 +1,10 @@
-local __loading = package.loaded['nvelope/2'] or {} package.loaded['nvelope/2'] = __loading local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)) local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path local __load = (function(key, body, ...) local cached = package.loaded[key] if cached == __loading then if __main then return body({}, ...) end error("loop or previous error loading module '" .. key .. "'", 2) end if cached ~= nil then return cached end package.loaded[key] = __loading if __main then vim.opt.rtp:prepend '.' end local value = body(__main and arg or {}, ...) if value == nil then value = true end package.loaded[key] = value return value end) --[[@as fun<T>(key: string, body: fun(arg: string[], ...): T, ...): T]] return __load("nvelope/2:https://github.com/jrop/args.nvim@32d813a720b423e21f23fcf296aa0abbbacab927:args.lua", function(arg, ...) local M = {}
+local __loading = package.loaded['nvelope/2'] or {} package.loaded['nvelope/2'] = __loading local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)) local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path local __load = (function(key, body, ...) local cached = package.loaded[key] if cached == __loading then if __main then return body({}, ...) end error("loop or previous error loading module '" .. key .. "'", 2) end if cached ~= nil then return cached end package.loaded[key] = __loading if __main then vim.opt.rtp:prepend '.' end local value = body(__main and arg or {}, ...) if value == nil then value = true end package.loaded[key] = value return value end) --[[@as fun<T>(key: string, body: fun(arg: string[], ...): T, ...): T]] return __load("nvelope/2:https://github.com/jrop/args.nvim@6a21611b69383abbb8a1be575cb8dff0fde4f8f0:args.lua", function(arg, ...) local M = {}
 
 -- The spec is validated before parsing, so the lookups below cannot miss.
 --- @diagnostic disable: need-check-nil
 --- @diagnostic disable: param-type-mismatch
 
-local types = { boolean = true, string = true, number = true }
+local option_types = { boolean = true, string = true, number = true }
 
 --- @param message string
 --- @return never
@@ -31,7 +31,7 @@ local function handler(name, definition)
     if #definition ~= 1 then fail(('array type for %s must have one element'):format(name)) end
     definition, multiple = definition[1], true
   end
-  if not types[definition] then
+  if not option_types[definition] then
     fail(('invalid type for %s: %s'):format(name, tostring(definition)))
   end
   return { name = name, type = definition, flag = definition == 'boolean', multiple = multiple }
@@ -234,9 +234,11 @@ end
 --- @return table
 function M.parse(spec, argv)
   if type(spec) ~= 'table' then fail 'spec must be a table' end
-  if type(argv) ~= 'table' then fail 'argv must be a list of strings' end
+  if type(argv) ~= 'table' then fail 'argv must be a table' end
   for i, word in ipairs(argv) do
-    if type(word) ~= 'string' then fail(('argument %d must be a string'):format(i)) end
+    if type(word) ~= 'string' then
+      fail(('argv[%d] must be a string, not %s'):format(i, tostring(word)))
+    end
   end
 
   return parse_level(build(spec), argv, 1)

@@ -73,7 +73,7 @@ Find the kind first, because the right commands differ.
   decides whether it is the main script, so executing the file runs the app
   and requiring it returns the module. See "Executables" below.
 - **A new project.** Run `nvl init` in an empty folder. It writes
-  `nvelope.json`, `lua/<name>.lua`, a spec, `mise.toml` with the scripts
+  `nvelope.json`, `lua/<name>.lua`, a spec, `mise.toml`, the scripts
   `fmt`, `fmt:check`, `lint`, `test`, `test:all`, `test:coverage`, and `ci`,
   a GitHub workflow, and editor settings. It vendors jrop/test.nvim as the dev
   dependency `test`.
@@ -325,7 +325,8 @@ namespaces. Build such a name from the id of `nvim_create_namespace ''`.
 
 Each finding is `<file>:<line>:<column>: <code>: <message>`, and
 `--- @diagnostic disable-next-line: <code>` turns one off. It exits 1 when it
-finds anything. Do not add it to a project's scripts unless the user asks.
+finds anything. The `lint` script of a
+new project runs it.
 
 ## Neovim versions for tests
 
@@ -364,7 +365,7 @@ nvl run --neovim 0.10.4,0.11.7,nightly test   # on each, then exit 1 if any fail
 - In a script, `nvl` is the copy that runs the script, and `VIMRUNTIME` is the
   runtime of the script's Neovim.
 - Join steps with `&&`. A script runs another script with `nvl run <script>`.
-- Tools such as emmylua_check must be on `PATH`. mise puts them there: use
+- Tools that a script calls must be on `PATH`. mise puts them there: use
   `mise exec -- nvl run <script>` when the shell does not activate mise.
 - The Neovim versions that a project supports are in its `test:all` script.
 - A project whose `nvelope.json` still has `tasks` needs that key renamed to

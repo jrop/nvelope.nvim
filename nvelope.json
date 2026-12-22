@@ -2,19 +2,18 @@
   "dependencies": {
     "args": {
       "entry": "args",
-      "ref": "v0.1.2",
+      "ref": "v0.1.3",
       "repo": "jrop/args.nvim"
     }
   },
   "dev_dependencies": {
     "test": {
       "entry": "test",
-      "ref": "v0.4.6",
+      "ref": "v0.4.8",
       "repo": "jrop/test.nvim"
     }
   },
   "name": "nvelope",
-  "storage": "fs",
   "scripts": {
     "ci": "nvl build --check && nvl run fmt:check && nvl run lint:all && nvl run test:all",
     "fmt": "nvl fmt",
@@ -25,5 +24,6 @@
     "test": "nvim --clean -l lua/nvelope/vendor/test.lua --isolate=case",
     "test:all": "printf '%s\\n' 0.10.4 0.11.7 0.12.6 0.13.0 nightly | xargs -P 5 -I {} nvl run --neovim {} test -- --jobs 4",
     "test:coverage": "nvl run test -- --coverage"
-  }
+  },
+  "storage": "fs"
 }

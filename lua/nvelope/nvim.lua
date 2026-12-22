@@ -192,7 +192,7 @@ local function download(version, release)
     M.cache_dir(),
     ('.%s-%d-%d'):format(version, vim.uv.os_getpid(), vim.uv.hrtime())
   )
-  vim.fn.mkdir(tmp, 'p')
+  files.make_dir(tmp)
   local ok, result = pcall(function()
     local file = vim.fs.joinpath(tmp, archive.name)
     local _, err = curl(archive.browser_download_url, file)

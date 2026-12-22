@@ -78,14 +78,14 @@ repository rather than by a nested one.
 The test.nvim tag is fixed per nvelope release, so every scaffold made by one
 release runs the same test runner.
 
-`mise.toml` pins Neovim, emmylua, and the `nvelope` that ran `init`
+`mise.toml` pins Neovim and the `nvelope` that ran `init`
 (`"github:jrop/nvelope.nvim" = "<version>"`). `nvelope.json` defines these
 scripts, which [`nvl run`](#run) runs:
 
 | Script             | Runs                                                              |
 | ------------------ | ----------------------------------------------------------------- |
 | `fmt`, `fmt:check` | `nvl fmt`, and `nvl fmt --check`                                  |
-| `lint`             | `emmylua_check --warnings-as-errors .`                            |
+| `lint`             | [`nvl check`](#check)                                             |
 | `test`             | `nvl build`, then the specs                                       |
 | `test:all`         | `test` on 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly             |
 | `test:coverage`    | `test` with line coverage                                         |
@@ -93,7 +93,7 @@ scripts, which [`nvl run`](#run) runs:
 
 `.emmyrc.json` loads Neovim's runtime as a type library through
 `$VIMRUNTIME`. Neovim sets that variable for the language server it starts,
-and `nvl run` sets it for `lint`, so the types work in both without any setup.
+so the types work there without any setup.
 Another editor gets the types only when `VIMRUNTIME` is set before it starts,
 for example with `eval "$(nvl nvim env 0.12.6)"`.
 
@@ -519,7 +519,8 @@ the files under `lua/<name>/vendor/`, `dist/`, hidden folders, and git
 submodules. Those belong to dependencies, builds, and tools. It checks the types
 against the LuaCATS annotations of the project, of its `vendor/`, and of the
 Neovim that runs `nvl`, and it checks how the code is written. It is
-experimental, it has no options, and no scaffolded script runs it.
+experimental, and it has no options. The `lint` script that [`init`](#init) writes
+runs it.
 
 The type rules are stricter than those of `emmylua_check`:
 

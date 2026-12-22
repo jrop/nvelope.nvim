@@ -15,11 +15,21 @@ function M.read(path)
   return content
 end
 
+--- Make `dir` and its parents. `vim.fn.mkdir(dir, 'p')` fails when another
+--- process makes one of them at the same time, so this accepts a folder that
+--- appears before it can make its own.
+--- @param dir string
+function M.make_dir(dir)
+  if vim.uv.fs_stat(dir) then return end
+  M.make_dir(vim.fs.dirname(dir))
+  local ok, err, name = vim.uv.fs_mkdir(dir, 493) -- rwxr-xr-x
+  if not ok and name ~= 'EEXIST' then die(('cannot make %s: %s'):format(dir, err)) end
+end
+
 --- @param path string
 --- @param content string
 function M.write(path, content)
-  local dir = vim.fs.dirname(path)
-  if dir and dir ~= '.' then vim.fn.mkdir(dir, 'p') end
+  M.make_dir(vim.fs.dirname(path))
   local f, err = io.open(path, 'wb')
   if not f then die(('cannot write %s: %s'):format(path, err)) end
   f:write(content)
