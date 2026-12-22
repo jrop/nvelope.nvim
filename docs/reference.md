@@ -141,8 +141,16 @@ or number keys, and no table twice on one path. `build` fails, and names the
 script, when a script raises an error, returns another type, or returns Lua
 that does not parse.
 
-`build` lists each output that git does not track in a block of the
-project's `.gitignore`:
+Commit the outputs, so that a plain `git clone` has them. To keep an output
+out of the repository instead, put a `--- @nvl ignore` line in its script:
+
+```lua
+-- lua/my/colors.build.lua
+--- @nvl ignore
+return { red = 0xff0000 }
+```
+
+`build` then lists the output in a block of the project's `.gitignore`:
 
 ```gitignore
 # Written by `nvl build`.
@@ -151,10 +159,9 @@ project's `.gitignore`:
 ```
 
 It writes the block only when the list changes, and leaves the rest of the
-file as it is. An output that git tracks is not listed, so the repository
-keeps it. To keep an output, run `git add -f` on it, as the block ignores it
-until then. When a script is gone, `build` deletes the output that the block
-lists for it. It does not delete a tracked output.
+file as it is. An output that git tracks is not listed. When a script is gone,
+`build` deletes the output that the block lists for it. It does not delete a
+committed output.
 
 `build` also writes the development files of the
 [virtual modules](#virtual-modules). It prints each file it writes or
@@ -166,23 +173,13 @@ line per file, when an output differs from what its script returns, or the
 CI runs it to make sure the committed outputs are current.
 
 [`bundle`](#bundle) and [`install`](#install) run `build` first.
-`install --frozen` fails instead of rewriting a tracked output or
-`.gitignore`.
+`install --frozen` fails instead of writing an output or `.gitignore`, so CI
+finds an output that nobody committed. It does write an output that
+`.gitignore` lists.
 
 A build script may require the build-time
 [virtual module](#virtual-modules) `<name>.vendor.nvl.types`. Its
 `generate()` writes a types module; see [Types](#types).
-
-A script that holds a `--- @nvl no-ignore` line is never listed in the
-`.gitignore` block, so its output is committed from the start, with no
-`git add -f`. Use it for an output that the source needs at runtime, such as a
-types module:
-
-```lua
--- lua/myplugin/types.build.lua
---- @nvl no-ignore
-return require('myplugin.vendor.nvl.types').generate()
-```
 
 ### `bundle`
 
@@ -1231,7 +1228,6 @@ the module with the build-time virtual module `<name>.vendor.nvl.types`:
 
 ```lua
 -- lua/myplugin/types.build.lua
---- @nvl no-ignore
 return require('myplugin.vendor.nvl.types').generate()
 ```
 

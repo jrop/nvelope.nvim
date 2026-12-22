@@ -36,13 +36,14 @@ reaches, so development and a bundle run the same file. The virtual module
 `types` is build-time only: install writes a stub whose `generate()` raises,
 and the build runner's loader answers `*.vendor.nvl.types` with nvl's real
 generator (`_types` on the CLI module) for the script's own output module. It
-is the only build-time API; do not add others without the user. `--- @nvl no-ignore` in a script keeps its output out of
-`.gitignore`. No annotation reader ships.
+is the only build-time API; do not add others without the user. No
+annotation reader ships.
 
 A build script `x.build.lua` returns Lua source (a string) or data (a table),
-and `nvl build` writes it to `x.lua`. Outputs git does not track are listed in
-a managed block of the root `.gitignore`; committing one is the opt-in to keep
-it. `bundle` and `install` run `build` first.
+and `nvl build` writes it to `x.lua`. Outputs are committed, so a
+plain `git clone` works without `nvl`. A `--- @nvl ignore` line in a script
+opts out: a managed block of the root `.gitignore` lists its output, unless git
+tracks it. `bundle` and `install` run `build` first.
 
 ## Commands
 
@@ -119,9 +120,8 @@ deletes `nvelope.local.json` when it has no other link.
   source with a generated-by line or a table as sorted data, between
   `-- stylua: ignore start` and `-- stylua: ignore end` (stylua documents only
   a range that closes in the scope it opens in), and keeps the `.gitignore`
-  block of untracked outputs (`plan`, `run`, `check`), except a script's with a
-  `--- @nvl no-ignore` line. `run { frozen = true }` fails instead of
-  rewriting a tracked file. The child puts a loader before the path search
+  block of the outputs whose script has a `--- @nvl ignore` line (`plan`, `run`,
+  `check`). `run { frozen = true }` fails instead of writing any other output. The child puts a loader before the path search
   that answers `*.vendor.nvl.types` with `{ generate }`: it `dofile`s nvl
   (`lua/nvelope.lua` with `lua/` on `package.path` in a checkout, else the
   bundle itself, found from `build.lua`'s own source) and calls its `_types`

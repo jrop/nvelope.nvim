@@ -229,8 +229,7 @@ return colors
 ```
 
 1. Run `nvl build`. It writes `lua/myplugin/colors.lua`, which returns the
-   table, and lists the file in the project's `.gitignore`. Comments in the
-   file make stylua leave it alone.
+   table. Comments in the file make stylua leave it alone.
 2. Require the module as usual: `require 'myplugin.colors'`.
 3. Run `nvl bundle myplugin`. It runs the scripts first, and each read such
    as `colors.red` becomes a number in the bundle.
@@ -238,10 +237,10 @@ return colors
 The script runs in its own `nvim --clean -l`, in the project directory, so it
 can require the project's modules and read its files.
 
-To commit the output, so that a plain `git clone` has it, add it with
-`git add -f lua/myplugin/colors.lua`. `nvl build` then leaves it out of
-`.gitignore`. In CI, run `nvl build --check`, which fails when a committed
-output differs from what its script returns. See [`build`](reference.md#build)
+Commit the output, so that a plain `git clone` has it. In CI, run
+`nvl build --check`, which fails when an output differs from what its script
+returns. To have git ignore the output instead, put a `--- @nvl ignore` line in
+the script. See [`build`](reference.md#build)
 for every rule.
 
 ## Stamp build metadata
@@ -312,7 +311,6 @@ module:
 
 ```lua
 -- lua/myplugin/types.build.lua
---- @nvl no-ignore
 return require('myplugin.vendor.nvl.types').generate()
 ```
 
@@ -340,8 +338,7 @@ return M
    error in place of the class.
 2. Run `nvl build`. It writes `lua/myplugin/types.lua` with a checker for
    each class that a check names.
-3. Commit that file with the change. The `--- @nvl no-ignore` line keeps it
-   out of `.gitignore`.
+3. Commit that file with the change.
 
 Run `nvl build` again after you change an annotation or add a check. The
 test scripts run it first. To have Neovim run it on each save, set `'exrc'`,

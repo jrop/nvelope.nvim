@@ -67,12 +67,21 @@ describe('build scripts', function()
     assert.contains(slurp(project .. '/lua/my/words.lua'), '"ALPHA",\n  "BETA",')
   end)
 
-  it('ignores its outputs in .gitignore, except one that git tracks', function()
+  it('leaves its output out of .gitignore, so git add takes it', function()
     local project = fixture {
       ['.gitignore'] = '/dist/\n',
       ['lua/my/a.build.lua'] = 'return {}',
-      ['lua/my/b.build.lua'] = 'return {}',
-      ['lua/my/kept.build.lua'] = 'return {}',
+    }
+    build_ok { '-C', project, 'build' }
+    assert.equal(slurp(project .. '/.gitignore'), '/dist/\n')
+  end)
+
+  it('lists the output of an @nvl ignore script in .gitignore, unless git tracks it', function()
+    local project = fixture {
+      ['.gitignore'] = '/dist/\n',
+      ['lua/my/a.build.lua'] = '--- @nvl ignore\nreturn {}',
+      ['lua/my/b.build.lua'] = '-- Slow to build.\n--- @nvl ignore\nreturn {}',
+      ['lua/my/kept.build.lua'] = '--- @nvl ignore\nreturn {}',
     }
     h.git(project, { 'init', '-q' })
     build_ok { '-C', project, 'build' }
@@ -98,10 +107,10 @@ describe('build scripts', function()
     assert.equal(slurp(project .. '/.gitignore'), '/dist/\n\n\n/tmp')
   end)
 
-  it('deletes the output of a script that is gone, and its ignore line', function()
+  it('deletes the ignored output of a script that is gone, and its ignore line', function()
     local project = fixture {
       ['.gitignore'] = '/dist/\n',
-      ['lua/my/a.build.lua'] = 'return {}',
+      ['lua/my/a.build.lua'] = '--- @nvl ignore\nreturn {}',
     }
     build_ok { '-C', project, 'build' }
     os.remove(project .. '/lua/my/a.build.lua')
@@ -142,25 +151,22 @@ describe('build scripts', function()
   it('run on install, and install --frozen rewrites only the outputs git ignores', function()
     local project = fixture {
       ['nvelope.json'] = vim.json.encode { name = 'my' },
-      ['lua/my/ignored.build.lua'] = 'return { n = 1 }',
+      ['lua/my/ignored.build.lua'] = '--- @nvl ignore\nreturn { n = 1 }',
       ['lua/my/kept.build.lua'] = 'return { n = 1 }',
     }
     h.git(project, { 'init', '-q' })
     h.install(project, {})
     assert.contains(slurp(project .. '/lua/my/ignored.lua'), 'n = 1')
-    h.git(project, { 'add', '-f', 'lua/my/kept.lua' })
-    h.install(project, {})
 
     os.remove(project .. '/lua/my/ignored.lua')
     h.install(project, { '--frozen' })
     assert.contains(slurp(project .. '/lua/my/ignored.lua'), 'n = 1')
 
-    local f = assert(io.open(project .. '/lua/my/kept.build.lua', 'wb'))
-    f:write 'return { n = 2 }'
-    f:close()
+    -- A clone lacks an output that nobody committed.
+    os.remove(project .. '/lua/my/kept.lua')
     h.run_fail(
       { '-C', project, 'install', '--frozen' },
-      'install --frozen: would rewrite lua/my/kept.lua'
+      'install --frozen: would write lua/my/kept.lua'
     )
   end)
 

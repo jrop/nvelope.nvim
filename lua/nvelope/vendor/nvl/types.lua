@@ -6,7 +6,6 @@ local M = {}
 ---
 --- ```lua
 --- -- lua/<name>/types.build.lua
---- --- @nvl no-ignore
 --- return require('nvelope.vendor.nvl.types').generate()
 --- ```
 --- @return string

@@ -571,11 +571,11 @@ otherwise written by hand or by a script that each project wires up itself.
 writes `x.lua`. The output is a plain module, so development, the editor, and
 the bundler all read it as they read any other module.
 
-The output is ignored by git by default, so a generated file does not show
-up in every diff. A project can still commit it, i.e. a plain `git clone` of
-a plugin then works without `nvl`. Committing is the choice: `build` never
-lists a tracked output in `.gitignore`, and `build --check` keeps a committed
-output current.
+The output is committed by default, because most plugin managers install a
+plugin with a plain `git clone`. A clone without the output would fail at the
+`require` that loads it. The cost is that a generated file shows up in diffs. A
+script can opt out with a `--- @nvl ignore` line, and `build --check` keeps a
+committed output current.
 
 A script that returns a table returns data, which the bundle can fold. An
 example is `limits.max`, read from a data module: the bundle replaces the

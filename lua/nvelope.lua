@@ -152,9 +152,9 @@ Usage: nvl build [options]
 
 Runs every build script, a file named <module>.build.lua, and writes its
 result to <module>.lua beside it. A string result is Lua source, and a table
-result is data, written as `return <table>`. The project's .gitignore lists
-each output that git does not track, so commit an output with `git add -f`
-to keep it in the repository.
+result is data, written as `return <table>`. Commit the outputs, so that a plain
+`git clone` has them. A `--- @nvl ignore` line in a script lists its output
+in the project's .gitignore instead.
 
 Options:
   --check            Fail when an output is stale, and write nothing

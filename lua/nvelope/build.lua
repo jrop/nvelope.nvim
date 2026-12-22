@@ -225,48 +225,42 @@ end
 --- @field changed table<string, string> each output that differs from its file, by path relative to the project
 --- @field deleted string[] the outputs the `.gitignore` block lists whose script is gone
 --- @field gitignore? string the new text of `.gitignore`, when its block changes
---- @field tracked table<string, true> the outputs git tracks
+--- @field ignored string[] the outputs the block lists
 
 --- Run every build script under `dir`, and compare with what is on disk: the
---- outputs, and the `.gitignore` block that lists the outputs git does not
---- track. A script with a `--- @nvl no-ignore` line is never listed, so its
---- output is committed from the start.
+--- outputs, and the `.gitignore` block. The block lists the output of each
+--- script with a `--- @nvl ignore` line, unless git tracks it. Any other output
+--- is committed, so a plain `git clone` has every module.
 --- @param dir string the project
 --- @return nvelope.build.Plan
 local function plan(dir)
-  local changed, outputs, current, kept = {}, {}, {}, {}
+  local changed, ignorable, current = {}, {}, {}
   for _, script in ipairs(files.own_lua(dir)) do
     if script:match '%.build%.lua$' then
       local output = script:gsub('%.build%.lua$', '.lua')
       local content = render(script, run_script(dir, script))
       if files.read(dir .. '/' .. output) ~= content then changed[output] = content end
-      outputs[#outputs + 1], current[output] = output, true
-      kept[output] = (
-        '\n'
-        .. assert(files.read(dir .. '/' .. script))
-      ):find '\n%-%-%-%s*@nvl%s+no%-ignore'
-        ~= nil
+      current[output] = true
+      local source = '\n' .. assert(files.read(dir .. '/' .. script))
+      if source:find '\n%-%-%-%s*@nvl%s+ignore' then ignorable[#ignorable + 1] = output end
     end
   end
-  sorted(outputs)
+  sorted(ignorable)
   local rest, listed = read_block(files.read(dir .. '/.gitignore') or '')
-  local is_tracked = tracked(dir, outputs)
-  local ignored = vim.tbl_filter(
-    function(output) return not is_tracked[output] and not kept[output] end,
-    outputs
-  )
+  local is_tracked = tracked(dir, ignorable)
+  local ignored = vim.tbl_filter(function(output) return not is_tracked[output] end, ignorable)
   local gitignore = not vim.deep_equal(listed, ignored) and with_block(rest, ignored) or nil
   return {
     changed = changed,
     deleted = vim.tbl_filter(function(output) return not current[output] end, listed),
     gitignore = gitignore,
-    tracked = is_tracked,
+    ignored = ignored,
   }
 end
 
 --- Run every build script under `dir` and write what changed. An output the
 --- `.gitignore` block lists whose script is gone is deleted. When `frozen`,
---- a change to a file git tracks fails instead.
+--- a change to any file but an ignored output fails instead.
 --- @param dir string the project
 --- @param opts? { frozen?: boolean }
 --- @return string[] lines one per output written or deleted
@@ -275,7 +269,9 @@ function M.run(dir, opts)
   if opts and opts.frozen then
     local would = {}
     for _, output in ipairs(sorted(vim.tbl_keys(result.changed))) do
-      if result.tracked[output] then would[#would + 1] = 'would rewrite ' .. output end
+      if not vim.list_contains(result.ignored, output) then
+        would[#would + 1] = 'would write ' .. output
+      end
     end
     if result.gitignore then would[#would + 1] = 'would rewrite .gitignore' end
     if #would > 0 then die('install --frozen: ' .. table.concat(would, ', ')) end

@@ -49,7 +49,6 @@ local M = {}
 ---
 --- ```lua
 --- -- lua/<name>/types.build.lua
---- --- @nvl no-ignore
 --- return require('@MODULE@').generate()
 --- ```
 --- @return string

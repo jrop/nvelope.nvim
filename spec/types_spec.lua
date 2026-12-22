@@ -1,5 +1,4 @@
 local Test = require 'nvelope.vendor.test'
-local files = require 'nvelope.files'
 local h = require 'spec.helpers'
 local describe, it, after_each = Test.describe, Test.it, Test.after_each
 local assert = Test.assert
@@ -37,7 +36,7 @@ local function write(path, content)
   f:close()
 end
 
-local TYPES_BUILD = "--- @nvl no-ignore\nreturn require('myplug.vendor.nvl.types').generate()\n"
+local TYPES_BUILD = "return require('myplug.vendor.nvl.types').generate()\n"
 
 local SETUP = table.concat({
   "local types = require 'myplug.types'",
@@ -229,7 +228,7 @@ describe('the types build output', function()
       h.git(project, { 'add', '-f', 'lua/myplug/types.lua' })
       local init = project .. '/lua/myplug/init.lua'
       write(init, (h.slurp(init):gsub('%-%-%-@field name string', '---@field name integer')))
-      run_fail({ '-C', project, 'install', '--frozen' }, 'would rewrite lua/myplug/types.lua')
+      run_fail({ '-C', project, 'install', '--frozen' }, 'would write lua/myplug/types.lua')
     end)
 
     it('installs a build-time stub whose generate only a build implements', function()
@@ -247,18 +246,6 @@ describe('the types build output', function()
       local runtime = assert(io.open 'lua/nvelope/types/lib.lua'):read '*a'
       local generated = h.slurp(project .. '/lua/myplug/types.lua'):gsub('\n  ', '\n')
       assert.ok(generated:find(runtime, 1, true) ~= nil)
-    end)
-
-    it('keeps the output of a script with an @nvl no-ignore line out of .gitignore', function()
-      local project = project_with_setup()
-      local function ignores() return files.read(project .. '/.gitignore') or '' end
-      assert.ok(not ignores():find('types.lua', 1, true))
-      write(
-        project .. '/lua/myplug/types.build.lua',
-        "return require('myplug.vendor.nvl.types').generate()\n"
-      )
-      assert.equal(h.cli({ '-C', project, 'build' }).code, 0)
-      assert.contains(ignores(), '/lua/myplug/types.lua')
     end)
   end)
 
