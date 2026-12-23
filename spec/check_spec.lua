@@ -1069,6 +1069,204 @@ end
 return M
 ]==] end)
 
+  it('links the parameters of a callback that a union of functions lists', function() expects [==[
+local M = {}
+--- @param cb fun(err: string)|fun(err: nil, node: demo.Node)
+function M.read(cb)
+  cb 'failed'
+  cb(nil, { name = 'x' })
+  cb(nil) -- expect: param-type-mismatch
+end
+M.read(function(err, node)
+  if err then return print(#err) end
+  print(#node.name)
+end)
+M.read(function(err, node)
+  if not node then return print(#err) end
+  print(#node.name)
+end)
+M.read(function(_, node)
+  print(node.name) -- expect: need-check-nil
+end)
+return M
+]==] end)
+
+  it(
+    'links the parameters of a callback that the overloads of a class list',
+    function() expects [==[
+local M = {}
+--- @class demo.Callback
+--- @overload fun(err: string)
+--- @overload fun(err: nil, node: demo.Node)
+
+--- @param cb demo.Callback
+function M.read(cb)
+  cb 'failed'
+  cb(nil, { name = 'x' })
+  cb(nil) -- expect: param-type-mismatch
+end
+M.read(function(err, node)
+  if err then return print(#err) end
+  print(#node.name)
+end)
+M.read(function(_, node)
+  print(node.name) -- expect: need-check-nil
+end)
+return M
+]==] end
+  )
+
+  it('asks a callback to take each call that its type lists', function() expects [==[
+local M = {}
+--- @class demo.Callback
+--- @overload fun(err: string)
+--- @overload fun(err: nil, node: demo.Node)
+
+--- @class demo.Named: demo.Callback
+--- @field name string
+
+--- @param cb demo.Callback
+function M.class(cb) cb 'failed' end
+--- @param cb fun(err: string)|fun(err: nil, node: demo.Node)
+function M.union(cb) M.class(cb) end
+--- @param cb demo.Named
+function M.named(cb) M.union(cb) end
+
+--- @param err string
+local function only_error(err) print(#err) end
+--- @param err string?
+--- @param node demo.Node?
+local function both(err, node) print(err, node) end
+M.class(only_error) -- expect: param-type-mismatch
+M.union(only_error) -- expect: param-type-mismatch
+M.class(both)
+M.union(both)
+M.named(both) -- expect: param-type-mismatch
+return M
+]==] end)
+
+  it(
+    'links the parameters of a callback through an alias with a type parameter',
+    function() expects [==[
+local M = {}
+--- @alias demo.Result<T> fun(err: string)|fun(err: nil, result: T)
+
+--- @param cb demo.Result<demo.Node>?
+function M.read(cb)
+  if type(cb) == 'function' then cb(nil, { name = 'x' }) end
+end
+M.read(function(err, node)
+  if err then return print(#err) end
+  print(#node.name)
+  print(node.nope) -- expect: undefined-field
+end)
+
+--- @generic T
+--- @param item T
+--- @param cb fun(err: string)|fun(err: nil, result: T)
+function M.give(item, cb) cb(nil, item) end
+M.give('x', function(err, text)
+  if err then return print(#err) end
+  print(#text)
+end)
+return M
+]==] end
+  )
+
+  it('keeps the link in a closure over variables that no longer change', function() expects [==[
+--- @param cb fun(err: string)|fun(err: nil, node: demo.Node)
+local function read(cb) cb(nil, { name = 'x' }) end
+read(function(err, node)
+  vim.schedule(function()
+    if err then return print(#err) end
+    print(#node.name)
+  end)
+end)
+read(function(err, node)
+  vim.schedule(function()
+    if err then return end
+    print(node.name) -- expect: need-check-nil
+  end)
+  err = nil
+end)
+return read
+]==] end)
+
+  it('passes linked values on to a function that takes each combination', function() expects [==[
+--- @alias demo.Callback fun(err: string)|fun(err: nil, node: demo.Node)
+
+--- @param cb demo.Callback
+local function read(cb) cb(nil, { name = 'x' }) end
+--- @param cb demo.Callback
+--- @param err string?
+--- @param node demo.Node?
+local function forward(cb, err, node)
+  read(cb)
+  read(function(e, n) cb(e, n) end)
+  read(function(e, n) cb(n and 'x', e) end) -- expect: param-type-mismatch, param-type-mismatch
+  cb(err, node) -- expect: param-type-mismatch, param-type-mismatch
+end
+return forward
+]==] end)
+
+  it('solves a type parameter from any call that a callback takes', function() expects [==[
+--- @generic T
+--- @param cb fun(err: string)|fun(err: nil, result: T)
+--- @return T[]
+local function results(cb)
+  local out = {}
+  cb 'x'
+  print(cb)
+  return out
+end
+--- @param err string?
+--- @param node demo.Node?
+local function done(err, node) print(err, node) end
+for _, node in ipairs(results(done)) do
+  print(node.name)
+  print(node.nope) -- expect: undefined-field
+end
+return results
+]==] end)
+
+  it('names every call that a callback has to take', function()
+    local project = h.fixture {
+      ['lua/demo/init.lua'] = [[
+--- @param cb fun(err: string)|fun(err: nil, count: integer)
+local function read(cb) cb(nil, 1) end
+--- @param err string
+local function failed(err) print(#err) end
+read(failed)
+return read
+]],
+    }
+    local findings = check.check(project)
+    assert.equal(#findings, 1)
+    assert.equal(
+      assert(findings[1]).message,
+      'expected `fun(err: string)|fun(err: nil, count: integer)` but found `fun(err: string)`'
+    )
+  end)
+
+  it('lets a function stand in for a definition with overloads', function() expects [==[
+local saved = vim.fn.stdpath
+vim.fn.stdpath = function(what) return what == 'cache' and '/tmp' or saved(what) end
+return saved
+]==] end)
+
+  it('keeps functions with different returns apart in a union', function() expects [==[
+local M = {}
+--- @param make fun(): string|fun(n: integer): string
+function M.nested(make) return make() end
+--- @param make (fun(n: integer): string)|(fun(n: string): integer)
+function M.apart(make) return make end
+--- @param n integer
+--- @return string
+local function text(n) return ('x'):rep(n) end
+M.apart(text)
+return M
+]==] end)
+
   it('keeps the literal type that a comment gives a field, also in other files', function()
     expects(
       [==[

@@ -133,6 +133,7 @@ local M = {}
 --- @field state? string
 --- @field stated? boolean whether a comment gives the function its type
 --- @field contextual? nvelope.check.Fn the type that the place it is passed to gives it
+--- @field given_packs? nvelope.check.Pack[] the arguments that each call from that place gives
 --- @field unstated? boolean whether a function that is passed there may return anything
 --- @field loose? boolean whether nothing says what its parameters are
 --- @field wanted_rets? nvelope.check.Pack[]
@@ -564,6 +565,14 @@ function M.show(t, depth)
     end
     return table.concat(out, ' & ')
   elseif k == 'fn' then
+    local overloads = not t.node and t.overloads or {}
+    if #overloads > 0 then
+      local calls = { M.show(M.new(vim.tbl_extend('force', t, { overloads = {} })), depth - 1) }
+      for _, overload in ipairs(overloads) do
+        calls[#calls + 1] = M.show(overload, depth - 1)
+      end
+      return table.concat(calls, '|')
+    end
     local params = {}
     for i, param in ipairs(t.params) do
       local text = param.type and ': ' .. M.show(param.type, depth) or ''

@@ -58,6 +58,9 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   their CI).
 - The check separates errors from warnings. Only errors fail it, unless the
   project asks for more (consumers: nvelope and tuis.nvim, which ask for more).
+- An author states each call that a callback has to take, such as an error or a
+  result, and a test of one value says what the other is (owner: jrop, consumer:
+  tuis.nvim).
 - The check repairs the findings that need no judgment (consumer: jrop).
 - An author turns off one finding with a comment, and the check reports a
   comment that turns off nothing (consumers: the sibling plugins).

@@ -511,7 +511,8 @@ The type rules are stricter than those of `emmylua_check`:
   still be nil when `path` is nil. To say that a function gives one or the other,
   write `--- @return_overload string` and `--- @return_overload nil, string`. The
   same is true for a callback such as `fun(err: string?, data: string?)`: test
-  `data` itself, because at the end of a stream both are nil.
+  `data` itself, because at the end of a stream both are nil. To say that a
+  callback gets one or the other, [list its calls](#callbacks-with-several-calls).
 - A call can undo a test. After `if node.next then rename(node) end`, the
   checker reads what `rename` assigns, and forgets `node.next` only when
   `rename` may change it. A call to a function that it cannot read, such as a
@@ -566,6 +567,43 @@ local function width(shape)
   return shape.side
 end
 ```
+
+#### Callbacks with several calls
+
+A union of function types with the same returns is one function that has to take
+each of those calls. An example is a callback that gets an error or a result:
+
+```lua
+--- @param path string
+--- @param cb fun(err: string)|fun(err: nil, text: string)
+local function read(path, cb)
+  local file, problem = io.open(path)
+  if not file then return cb(problem) end
+  cb(nil, file:read '*a')
+end
+
+read('notes.txt', function(err, text)
+  if err then return print(err) end
+  print(#text)
+end)
+```
+
+A test of `err` says what `text` is, and a test of `text` says what `err` is.
+Three things are errors: a call that is not in the list, such as `cb(nil)`, a
+callback that takes only some of the calls, such as one whose parameter is
+`err: string`, and a use of `text` without a test. A callback may pass both
+values on, as in `cb(err, text)`, to a function that takes the same calls.
+
+A class that has `@overload` lines and no fields means the same:
+
+```lua
+--- @class myplugin.ReadCallback
+--- @overload fun(err: string)
+--- @overload fun(err: nil, text: string)
+```
+
+In a union, functions with different returns stay alternatives: the value is one
+of them.
 
 A table from an enumeration to a type, such as `table<'left'|'right', string>`,
 has a value for each key, so its values need no test.

@@ -567,6 +567,17 @@ local function arguments_fit(given, wanted)
   return true
 end
 
+--- Each way to call `fn`: its own signature, then its overloads.
+--- @param fn nvelope.check.Fn
+--- @return nvelope.check.Fn[]
+function M.calls(fn) return vim.list_extend({ fn }, fn.overloads or {}) end
+
+--- The calls that a function has to take to stand in the place of `fn`. The
+--- overloads of a definition only say more about its own signature.
+--- @param fn nvelope.check.Fn
+--- @return nvelope.check.Fn[]
+function M.required_calls(fn) return fn.node and { fn } or M.calls(fn) end
+
 --- @param a nvelope.check.Type
 --- @param b nvelope.check.Type
 --- @return boolean
@@ -624,13 +635,22 @@ local function compute(a, b)
   if b.k == 'fn' then
     local callee = a.k == 'fn' and a or M.call_of(a)
     if not callee then return false end
-    if functions_fit(callee, b) then return true end
-    for _, overload in ipairs(callee.overloads or {}) do
-      if functions_fit(overload, b) then return true end
+    if #(callee.tparams or {}) > 0 then return true end
+    for _, want in ipairs(M.required_calls(b)) do
+      local fits = false
+      for _, call in ipairs(M.calls(callee)) do
+        fits = fits or functions_fit(call, want)
+      end
+      if not fits then return false end
     end
-    return #(callee.tparams or {}) > 0
+    return true
   end
-  if a.k == 'fn' then return false end
+  if a.k == 'fn' then
+    -- A class that lists only calls describes a function. One with fields is a
+    -- table.
+    local call = b.k == 'class' and not next(M.fields(b) or {}) and M.call_of(b)
+    return call and M.is_sub(a, call) or false
+  end
 
   if a.writable and not b.writable then return false end
   if b.k == 'table' then return TABLES[a.k] or false end
@@ -916,11 +936,13 @@ function M.infer(solver, want, got, depth)
     for i, param in ipairs(callee.params) do
       params[i] = param.type or T.any
     end
-    local wanted = { rest = want.vararg }
-    for i, param in ipairs(want.params) do
-      wanted[i] = param.type or T.any
+    for _, call in ipairs(M.required_calls(want)) do
+      local wanted = { rest = call.vararg }
+      for i, param in ipairs(call.params) do
+        wanted[i] = param.type or T.any
+      end
+      M.infer_pack(solver, wanted, params)
     end
-    M.infer_pack(solver, wanted, params)
     local wanted_rets = want.rets and want.rets[1]
     if wanted_rets then
       for _, pack in ipairs(M.hooks.rets(callee)) do

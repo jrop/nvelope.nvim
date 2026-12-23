@@ -446,6 +446,40 @@ function Program:load(name)
   end
 end
 
+--- @param a nvelope.check.Fn
+--- @param b nvelope.check.Fn
+--- @return boolean
+local function same_returns(a, b)
+  return vim.deep_equal(
+    vim.tbl_map(T.tuple, a.rets or EMPTY),
+    vim.tbl_map(T.tuple, b.rets or EMPTY)
+  )
+end
+
+--- The union that an annotation writes. Its functions with the same returns are
+--- one function that takes each of the calls, because code that has only the
+--- union could not call it otherwise.
+--- @param members nvelope.check.Type[]
+--- @return nvelope.check.Type
+local function stated_union(members)
+  local fns = {} --- @type nvelope.check.Fn[]
+  local rest = {} --- @type nvelope.check.Type[]
+  for _, member in ipairs(T.members(T.union(members))) do
+    if member.k == 'fn' then
+      fns[#fns + 1] = member
+    else
+      rest[#rest + 1] = member
+    end
+  end
+  local first = fns[1]
+  if not first then return T.union(members) end
+  for _, fn in ipairs(fns) do
+    if not same_returns(first, fn) then return T.union(members) end
+  end
+  rest[#rest + 1] = relate.call_of(T.intersection(fns))
+  return T.union(rest)
+end
+
 --- @param file nvelope.check.File
 --- @param block nvelope.types.Block
 --- @param name string
@@ -468,7 +502,7 @@ function Program:declare(file, block, name)
           for i, read in ipairs(alias.types) do
             members[i] = self:resolve(read, vars)
           end
-          body = #members > 0 and T.union(members) or T.any
+          body = #members > 0 and stated_union(members) or T.any
           decl.pending = false
         end
         local map = {}
@@ -660,7 +694,7 @@ function Program:resolve(node, vars)
     for i, member in ipairs(n.members) do
       members[i] = self:resolve(member, vars)
     end
-    return T[kind](members)
+    return kind == 'union' and stated_union(members) or T.intersection(members)
   end
   if kind == 'tuple' then
     local list = {}

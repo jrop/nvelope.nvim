@@ -1389,6 +1389,13 @@ function Flow:captured(node)
       end
     end
   end
+  for place, group in pairs(state.groups) do
+    local settled = true
+    for _, other in pairs(group.places) do
+      settled = settled and out.facts[other] ~= nil
+    end
+    if settled then out.groups[place] = group end
+  end
   return out
 end
 
@@ -1410,6 +1417,27 @@ function Flow:check_param_names(body, doc, is_method)
       self:report(node, 'undefined-doc-param', 'the function has no parameter `%s`', name)
     end
   end
+end
+
+--- The arguments that a function with `count` parameters gets in the place of
+--- `fn`, for each call.
+--- @param fn nvelope.check.Fn
+--- @param count integer
+--- @return nvelope.check.Pack[]
+local function given_packs(fn, count)
+  local packs = {}
+  for i, call in ipairs(relate.required_calls(fn)) do
+    local pack = {}
+    for j = 1, count do
+      local param = call.params[j]
+      local t = param and (param.type or ANY) or NIL
+      if param and param.optional then t = T.optional(t) end
+      if not param and call.vararg then t = T.optional(call.vararg) end
+      pack[j] = t
+    end
+    packs[i] = pack
+  end
+  return packs
 end
 
 --- @param node any
@@ -1438,14 +1466,14 @@ function Flow:closure(node, body, doc, want, self_type, vars, class_params)
   end
   fn.loose = want ~= nil and want.k == 'any' or nil
   if wanted then
+    local packs = given_packs(wanted, #fn.params)
     for i, param in ipairs(fn.params) do
-      local given = wanted.params[i]
       if not param.type then
-        param.type = given and given.type or wanted.vararg and T.optional(wanted.vararg)
-        param.optional = given and given.optional or nil
+        param.type = T.at(packs, i)
         param.contextual = true
       end
     end
+    fn.given_packs = packs
     if wanted.rets and not fn.rets and not wanted.unstated then
       local open = false
       for _, pack in ipairs(wanted.rets) do
@@ -1594,9 +1622,11 @@ function Flow:bind_params(fn)
       self.frame.params[self:root(self_binding)] = { given = self.frame.given, index = 1 }
     end
   end
+  local places = {}
   for i, name in ipairs(fn.node.params) do
     local param = params[i + offset] or { name = name }
     local binding = self:binding(name)
+    if binding and param.contextual then places[i + offset] = self:root(binding) end
     if binding then
       local t = param.type
       local info = self:info(binding)
@@ -1613,6 +1643,18 @@ function Flow:bind_params(fn)
       self.frame.params[self:root(binding)] =
         { given = self.frame.given, index = i + offset - (fn.receiver and 1 or 0) }
     end
+  end
+  self:link(places, fn.given_packs or EMPTY)
+end
+
+--- Lets a test of one place say something about the others.
+--- @param places nvelope.check.Place[]
+--- @param packs nvelope.check.Pack[] the values that the places can hold together
+function Flow:link(places, packs)
+  if #packs < 2 then return end
+  local group = { places = places, packs = packs }
+  for _, place in pairs(places) do
+    self.frame.state.groups[place] = group
   end
 end
 
@@ -2110,10 +2152,51 @@ function Flow:call(node, want)
   end
   local arguments, rest, certain = self:arguments(node)
   if receiver then table.insert(arguments, 1, { node = callee_node.left, type = receiver }) end
-  local results = self:invoke(node, callee, arguments, rest, certain, receiver and 1 or 0, want)
+  local results = {}
+  for _, given in ipairs(self:combinations(callee, arguments)) do
+    local found = self:invoke(node, callee, given, rest, certain, receiver and 1 or 0, want)
+    vim.list_extend(results, found)
+  end
   if not optional then return results end
   local out = { { NIL } }
   vim.list_extend(out, results)
+  return out
+end
+
+--- The arguments of each call that `arguments` can make. Variables that one
+--- callback got together, such as an error and a result, fit an overload only in
+--- the combinations that exist.
+--- @param callee nvelope.check.Type
+--- @param arguments nvelope.check.Argument[]
+--- @return nvelope.check.Argument[][]
+function Flow:combinations(callee, arguments)
+  local fn = relate.call_of(callee)
+  if not fn or #relate.calls(fn) < 2 then return { arguments } end
+  local group --- @type nvelope.check.Group?
+  local slots = {} --- @type table<integer, integer>
+  for i, argument in ipairs(arguments) do
+    local place = argument.type and self:place(argument.node)
+    local found = place and self.frame.state.groups[place]
+    group = group or found
+    for slot, other in pairs(found and found == group and group.places or EMPTY) do
+      if other == place then slots[i] = slot end
+    end
+  end
+  if not group or vim.tbl_count(slots) < 2 then return { arguments } end
+  local out = {}
+  for i, pack in ipairs(group.packs) do
+    local given = {}
+    for j, argument in ipairs(arguments) do
+      local t = slots[j] and T.at({ pack }, slots[j]) or argument.type
+      given[j] = { node = argument.node, type = t }
+    end
+    -- A nil at the end is the same as no argument.
+    for j = #given, 1, -1 do
+      if not slots[j] or given[j].type ~= NIL then break end
+      given[j] = nil
+    end
+    out[i] = given
+  end
   return out
 end
 
@@ -3185,11 +3268,8 @@ end
 function Flow:remember(node, packs, places)
   local state = self.frame.state
   if #packs > 1 and #node.names > 1 then
-    local group = { places = places, packs = packs }
     if #node.values > 1 then return end
-    for _, place in pairs(places) do
-      state.groups[place] = group
-    end
+    self:link(places, packs)
   end
   local place = places[1]
   if #node.names ~= 1 or #node.values ~= 1 or not place then return end
