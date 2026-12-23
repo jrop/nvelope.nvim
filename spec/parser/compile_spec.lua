@@ -3,6 +3,7 @@ local describe, it = Test.describe, Test.it
 local assert = Test.assert
 
 local M = require 'nvelope.parser'
+local check_coverage = require 'spec.parser.coverage'
 local lua51 = require 'spec.parser.lua51'
 if not lua51 then
   Test.pending 'compile (Lua 5.1 is not installed)'
@@ -97,7 +98,7 @@ describe('compile', function()
     local source = 'x += 1\n'
     local out, chunk = M.compile(source, M.parse(source).ast)
     assert.equal(out, 'x = x + (1)\n')
-    assert.equal(M.stringify(chunk), out)
+    check_coverage(chunk, out)
   end)
 
   it('spells the alternate operator spellings the standard way', function()

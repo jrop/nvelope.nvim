@@ -88,6 +88,43 @@ describe('the types build output', function()
       )
     end)
 
+    it('holds only the validators and the functions that the project uses', function()
+      --- @param lua string
+      --- @return string
+      local function built(lua)
+        local project = fixture {
+          ['nvelope.json'] = vim.json.encode { name = 'myplug' },
+          ['lua/myplug/types.build.lua'] = TYPES_BUILD,
+          ['lua/myplug/init.lua'] = '--- @alias myplug.Name string\n' .. lua,
+        }
+        install(project, {})
+        return h.slurp(project .. '/lua/myplug/types.lua')
+      end
+      local small =
+        built "local types = require 'myplug.types'\nreturn types.check(arg, 'myplug.Name')\n"
+      assert.contains(small, "M.string = basic 'string'")
+      assert.contains(small, 'function M.check(')
+      for _, unused in ipairs {
+        'M.number',
+        'M.record',
+        'M.union',
+        'M.refine',
+        'check_list',
+        'json',
+      } do
+        assert.is_nil((small:find(unused, 1, true)), unused)
+      end
+      assert.ok(#small < 5000, #small .. ' bytes')
+
+      local direct = built "return require('myplug.types').check_json(arg, 'myplug.Name')\n"
+      assert.contains(direct, 'function M.check_json(')
+      assert.is_nil((direct:find('check_list', 1, true)))
+
+      local whole = built "local types = require 'myplug.types'\nreturn types\n"
+      assert.contains(whole, 'function M.check_list(')
+      assert.contains(whole, 'function M.refine(')
+    end)
+
     it('says to run nvl build for a check that it does not have yet', function()
       local project = project_with_setup()
       write(
@@ -142,6 +179,19 @@ describe('the types build output', function()
       assert.ok(not generated:find("entries['dep.Thing']", 1, true))
     end)
 
+    it('leaves a variable alone that only has the name of the one that holds the module', function()
+      local project = fixture {
+        ['nvelope.json'] = vim.json.encode { name = 'myplug' },
+        ['lua/myplug/types.build.lua'] = TYPES_BUILD,
+        ['lua/myplug/init.lua'] = SETUP:gsub(
+          'return M\n',
+          'function M.other(types, name) return types.check({}, name) end\n\nreturn M\n'
+        ),
+      }
+      assert.equal(h.cli({ '-C', project, 'build' }).code, 0)
+      assert.contains(h.slurp(project .. '/lua/myplug/types.lua'), "entries['myplug.Opts'] = ")
+    end)
+
     --- @param init string the project's lua/myplug/init.lua
     --- @param message string
     local function build_fails(init, message)
@@ -161,6 +211,30 @@ describe('the types build output', function()
       build_fails(
         "local types = require 'myplug.types'\nreturn pcall(types.check, {}, 'myplug.Nope')\n",
         "lua/myplug/init.lua:2: unknown class or alias 'myplug.Nope'"
+      )
+    end)
+
+    it('finds a check through a variable, xpcall, or a renamed pcall', function()
+      build_fails(
+        "local types = require 'myplug.types'\nlocal check = types.check\nreturn check({}, 'myplug.Nope')\n",
+        "lua/myplug/init.lua:3: unknown class or alias 'myplug.Nope'"
+      )
+      build_fails(
+        "local types = require 'myplug.types'\nreturn xpcall(types.check, print, {}, 'myplug.Nope')\n",
+        "lua/myplug/init.lua:2: unknown class or alias 'myplug.Nope'"
+      )
+      build_fails(
+        "local types = require 'myplug.types'\nlocal try = pcall\nreturn try(types.check, {}, 'myplug.Nope')\n",
+        "lua/myplug/init.lua:3: unknown class or alias 'myplug.Nope'"
+      )
+    end)
+
+    it('fails the build on a use of a check that does not say which class it names', function()
+      local message = 'lua/myplug/init.lua:2: call `check` here with a class name, because the build cannot follow it elsewhere'
+      build_fails("local types = require 'myplug.types'\nreturn { types.check }\n", message)
+      build_fails(
+        "local types = require 'myplug.types'\nlocal check = types.check; print(check)\n",
+        message
       )
     end)
 
@@ -241,9 +315,10 @@ describe('the types build output', function()
       )
     end)
 
-    it('embeds the runtime as it is written, comments included', function()
+    it('writes the parts of the runtime that it holds with their comments', function()
       local project = project_with_setup()
-      local runtime = assert(io.open 'lua/nvelope/types/lib.lua'):read '*a'
+      local runtime =
+        assert(h.slurp('lua/nvelope/types/lib.lua'):match '(%-%-%- `T%?`: nil.-\nend\n)')
       local generated = h.slurp(project .. '/lua/myplug/types.lua'):gsub('\n  ', '\n')
       assert.ok(generated:find(runtime, 1, true) ~= nil)
     end)
@@ -380,9 +455,11 @@ io.stdout:write(select(2, pcall(myplug.all, '[{"x": 1}, {"x": "b"}]')))
       local out = project .. '-out/myplug.lua'
       run_ok { '-C', project, 'bundle', '--out', out, 'myplug' }
       local bundle = h.slurp(out)
-      assert.contains(bundle, 'local registry = t.registry()')
-      assert.contains(bundle, "entries['myplug.Point'] = t.record('myplug.Point', {")
-      assert.contains(bundle, "mode = t.ref 'myplug.Mode'")
+      assert.contains(bundle, 'local entries = t.entries')
+      assert.contains(
+        bundle,
+        "entries['myplug.Point'] = t.record('myplug.Point', { mode = t.ref 'myplug.Mode'"
+      )
       assert.contains(bundle, "entries['myplug.Mode'] = t.union(t.literal 'n', t.literal 'v')")
       assert.ok(not bundle:find("entries['myplug.Unused']", 1, true))
     end)
@@ -412,35 +489,45 @@ io.stdout:write(select(2, pcall(myplug.all, '[{"x": 1}, {"x": "b"}]')))
     end)
   end)
 
-  for _, storage in ipairs { 'fs', 'bundle' } do
-    it(('checks values in a dependency that installs with %s storage'):format(storage), function()
-      local dep = remote()
-      dep.commit({
-        ['lua/dep/init.lua'] = table.concat({
-          "local types = require 'dep.vendor.nvl.types'",
-          '---@class dep.Point',
-          '---@field x number',
-          'return { point = function(p) return types.check(p, "dep.Point") end }',
-          '',
-        }, '\n'),
-      }, 'v1.0.0')
-      local project = fixture {
-        ['nvelope.json'] = vim.json.encode { name = 'myplug', storage = storage },
-        ['lua/myplug/init.lua'] = 'return {}\n',
-      }
-      install(project, { dep.url .. '@v1.0.0', 'dep' })
-      local out = run_in(
-        project,
-        table.concat({
-          "local dep = require 'myplug.vendor.dep'",
-          'dep.point { x = 1 }',
-          "local ok, err = pcall(dep.point, { x = 'a' })",
-          'io.stdout:write(tostring(err))',
-        }, '\n')
-      )
-      assert.contains(out, 'dep.Point: .x: expected number, got "a"')
-    end)
-  end
+  it('checks values in a dependency that install vendored', function()
+    local dep = remote()
+    dep.commit({
+      ['lua/dep/init.lua'] = table.concat({
+        "local types = require 'dep.types'",
+        '---@class dep.Point',
+        '---@field x number',
+        'return { point = function(p) return types.check(p, "dep.Point") end }',
+        '',
+      }, '\n'),
+      ['lua/dep/types.build.lua'] = "return require('dep.vendor.nvl.types').generate()\n",
+    }, 'v1.0.0')
+    local project = fixture {
+      ['nvelope.json'] = vim.json.encode { name = 'myplug' },
+      ['lua/myplug/init.lua'] = 'return {}\n',
+    }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    local out = run_in(
+      project,
+      table.concat({
+        "local dep = require 'myplug.vendor.dep'",
+        'dep.point { x = 1 }',
+        "local ok, err = pcall(dep.point, { x = 'a' })",
+        'io.stdout:write(tostring(err))',
+      }, '\n')
+    )
+    assert.contains(out, 'dep.Point: .x: expected number, got "a"')
+  end)
+
+  it('refuses a module that requires the build-time types module', function()
+    local project = fixture {
+      ['nvelope.json'] = vim.json.encode { name = 'myplug' },
+      ['lua/myplug/init.lua'] = "return require 'myplug.vendor.nvl.types'\n",
+    }
+    h.run_fail(
+      { '-C', project, 'bundle', '--out', project .. '-out/myplug.lua' },
+      'myplug.vendor.nvl.types exists only in a build script'
+    )
+  end)
 
   it('gives a type checker the checked class as the type of the result', function()
     local project = project_with_setup()

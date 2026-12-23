@@ -426,9 +426,6 @@ function Parser:function_statement()
 
   local colon = self:accept(TokenKind.Colon)
   if colon then target = self:field(target, ':', { colon }, "expected a method name after ':'") end
-  -- EmmyLua widens a declared local to nilable when one branch reassigns it,
-  -- although every path here leaves a node in `target`.
-  ---@cast target -?
 
   local body = self:function_body()
   return ast.FunctionStmt {

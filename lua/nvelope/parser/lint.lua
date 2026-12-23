@@ -1,14 +1,12 @@
+local negate = require 'nvelope.parser.negate'
+local new_finding = require 'nvelope.finding'
 local scope = require 'nvelope.parser.scope'
+local sorted_keys = require 'nvelope.sorted_keys'
 local visit = require 'nvelope.parser.visit'
-
----@class LintDiagnostic
----@field rule string
----@field message string
----@field node Node
 
 ---@class LintContext
 ---@field chunk Chunk
----@field report fun(node: Node, message: string)
+---@field report fun(node: Node, message: string, fix?: Edit[])
 ---@field scope fun(): Scope
 
 ---@alias LintRule fun(context: LintContext)
@@ -36,16 +34,35 @@ local function ends_in_return(block)
   return last ~= nil and last.kind == 'ReturnStmt'
 end
 
+---@param token Token
+---@param text string
+---@return Edit
+local function replace(token, text)
+  return { start = token.start, stop = token.stop, text = text }
+end
+
 ---@return LintRule
 function rules.else_after_return()
   return function(context)
+    -- Without its `else`, the body shares its locals with the code below it. So
+    -- a fix is safe only when no code follows: neither a statement, nor the
+    -- condition of an `until`, which can read the locals of its loop.
+    ---@type table<any, boolean>
+    local is_last, until_reads = {}, {}
     visit(context.chunk, {
+      RepeatStmt = function(node) until_reads[node.body] = true end,
+      Block = function(node)
+        local last = node.body[#node.body]
+        if last and not until_reads[node] then is_last[last] = true end
+      end,
       IfStmt = function(node)
         if not node.else_body then return end
         for _, clause in ipairs(node.clauses) do
           if not ends_in_return(clause.body) then return end
         end
-        context.report(node.else_body, 'drop this else: every branch before it returns')
+        local fix = is_last[node]
+          and { replace(assert(node.else_token), 'end'), replace(node.end_token, ' ') }
+        context.report(node.else_body, 'drop this else: every branch before it returns', fix or nil)
       end,
     })
   end
@@ -61,10 +78,15 @@ function rules.if_wraps_function_body()
         if not last or last.kind ~= 'IfStmt' then return end
         local if_statement = last
         if #if_statement.clauses ~= 1 or if_statement.else_body then return end
-        if #if_statement.clauses[1].body.body < 2 then return end
+        local clause = if_statement.clauses[1]
+        if #clause.body.body < 2 then return end
+        local fix = negate(clause.condition)
+        fix[#fix + 1] = replace(clause.then_token, 'then return end')
+        fix[#fix + 1] = replace(if_statement.end_token, ' ')
         context.report(
           if_statement,
-          'invert this if and return early, so its body needs no nesting'
+          'invert this if and return early, so its body needs no nesting',
+          fix
         )
       end,
     })
@@ -126,61 +148,9 @@ function rules.unused_local()
   end
 end
 
-local LUAJIT_GLOBALS = {
-  '_G',
-  '_VERSION',
-  'arg',
-  'assert',
-  'bit',
-  'collectgarbage',
-  'coroutine',
-  'debug',
-  'dofile',
-  'error',
-  'gcinfo',
-  'getfenv',
-  'getmetatable',
-  'io',
-  'ipairs',
-  'jit',
-  'load',
-  'loadfile',
-  'loadstring',
-  'math',
-  'module',
-  'newproxy',
-  'next',
-  'os',
-  'package',
-  'pairs',
-  'pcall',
-  'print',
-  'rawequal',
-  'rawget',
-  'rawset',
-  'require',
-  'select',
-  'setfenv',
-  'setmetatable',
-  'string',
-  'table',
-  'tonumber',
-  'tostring',
-  'type',
-  'unpack',
-  'xpcall',
-}
-
----@param options? { allowed?: string[] }
+---@param known table<string, true> the names of the globals that code may use
 ---@return LintRule
-function rules.undefined_global(options)
-  local known = {}
-  for _, name in ipairs(LUAJIT_GLOBALS) do
-    known[name] = true
-  end
-  for _, name in ipairs(options and options.allowed or {}) do
-    known[name] = true
-  end
+function rules.undefined_global(known)
   return function(context)
     for _, name in ipairs(context.scope().globals) do
       local text = name.name.text
@@ -249,22 +219,21 @@ function rules.shared_name()
   end
 end
 
+---@param path string which file the findings are about
 ---@param chunk Chunk
----@param named_rules table<string, LintRule>
----@return LintDiagnostic[]
-local function lint(chunk, named_rules)
-  ---@type LintDiagnostic[]
+---@param named_rules table<string, LintRule> by the code of their findings
+---@return nvelope.Finding[]
+local function lint(path, chunk, named_rules)
+  ---@type nvelope.Finding[]
   local found = {}
   ---@type Scope?
   local analyzed = nil
-  local names = vim.tbl_keys(named_rules)
-  table.sort(names)
-  for _, name in ipairs(names) do
-    local run = assert(named_rules[name])
+  for _, code in ipairs(sorted_keys(named_rules)) do
+    local run = assert(named_rules[code])
     run {
       chunk = chunk,
-      report = function(node, message)
-        found[#found + 1] = { rule = name, message = message, node = node }
+      report = function(node, message, fix)
+        found[#found + 1] = new_finding(path, node, code, message, fix)
       end,
       scope = function()
         analyzed = analyzed or scope(chunk)
@@ -273,8 +242,9 @@ local function lint(chunk, named_rules)
     }
   end
   table.sort(found, function(a, b)
-    if a.node.start ~= b.node.start then return a.node.start < b.node.start end
-    return a.rule < b.rule
+    if a.line ~= b.line then return a.line < b.line end
+    if a.column ~= b.column then return a.column < b.column end
+    return a.code < b.code
   end)
   return found
 end

@@ -55,6 +55,251 @@ if type(value) == 'string' then print(value:upper()) end
 return vim.json.encode { 1 }
 ]==] end)
 
+  it('knows the functions that Neovim defines inside a block', function() expects [==[
+vim.paste({ 'text' }, -1)
+vim.notify_once({}) -- expect: param-type-mismatch
+local ring = vim.ringbuf(3)
+ring:push(1)
+vim.no_such_thing() -- expect: undefined-field
+]==] end)
+
+  it(
+    'knows the functions of vim.fn, and which names can be a user function',
+    function() expects [==[
+print(vim.fn.expand '%', vim.fn.MyFunction(), vim.fn['my#auto#load']())
+print(vim.fn.nvim_get_current_buf())
+print(vim.fn.expnad '%') -- expect: undefined-field
+]==] end
+  )
+
+  it('knows the functions of Lua under another name', function() expects [==[
+local type, assert, pairs, kind_of = type, assert, pairs, type
+--- @param x string|integer
+--- @param y? string
+--- @param z table<string, integer>
+return function(x, y, z)
+  if type(x) == 'string' then return x:upper() end
+  local kind = kind_of(x)
+  if kind == 'string' then return x:upper() end
+  assert(y)
+  for name in pairs(z) do print(z[name] + 1) end
+  return y:upper()
+end
+]==] end)
+
+  it('takes a function of the project for itself, whatever its name', function() expects [==[
+--- @param x string|integer
+--- @return string
+local function type(x) return tostring(x) end
+--- @param x string|integer
+return function(x)
+  if type(x) == 'string' then return x:upper() end -- expect: need-check-nil
+end
+]==] end)
+
+  it('knows each item of a long list', function() expects [==[
+local list = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 }
+print(list[20] + 1)
+print(list[21]) -- expect: undefined-field
+return list
+]==] end)
+
+  it('keeps every type that a variable can hold', function() expects [==[
+local M = {}
+local x = 'a'
+function M.get() return x.nope end -- expect: undefined-field
+function M.f1() x = { n1 = 1 } end
+function M.f2() x = { n2 = 1 } end
+function M.f3() x = { n3 = 1 } end
+function M.f4() x = { n4 = 1 } end
+function M.f5() x = { n5 = 1 } end
+function M.f6() x = { n6 = 1 } end
+function M.f7() x = { n7 = 1 } end
+function M.f8() x = { n8 = 1 } end
+function M.f9() x = { n9 = 1 } end
+function M.f10() x = { n10 = 1 } end
+function M.f11() x = { n11 = 1 } end
+function M.f12() x = { n12 = 1 } end
+function M.f13() x = { n13 = 1 } end
+function M.f14() x = { n14 = 1 } end
+function M.f15() x = { n15 = 1 } end
+function M.f16() x = { n16 = 1 } end
+function M.f17() x = { n17 = 1 } end
+function M.f18() x = { n18 = 1 } end
+function M.f19() x = { n19 = 1 } end
+function M.f20() x = { n20 = 1 } end
+function M.f21() x = { n21 = 1 } end
+function M.f22() x = { n22 = 1 } end
+function M.f23() x = { n23 = 1 } end
+function M.f24() x = { n24 = 1 } end
+function M.f25() x = { n25 = 1 } end
+function M.f26() x = { n26 = 1 } end
+function M.f27() x = { n27 = 1 } end
+function M.f28() x = { n28 = 1 } end
+function M.f29() x = { n29 = 1 } end
+function M.f30() x = { n30 = 1 } end
+return M
+]==] end)
+
+  it('takes only what Neovim ships for a part of vim', function()
+    local project = h.fixture {
+      ['vim/demo/lua/demo/init.lua'] = 'function vim.no_such_thing() end\n',
+      ['vim/demo/lua/demo/use.lua'] = 'vim.no_such_thing()\n',
+    }
+    local findings = check.check(project .. '/vim/demo')
+    assert.equal(#findings, 1)
+    assert.equal(assert(findings[1]).code, 'undefined-field')
+  end)
+
+  it('tells a field from a variable, whatever its name', function() expects [==[
+--- @class demo.Many
+--- @field b1? string
+--- @field b2? string
+--- @field b3? string
+--- @field b4? string
+--- @field b5? string
+--- @field b6? string
+--- @field b7? string
+--- @field b8? string
+--- @field b9? string
+--- @field b10? string
+--- @field b11? string
+--- @field b12? string
+--- @field b13? string
+--- @field b14? string
+--- @field b15? string
+--- @field b16? string
+--- @field b17? string
+--- @field b18? string
+--- @field b19? string
+--- @field b20? string
+--- @field b21? string
+--- @field b22? string
+--- @field b23? string
+--- @field b24? string
+--- @field b25? string
+--- @field b26? string
+--- @field b27? string
+--- @field b28? string
+--- @field b29? string
+--- @field b30? string
+--- @field b31? string
+--- @field b32? string
+--- @field b33? string
+--- @field b34? string
+--- @field b35? string
+--- @field b36? string
+--- @field b37? string
+--- @field b38? string
+--- @field b39? string
+--- @field b40? string
+--- @param o demo.Many
+--- @param n integer
+return function(o, n)
+  local k = n
+  if not o.b1 or not o.b2 or not o.b3 or not o.b4 or not o.b5 or not o.b6 or not o.b7 or not o.b8 or not o.b9 or not o.b10 or not o.b11 or not o.b12 or not o.b13 or not o.b14 or not o.b15 or not o.b16 or not o.b17 or not o.b18 or not o.b19 or not o.b20 or not o.b21 or not o.b22 or not o.b23 or not o.b24 or not o.b25 or not o.b26 or not o.b27 or not o.b28 or not o.b29 or not o.b30 or not o.b31 or not o.b32 or not o.b33 or not o.b34 or not o.b35 or not o.b36 or not o.b37 or not o.b38 or not o.b39 or not o.b40 then return end
+  n, k = n + 1, k + 1
+  print(#o.b1)
+  print(#o.b2)
+  print(#o.b3)
+  print(#o.b4)
+  print(#o.b5)
+  print(#o.b6)
+  print(#o.b7)
+  print(#o.b8)
+  print(#o.b9)
+  print(#o.b10)
+  print(#o.b11)
+  print(#o.b12)
+  print(#o.b13)
+  print(#o.b14)
+  print(#o.b15)
+  print(#o.b16)
+  print(#o.b17)
+  print(#o.b18)
+  print(#o.b19)
+  print(#o.b20)
+  print(#o.b21)
+  print(#o.b22)
+  print(#o.b23)
+  print(#o.b24)
+  print(#o.b25)
+  print(#o.b26)
+  print(#o.b27)
+  print(#o.b28)
+  print(#o.b29)
+  print(#o.b30)
+  print(#o.b31)
+  print(#o.b32)
+  print(#o.b33)
+  print(#o.b34)
+  print(#o.b35)
+  print(#o.b36)
+  print(#o.b37)
+  print(#o.b38)
+  print(#o.b39)
+  print(#o.b40)
+end
+]==] end)
+
+  it('keeps what a test of a key says, whatever the key', function() expects [==[
+--- @param o table<string, string>
+--- @param list string[]
+return function(o, list)
+  if o['foo-bar'] and o[''] then print(#o['foo-bar'], #o['']) end
+  if o['1'] then print(#o['1']) end
+  if o['a.b'] and o.a then print(#o['a.b'], #o.a) end
+  if list[1] and o['1'] then
+    o['1'] = nil
+    print(#list[1])
+  end
+  return o
+end
+]==] end)
+
+  it('forgets an item at any index when the list gets shorter', function() expects [==[
+--- @param a string[]
+--- @param b integer[]
+--- @param rows { name?: string }[]
+return function(a, b, rows)
+  if not b[1] or not a[b[1]] then return end
+  print(#a[b[1]])
+  table.remove(a)
+  print(#a[b[1]]) -- expect: need-check-nil
+  local has = a[1] ~= nil
+  table.remove(a)
+  if has then print(#a[1]) end -- expect: need-check-nil
+  if rows[1] and rows[1].name then
+    table.remove(rows, 1)
+    if rows[1] then print(#rows[1].name) end -- expect: need-check-nil
+  end
+  return a
+end
+]==] end)
+
+  it('knows what vim.spairs walks over', function() expects [==[
+--- @param sizes table<string, integer>
+return function(sizes)
+  for name, size in vim.spairs(sizes) do
+    print(name:upper(), size + 1)
+    print(name + 1) -- expect: operand-type-mismatch
+  end
+end
+]==] end)
+
+  it('reads the text after a return type as its description', function() expects [==[
+--- @return fun(): string? : Iterator over the names
+local function names() return function() return 'a' end end
+for name in names() do print(name:upper(), name + 1) end -- expect: operand-type-mismatch
+for part in vim.gsplit('a b', ' ') do print(part:upper()) end
+
+--- @param size fun(): width: integer, height: integer?
+return function(size)
+  local width, height = size()
+  return width + height -- expect: need-check-nil
+end
+]==] end)
+
   it('checks the arguments of a constant format', function() expects [==[
 --- @param name string
 --- @param count integer?
@@ -775,14 +1020,91 @@ function M.match(text)
   if not name then return end
   return name:upper(), pos + 1
 end
-function M.callback()
-  vim.uv.fs_stat('x', function(err, stat)
-    if err then return end
-    print(stat.size + 1)
+return M
+]==] end)
+
+  it('links a value to its error only when the declaration does', function() expects [==[
+local M = {}
+--- @param read fun(callback: fun(err: string?, data: string?))
+function M.read(read)
+  read(function(err, data)
+    if not err then print(#data) end -- expect: need-check-nil
   end)
+end
+--- @param name string
+--- @return string? path
+--- @return string? err
+function M.find(name)
+  if name == '' then return nil end
+  return name
+end
+function M.use()
+  local path, err = M.find 'x'
+  if not path then print(#err) end -- expect: need-check-nil
+end
+--- @param name string
+--- @return_overload string
+--- @return_overload nil, string
+function M.stated(name)
+  if name == '' then return nil, 'no name' end
+  return name
+end
+function M.use_stated()
+  local path, problem = M.stated 'x'
+  if not path then print(#problem) end
+end
+function M.library()
+  local chunk, a = loadstring 'x'
+  if not chunk then print(#a) end
+  local loaded, b = loadfile 'x'
+  if not loaded then print(#b) end
+  local found, c = package.searchpath('x', package.path)
+  if not found then print(#c) end
+  local file = assert(io.open 'x')
+  local at, d = file:seek 'end'
+  if not at then print(#d) end
+  local written, e = file:write 'x'
+  if not written then print(#e) end
 end
 return M
 ]==] end)
+
+  it('keeps the literal type that a comment gives a field, also in other files', function()
+    expects(
+      [==[
+local a = require 'demo.a'
+--- @param _on true
+--- @param _one 1
+local function takes(_on, _one) end
+takes(a.assigned, a.nested.one)
+takes(a.guessed, 1) -- expect: param-type-mismatch
+takes(a.Class.assigned, a.Class.one)
+takes(a.Class.guessed, 1) -- expect: param-type-mismatch
+]==],
+      {
+        ['lua/demo/a.lua'] = [==[
+local M = {}
+--- @type true
+M.assigned = true
+M.guessed = true
+M.nested = {
+  --- @type 1
+  one = 1,
+}
+--- @class demo.Class
+local Class = {
+  --- @type 1
+  one = 1,
+}
+--- @type true
+Class.assigned = true
+Class.guessed = true
+M.Class = Class
+return M
+]==],
+      }
+    )
+  end)
 end)
 
 describe('check: unions', function()
@@ -1108,13 +1430,13 @@ end)
 describe('check: comments and the command', function()
   it('obeys @diagnostic comments and @cast', function() expects [==[
 --- @param node demo.Node?
-return function(node)
+--- @param other demo.Node?
+return function(node, other)
   --- @diagnostic disable-next-line: need-check-nil
   print(node.name)
   --- @diagnostic disable: need-check-nil
   print(node.next.name)
   --- @diagnostic enable: need-check-nil
-  local other = node
   --- @cast other demo.Node
   print(other.name)
 end
@@ -1141,13 +1463,13 @@ end
     assert.equal(proc.code, 1, proc.stderr)
     assert.equal(
       proc.stdout,
-      "lua/myplug/init.lua:1:11: operand-type-mismatch: cannot do arithmetic on a value of type `'a'`\n"
-        .. '1 findings in 1 file\n'
+      "lua/myplug/init.lua:1:11: error: operand-type-mismatch: cannot do arithmetic on a value of type `'a'`\n"
+        .. '1 error, 0 warnings in 1 file\n'
     )
     project = h.fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
     proc = h.cli { '-C', project, 'check' }
     assert.equal(proc.code, 0, proc.stderr)
-    assert.equal(proc.stdout, '0 findings in 1 file\n')
+    assert.equal(proc.stdout, '0 errors, 0 warnings in 1 file\n')
   end)
 
   it('colors its report in a terminal', function()
@@ -1162,8 +1484,8 @@ end
     assert.deep_equal(vim.fn.jobwait({ job }, 10000), { 1 })
     local report = table.concat(out, '\n')
     assert.contains(report, '\27[1mlua/myplug/init.lua\27[0m\27[2m:1:8:\27[0m')
-    assert.contains(report, '\27[33moperand-type-mismatch\27[0m')
+    assert.contains(report, '\27[31merror\27[0m: operand-type-mismatch: ')
     assert.contains(report, "\27[36m`'a'`\27[0m")
-    assert.contains(report, '\27[31m1 findings in 1 file\27[0m')
+    assert.contains(report, '\27[31m1 error, 0 warnings in 1 file\27[0m')
   end)
 end)

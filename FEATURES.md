@@ -1,0 +1,142 @@
+# Features
+
+Owner of every entry: jrop. "The sibling plugins" are the maintainer's other
+Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
+
+## Product features
+
+### Dependencies
+
+- A plugin ships its own copy of each library it uses, under the plugin's own
+  name, so its users install one plugin and nothing else (consumers: the users
+  of the sibling plugins).
+- Any git repository with Lua code can be a dependency, at a tag, a branch, or
+  a commit, whether or not its author uses nvelope (consumers: the sibling
+  plugins).
+- An author chooses what a dependency gives back: one of its modules, or a
+  table of loaders for all of them (consumers: the sibling plugins).
+- A dependency that only development needs, such as a test runner, never
+  reaches a user of the plugin, and git ignores its files (consumers: the
+  sibling plugins, for test.nvim).
+- An author lists the dependencies, sees which ones have a newer version, moves
+  them to it, and removes them (consumer: jrop).
+- An author tries a local change to a library inside a plugin that uses it,
+  without a change to what the plugin records (consumer: jrop).
+- Two dependencies that bring the same library at the same commit share one
+  copy, on disk and in memory (consumers: minimap.nvim, startup.nvim, and
+  tuis.nvim, which get canvas.nvim or img.nvim by more than one way).
+
+### Bundles
+
+- A plugin or a library becomes one Lua file, which returns one module or a
+  table of loaders (consumer: nvelope's own release).
+- A command-line program becomes one file that Neovim runs (consumer:
+  nvelope's own release).
+- A bundle can fix the value of a global when it is built, and the code that
+  the value makes unreachable is left out (consumer: nvelope's own release, for
+  its version).
+- A module can read a file of the project as text, from disk during
+  development and from inside the bundle after it (consumer: nvelope's own
+  release).
+
+### Generated code
+
+- A project writes a Lua module from a script, and the result is an ordinary
+  file that the project commits (consumers: canvas.nvim, hot.nvim, img.nvim,
+  minimap.nvim, mise.nvim, morph.nvim, range.nvim, screenshot.nvim, test.nvim,
+  tuis.nvim, nvelope).
+- A project checks a value at run time against a type that its annotations
+  already declare, with an error that names the wrong field (consumers: the
+  same plugins).
+- A project adds a test that an annotation cannot express, such as a range
+  (consumers: canvas.nvim, hot.nvim, mise.nvim).
+
+### Checking and formatting
+
+- An author checks a project's types and its style from the command line, with
+  no language server and no other tool (consumers: the sibling plugins, and
+  their CI).
+- The check separates errors from warnings. Only errors fail it, unless the
+  project asks for more (consumers: nvelope and tuis.nvim, which ask for more).
+- The check repairs the findings that need no judgment (consumer: jrop).
+- An author turns off one finding with a comment, and the check reports a
+  comment that turns off nothing (consumers: the sibling plugins).
+- An author formats a project in one fixed style, with no settings (consumers:
+  the sibling plugins, and their CI).
+
+### Projects and tools
+
+- An author starts a new plugin with a passing spec, a lint, and CI already set
+  up (consumer: jrop).
+- An author runs a project's own commands by name, on one Neovim version or on
+  several (consumers: the sibling plugins, and their CI).
+- An author installs and runs an exact Neovim release or the nightly
+  (consumers: the sibling plugins, for their specs).
+- nvelope is one file that needs only Neovim, and it can replace itself with
+  the newest release (consumer: jrop).
+- A coding agent can ask nvelope how to use it (consumer: jrop's agents).
+
+## Engineering features
+
+### What nvelope writes
+
+- A clone of a plugin works before anyone runs nvelope (hard constraint: a
+  Neovim package manager copies the repository and runs no build).
+- What nvelope writes loads in every Neovim build (hard constraint: a build
+  without LuaJIT has only Lua 5.1).
+- An error in a bundle or a vendored file is on the line that the source has it
+  on, counted from where its module starts (without this, an error in a
+  library points at code that its author does not have).
+- Types stay visible to a type checker through a bundle or a vendored file
+  (without this, every value from a dependency is untyped in the plugin).
+- A spec that loads the test runner while it runs gets the same state as the
+  runner (with a second copy, a spec registers its cases where the runner never
+  reads them).
+- A library inside another program never takes that program's arguments
+  (guard.nvim is also a command, and would run its own command line on the
+  arguments of a program that bundles it).
+
+### What nvelope records
+
+- A moved tag or a branch with new commits never changes what a project
+  installs (git lets anyone who can push move a tag).
+- In CI, an install fails instead of a change to a file that git tracks
+  (without this, CI passes on files that differ from what was committed).
+- An upgrade of nvelope never makes an old record unusable, although it can
+  write other bytes from the same source (a lock that demanded the same bytes
+  would break in every project at each upgrade).
+- A project on nvl 0.7 can vendor a plugin that a newer nvl locked (that
+  release rejects a lock entry without the field it expects).
+- A dependency from before nvelope had its name still installs with what it
+  needs (the sibling plugins pin args.nvim v0.1.2, canvas.nvim v0.0.3, and
+  img.nvim v0.2.4, on 2026-12-22).
+
+### What the check says
+
+- An annotation or a definition counts only where Lua sees it, never inside a
+  string or for a variable that has the same name (on 2026-12-22, a text search
+  missed 23 definitions in Neovim, so the check said that `vim.validate` does
+  not exist).
+- The check asks for proof where a value can be nil or unknown, and does not
+  guess in favor of the code (owner's choice: strict over lenient).
+- The checked project's Neovim version decides what exists (`vim.validate`
+  takes one argument in 0.10 and up to five in 0.11).
+- A check of a project of about 110 files takes under 10 seconds (on
+  2026-12-22, the check of nvelope's 111 files took 10.4 s with LuaJIT's
+  compiler on, and 7.0 s with it off).
+
+### How the source is read
+
+- A formatted file is the same program with the same comments (without this, a
+  formatter can break code that no spec covers).
+- The parser reads any source without a crash, and says where a syntax error is
+  (an editor formats files that are half written).
+
+## Kept on purpose
+
+- Reading build metadata, such as the version, from the plugin's own code.
+  Proposed for removal, because no sibling plugin uses it. Kept (jrop,
+  2026-12-22).
+- A bundle or a dependency without a chosen module, which gives back a table of
+  loaders. Proposed as a question. Kept, because a dependency that names no
+  module needs it (jrop, 2026-12-22).

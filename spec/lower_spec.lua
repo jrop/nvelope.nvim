@@ -6,7 +6,7 @@ local assert = Test.assert
 after_each(h.remove_created)
 
 describe('lowering', function()
-  it('lowers each module of a build to Lua 5.1 and formats it, keeping its lines', function()
+  it('lowers each module of a build to Lua 5.1, keeping its lines and layout', function()
     local value, module, error_line = h.run_entry(table.concat({
       'local  x=1 && 2',
       'local double = |a| -> a * 2',
@@ -21,10 +21,10 @@ describe('lowering', function()
     assert.equal(
       module,
       table.concat({
-        'local x = 1 and 2',
+        'local  x=1 and 2',
         'local double = function(a) return a * 2 end',
-        'if x ~= 2 then',
-        '  return 0',
+        'if  x ~= 2 then',
+        'return 0',
         'end',
         'error(double(x))',
         '',

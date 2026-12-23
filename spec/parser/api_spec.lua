@@ -22,8 +22,8 @@ describe('nvelope.parser', function()
   end)
 
   it(
-    'exposes compile and format from the package root',
-    function() assert.equal(M.format(M.compile 'local  x = 1 && 2'), 'local x = 1 and 2') end
+    'exposes compile and pretty from the package root',
+    function() assert.equal(M.pretty(M.compile 'local  x = 1 && 2'), 'local x = 1 and 2\n') end
   )
 end)
 

@@ -1,9 +1,5 @@
--- lua/nvelope/checks.lua, which nvelope generates for itself, holds a copy of
--- this file, so emmylua sees each class here twice.
---- @diagnostic disable: duplicate-type, duplicate-doc-field
-
 --- Checkers for LuaCATS types, one combinator per form an annotation can
---- write, and the registry that checks a value against a class by name. Each
+--- write, and the functions that check a value against a class by name. Each
 --- check speaks in the annotation's words, such as
 --- `.mode: expected 'n'|'v', got "x"`.
 local M = {}
@@ -83,24 +79,28 @@ local function leaf(text, test)
   }
 end
 
+--- @param name type
+--- @return nvelope.types.Checker
+local function basic(name)
+  return leaf(name, function(value) return type(value) == name end)
+end
+
 --- Each built-in type is a checker under its name, such as `t.string` or
---- `t['nil']`. A `fun(...)` type is `t['function']`.
+--- `t['nil']`. A `fun(...)` type is `t['function']`. Each has a statement of its
+--- own, because `nvelope.transform.shake` drops the ones that a project does not
+--- use, and it cannot tell what a loop defines.
 M.any = leaf('any', function() return true end)
 M.unknown = leaf('unknown', function() return true end)
 M['nil'] = leaf('nil', function(value) return value == nil end)
 M.integer = leaf('integer', function(value) return type(value) == 'number' and value % 1 == 0 end)
 M.lightuserdata = leaf('lightuserdata', function(value) return type(value) == 'userdata' end)
-for _, name in ipairs {
-  'string',
-  'number',
-  'boolean',
-  'table',
-  'function',
-  'thread',
-  'userdata',
-} do
-  M[name] = leaf(name, function(value) return type(value) == name end)
-end
+M.string = basic 'string'
+M.number = basic 'number'
+M.boolean = basic 'boolean'
+M.table = basic 'table'
+M['function'] = basic 'function'
+M.thread = basic 'thread'
+M.userdata = basic 'userdata'
 
 --- @param value string|number|boolean
 --- @return nvelope.types.Checker
@@ -291,71 +291,87 @@ local function report(name, problems)
   return table.concat(lines, '\n')
 end
 
---- @class nvelope.types.Registry
---- @field check fun(value: any, name: string, what?: string): any `value`, or an error that lists each mismatch, which starts with `what` or else `name`
---- @field check_list fun(value: any, name: string, what?: string): any[] `value`, when each item matches `name`, or an error that starts with `what` or else `name[]`
---- @field check_json fun(text: string?, name: string, what?: string): any the JSON `text`, with null as nil, checked as `check` does; text that is not JSON is an error of the same form
---- @field check_json_list fun(text: string?, name: string, what?: string): any[] the JSON `text`, with null as nil, checked as `check_list` does
---- @field refine fun(name: string, predicate: nvelope.types.Predicate, expects: string) sets the predicate of the refined class or alias `name`
+--- @param name string
+--- @return nvelope.types.Checker
+local function resolve(name)
+  local checker = M.entries[name]
+  if checker then return checker end
+  error(("unknown class or alias '%s': run `nvl build` after adding a check"):format(name), 3)
+end
 
---- Checks against the classes and aliases in `entries`, by name.
---- @return nvelope.types.Registry
-function M.registry()
-  --- @param name string
-  --- @return nvelope.types.Checker
-  local function resolve(name)
-    local checker = M.entries[name]
-    if checker then return checker end
-    error(("unknown class or alias '%s': run `nvl build` after adding a check"):format(name), 3)
+--- @param checker nvelope.types.Checker
+--- @param value any
+--- @param label string
+local function verify(checker, value, label)
+  local problems = {}
+  checker.check(value, '', problems)
+  if #problems > 0 then error(report(label, problems), 3) end
+end
+
+--- @param text string?
+--- @param label string
+--- @return any
+local function parse(text, label)
+  if type(text) ~= 'string' then
+    error(('%s: expected JSON text, got %s'):format(label, vim.inspect(text)), 3)
   end
+  local ok, value = pcall(vim.json.decode, text, { luanil = { object = true, array = true } })
+  if not ok then error(('%s: invalid JSON: %s'):format(label, value), 3) end
+  return value
+end
 
-  --- @param checker nvelope.types.Checker
-  --- @param value any
-  --- @param label string
-  local function verify(checker, value, label)
-    local problems = {}
-    checker.check(value, '', problems)
-    if #problems > 0 then error(report(label, problems), 3) end
-  end
+--- Sets the predicate of the refined class or alias `name`.
+--- @param name string
+--- @param predicate nvelope.types.Predicate
+--- @param expects string
+function M.refine(name, predicate, expects)
+  resolve(name)
+  M.refinements[name] = { predicate = predicate, expects = expects }
+end
 
-  --- @param text string?
-  --- @param label string
-  --- @return any
-  local function parse(text, label)
-    if type(text) ~= 'string' then
-      error(('%s: expected JSON text, got %s'):format(label, vim.inspect(text)), 3)
-    end
-    local ok, value = pcall(vim.json.decode, text, { luanil = { object = true, array = true } })
-    if not ok then error(('%s: invalid JSON: %s'):format(label, value), 3) end
-    return value
-  end
+--- `value`, or an error that lists each mismatch and starts with `what` or else
+--- `name`.
+--- @param value any
+--- @param name string
+--- @param what? string
+--- @return any
+function M.check(value, name, what)
+  verify(resolve(name), value, what or name)
+  return value
+end
 
-  return {
-    refine = function(name, predicate, expects)
-      resolve(name)
-      M.refinements[name] = { predicate = predicate, expects = expects }
-    end,
-    check = function(value, name, what)
-      verify(resolve(name), value, what or name)
-      return value
-    end,
-    check_list = function(value, name, what)
-      verify(M.array(resolve(name)), value, what or name .. '[]')
-      return value
-    end,
-    check_json = function(text, name, what)
-      local checker, label = resolve(name), what or name
-      local value = parse(text, label)
-      verify(checker, value, label)
-      return value
-    end,
-    check_json_list = function(text, name, what)
-      local checker, label = M.array(resolve(name)), what or name .. '[]'
-      local value = parse(text, label)
-      verify(checker, value, label)
-      return value
-    end,
-  }
+--- `value`, when each item matches `name`.
+--- @param value any
+--- @param name string
+--- @param what? string
+--- @return any[]
+function M.check_list(value, name, what)
+  verify(M.array(resolve(name)), value, what or name .. '[]')
+  return value
+end
+
+--- The JSON `text`, with null as nil, checked as `check` does.
+--- @param text string?
+--- @param name string
+--- @param what? string
+--- @return any
+function M.check_json(text, name, what)
+  local checker, label = resolve(name), what or name
+  local value = parse(text, label)
+  verify(checker, value, label)
+  return value
+end
+
+--- The JSON `text`, with null as nil, checked as `check_list` does.
+--- @param text string?
+--- @param name string
+--- @param what? string
+--- @return any[]
+function M.check_json_list(text, name, what)
+  local checker, label = M.array(resolve(name)), what or name .. '[]'
+  local value = parse(text, label)
+  verify(checker, value, label)
+  return value
 end
 
 return M

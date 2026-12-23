@@ -4,6 +4,7 @@ local deps = require 'nvelope.deps'
 local files = require 'nvelope.files'
 local nvim = require 'nvelope.nvim'
 local process = require 'nvelope.process'
+local sorted_keys = require 'nvelope.sorted_keys'
 local types = require 'nvelope.checks'
 
 local M = {}
@@ -29,8 +30,7 @@ end
 --- @param scripts nvelope.scripts.Scripts
 --- @return string[]
 local function sorted_names(scripts)
-  local names = vim.tbl_keys(scripts)
-  table.sort(names)
+  local names = sorted_keys(scripts)
   return names
 end
 

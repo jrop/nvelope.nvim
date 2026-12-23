@@ -241,7 +241,7 @@ describe('bin bundles', function()
     assert.equal(skill.stdout, h.slurp 'skills/nvelope/SKILL.md')
 
     local entry = load_bundle(out)()
-    assert.equal(type(entry.bundle), 'function')
+    assert.equal(type(entry._types), 'function')
   end)
 end)
 
@@ -447,19 +447,19 @@ describe('module function names', function()
 end)
 
 describe('excludes', function()
-  --- A lock entry for a bundle-storage dependency whose vendored file is `text`.
   --- @param repo string
-  --- @param text string
+  --- @param path string the vendored file
+  --- @param text string its content
   --- @return table
-  local function locked(repo, text)
+  local function locked(repo, path, text)
     return {
       source = 'https://github.com/' .. repo,
       ref = 'v1.0.0',
       kind = 'tag',
       commit = ('0'):rep(40),
       built_with = '0.0.0',
-      storage = 'bundle',
-      sha256 = vim.fn.sha256(text),
+      storage = 'fs',
+      files = { [path] = vim.fn.sha256(text) },
     }
   end
 
@@ -473,8 +473,8 @@ describe('excludes', function()
       ['nvelope.lock.json'] = vim.json.encode {
         lock_version = 1,
         dependencies = {
-          args = locked('me/args.nvim', 'return "args"\n'),
-          test = locked('me/test.nvim', 'return "test"\n'),
+          args = locked('me/args.nvim', 'lua/myplug/vendor/args.lua', 'return "args"\n'),
+          test = locked('me/test.nvim', 'lua/myplug/vendor/test.lua', 'return "test"\n'),
         },
       },
       ['lua/myplug/init.lua'] = 'return {}\n',
@@ -506,6 +506,22 @@ describe('excludes', function()
     assert.equal(ok, true, tostring(value))
     assert.equal(value.dep, 'host-dep')
     assert.equal(value.skip, 'bundled-skip')
+  end)
+
+  it('leaves out a module that the entry never reaches', function()
+    local root = fixture {
+      ['app.lua'] = "if __DEV__ then require('app.devtools') end\nreturn require('app.used')",
+      ['app/used.lua'] = "return 'used'",
+      ['app/devtools.lua'] = "return require('app.panel')",
+      ['app/panel.lua'] = "return 'panel'",
+    }
+    local chunk, result = compile_bundle(root, 'app', { define = { ['__DEV__'] = 'false' } })
+    assert.equal(result.modules, 2)
+    assert.is_nil((slurp(result.out):find('panel', 1, true)))
+    assert.equal(chunk(), 'used')
+
+    local _, development = compile_bundle(root, 'app', { define = { ['__DEV__'] = 'true' } })
+    assert.equal(development.modules, 4)
   end)
 
   it('rejects an entry that is excluded', function()

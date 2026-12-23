@@ -26,20 +26,20 @@ describe('dead code', function()
     }, '\n'))
     assert.deep_equal(value, { inside = 1 })
     assert.is_nil((module:find('r.other', 1, true)))
-    assert.contains(module, 'do return r end')
+    assert.contains(module, 'do   return r end')
   end)
 
   it('makes the first kept elseif the if', function()
     local value, module =
       run_entry 'if false then return 1 elseif vim.g.flag then return 2 else return 3 end\n'
     assert.equal(value, 3)
-    assert.equal(module, 'if vim.g.flag then return 2 else return 3 end\n')
+    assert.equal(module, ' if vim.g.flag then return 2 else return 3 end\n')
   end)
 
   it('makes a true elseif the else and drops the arms after it', function()
     local value, module = run_entry 'if vim.g.flag then return 1 elseif true then return 2 elseif vim.g.other then return 3 else return 4 end\n'
     assert.equal(value, 2)
-    assert.equal(module, 'if vim.g.flag then return 1 else return 2 end\n')
+    assert.equal(module, 'if vim.g.flag then return 1 else   return 2   end\n')
   end)
 
   it('evaluates literals, not, ==, ~=, and a short-circuit that skips its right side', function()

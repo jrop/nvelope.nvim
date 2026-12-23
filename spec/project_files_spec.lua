@@ -6,7 +6,6 @@ local assert = Test.assert
 local fixture = h.fixture
 local cli = h.cli
 local run_fail = h.run_fail
-local load_module = h.load_module
 
 after_each(h.remove_created)
 
@@ -32,7 +31,7 @@ describe('project files', function()
       kind = 'tag',
       commit = string.rep('a', 40),
       built_with = '0.1.0',
-      sha256 = string.rep('b', 64),
+      files = { ['lua/myplug/vendor/dep.lua'] = string.rep('b', 64) },
     }
     return vim.json.encode {
       lock_version = fields.lock_version or 1,
@@ -71,33 +70,6 @@ describe('project files', function()
       )
     end
   )
-
-  it(
-    'rejects storage on one dependency, because storage is the whole project’s',
-    function()
-      rejects(
-        { ['nvelope.json'] = manifest { repo = 'me/dep', storage = 'fs' } },
-        'nvelope.json: .dependencies.dep.storage: unexpected key'
-      )
-    end
-  )
-
-  it(
-    'rejects a storage that is neither bundle nor fs',
-    function()
-      rejects(
-        { ['nvelope.json'] = vim.json.encode { storage = 'zip', dependencies = {} } },
-        "nvelope.json: .storage: expected 'bundle'|'fs', got \"zip\""
-      )
-    end
-  )
-
-  it('rejects an fs lock entry that records no files', function()
-    rejects({
-      ['nvelope.json'] = manifest 'me/dep@v1.0.0',
-      ['nvelope.lock.json'] = lock { entry = { storage = 'fs' } },
-    }, 'A bundle records sha256, and fs storage records files')
-  end)
 
   it('reports only the object form for a bad object entry', function()
     local proc = cli {
@@ -157,11 +129,4 @@ describe('project files', function()
       )
     end
   )
-
-  it('rejects an unknown bundle option from the Lua API', function()
-    local root = fixture { ['entry.lua'] = 'return 1\n' }
-    local ok, err = pcall(load_module().bundle, { root = root, entry = 'entry', exlude = {} })
-    assert.equal(ok, false)
-    assert.contains(tostring(err), 'bundle options: .exlude: unexpected key')
-  end)
 end)

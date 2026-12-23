@@ -3,10 +3,11 @@ local describe, it = Test.describe, Test.it
 local assert = Test.assert
 
 local M = require 'nvelope.parser'
+local check_coverage = require 'spec.parser.coverage'
 
 ---Sources chosen for the tokens a tree could most easily drop or repeat:
 ---separators, semicolons, combined `?.` operators, and trivia in awkward
----places. Printing each must give back the exact input.
+---places.
 local CORPUS = {
   '',
   '   \n\t',
@@ -47,33 +48,17 @@ local CORPUS = {
   'return { 1 --[[ before separator ]], 2 }',
 }
 
-describe('stringify', function()
-  it('reproduces every corpus source exactly', function()
+describe('the syntax tree', function()
+  it('holds every token and comment of every corpus source once', function()
     for _, source in ipairs(CORPUS) do
       local result = M.parse(source)
       assert.equal(#result.errors, 0, source)
-      assert.equal(M.stringify(result.ast), source, source)
+      check_coverage(result.ast, source)
     end
   end)
 
-  it('changes only the edited token', function()
-    local source = 'local  count = 1 -- first\nreturn count + count'
-    local chunk = M.parse(source).ast
-    M.visit(chunk, {
-      NameExpr = function(node)
-        if node.name.text == 'count' then node.name.text = 'total' end
-      end,
-    })
-    assert.equal(M.stringify(chunk), 'local  total = 1 -- first\nreturn total + total')
-  end)
-
-  it('prints a subtree with the trivia of its own tokens', function()
-    local statement = M.parse('x = 1\n  -- lead\n  f(a, b)').ast.body.body[2] --[[@as CallStmt]]
-    assert.equal(M.stringify(statement), '\n  -- lead\n  f(a, b)')
-  end)
-
-  it('prints trees deeper than the Lua call stack allows', function()
+  it('holds every token of a tree deeper than the Lua call stack allows', function()
     local source = 'return 1' .. ('+1'):rep(20000)
-    assert.equal(M.stringify(M.parse(source).ast), source)
+    check_coverage(M.parse(source).ast, source)
   end)
 end)

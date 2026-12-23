@@ -16,11 +16,11 @@ describe('check: code rules', function()
     local proc = h.cli { '-C', project, 'check' }
     assert.equal(proc.code, 1, proc.stderr)
     local lines = vim.split(vim.trim(proc.stdout or ''), '\n', { plain = true })
-    assert.matches(lines[1] --[[@as string]], '^lua/myplug/broken%.lua:1:7: syntax: ')
+    assert.matches(lines[1] --[[@as string]], '^lua/myplug/broken%.lua:1:7: error: syntax: ')
     assert.deep_equal(vim.list_slice(lines, 2), {
-      "lua/myplug/init.lua:1:7: unused-local: 'unused' is never read",
-      "lua/myplug/init.lua:2:35: undefined-global: 'undefined_thing' is not a known global",
-      '3 findings in 3 files',
+      "lua/myplug/init.lua:1:7: warning: unused-local: 'unused' is never read",
+      "lua/myplug/init.lua:2:35: error: undefined-global: 'undefined_thing' is not a known global",
+      '2 errors, 1 warning in 3 files',
     })
   end)
 
@@ -32,8 +32,23 @@ describe('check: code rules', function()
     local proc = h.cli { '-C', project, 'check' }
     assert.equal(
       proc.stdout,
-      "lua/myplug/init.lua:3:7: unused-local: 'other' is never read\n1 findings in 1 file\n"
+      "lua/myplug/init.lua:3:7: warning: unused-local: 'other' is never read\n0 errors, 1 warning in 1 file\n"
     )
+  end)
+
+  it('fails on an error, and on a warning only with --fail-on-warnings', function()
+    --- @param source string
+    --- @param ... string
+    --- @return integer
+    local function code(source, ...)
+      local project = h.fixture { ['lua/myplug/init.lua'] = source }
+      return h.cli({ '-C', project, 'check', ... }).code
+    end
+    local warning, error_too = 'local unused = 1\n', "local unused = 'a' + 1\n"
+    assert.equal(code(warning), 0)
+    assert.equal(code(warning, '--fail-on-warnings'), 1)
+    assert.equal(code(error_too), 1)
+    assert.equal(code('return {}\n', '--fail-on-warnings'), 0)
   end)
 
   it('has no command of its own', function()
@@ -46,7 +61,7 @@ describe('check: code rules', function()
     local project = h.fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
     local proc = h.cli { '-C', project, 'check' }
     assert.equal(proc.code, 0, proc.stderr)
-    assert.equal(proc.stdout, '0 findings in 1 file\n')
+    assert.equal(proc.stdout, '0 errors, 0 warnings in 1 file\n')
   end)
 
   it('reports names that vendored copies would share, only in the lua/ of a library', function()
@@ -55,8 +70,8 @@ describe('check: code rules', function()
     local proc = h.cli { '-C', library, 'check' }
     assert.equal(proc.code, 1, proc.stderr)
     assert.deep_equal(vim.split(vim.trim(proc.stdout or ''), '\n', { plain = true }), {
-      'lua/mylib/init.lua:1:36: shared-name: every copy of this module shares this name; give each copy its own',
-      '1 findings in 2 files',
+      'lua/mylib/init.lua:1:36: error: shared-name: every copy of this module shares this name; give each copy its own',
+      '1 error, 0 warnings in 2 files',
     })
 
     local plugin = h.fixture {
@@ -64,7 +79,7 @@ describe('check: code rules', function()
       ['plugin/myplug.lua'] = "require 'myplug'\n",
     }
     proc = h.cli { '-C', plugin, 'check' }
-    assert.equal(proc.stdout, '0 findings in 2 files\n')
+    assert.equal(proc.stdout, '0 errors, 0 warnings in 2 files\n')
   end)
 
   it('reports a type name that nothing declares, and a type that it cannot read', function()
@@ -86,9 +101,9 @@ describe('check: code rules', function()
     local proc = h.cli { '-C', project, 'check' }
     assert.equal(proc.code, 1, proc.stderr)
     assert.deep_equal(vim.split(vim.trim(proc.stdout or ''), '\n', { plain = true }), {
-      "lua/myplug/init.lua:5:17: undefined-type: nothing declares the type 'myplug.Optz'",
-      "lua/myplug/init.lua:7:13: invalid-type: cannot read type 'table<string, string|>': expected a type",
-      '2 findings in 2 files',
+      "lua/myplug/init.lua:5:17: error: undefined-type: nothing declares the type 'myplug.Optz'",
+      "lua/myplug/init.lua:7:13: error: invalid-type: cannot read type 'table<string, string|>': expected a type",
+      '2 errors, 0 warnings in 2 files',
     })
   end)
 end)

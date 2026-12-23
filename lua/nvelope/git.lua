@@ -142,29 +142,6 @@ function M.revision(dir)
   }
 end
 
---- Rename `from`, through git when it tracks the file, so the rename is staged.
---- @param from string
---- @param to string
-function M.move(from, to)
-  if vim.system({ 'git', 'ls-files', '--error-unmatch', from }):wait().code == 0 then
-    run({ 'mv', from, to }, 'cannot move ' .. from)
-    return
-  end
-  local ok, err = os.rename(from, to)
-  if not ok then die(('cannot move %s: %s'):format(from, err)) end
-end
-
---- Each line of a tracked file outside `skip` that contains `text`, as
---- `path:line:content`. Outside a repository nothing is tracked, so nothing is
---- found.
---- @param text string
---- @param skip string a directory
---- @return string[]
-function M.grep(text, skip)
-  local proc = vim.system({ 'git', 'grep', '-n', '-I', '-F', text, '--', '.', ':!' .. skip }):wait()
-  return vim.split(vim.trim(proc.stdout or ''), '\n', { trimempty = true })
-end
-
 --- The files under `dir` that git tracks although a `.gitignore` ignores
 --- them. Outside a repository there are none.
 --- @param dir string

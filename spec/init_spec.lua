@@ -238,7 +238,7 @@ describe('init', function()
   it('writes a .nvim.lua whose :make lists the findings of nvl check', function()
     local dir = project_dir 'foo.nvim'
     assert.equal(init(dir).code, 0)
-    files.write(dir .. '/lua/foo.lua', "local M = {}\nM.sum = 'a' + 1\nreturn M\n")
+    files.write(dir .. '/lua/foo.lua', "local M = {}\nlocal old = 1\nM.sum = 'a' + 1\nreturn M\n")
     local script = dir .. '/make.lua'
     files.write(
       script,
@@ -247,7 +247,7 @@ describe('init', function()
         "vim.cmd 'silent make!'",
         'for _, item in ipairs(vim.fn.getqflist()) do',
         '  if item.valid == 1 then',
-        "    io.stdout:write(('%s %d %d\\n'):format(vim.fn.bufname(item.bufnr), item.lnum, item.col))",
+        "    io.stdout:write(('%s %d %d %s %s\\n'):format(vim.fn.bufname(item.bufnr), item.lnum, item.col, item.type, item.text))",
         '  end',
         'end',
       }, '\n')
@@ -260,7 +260,8 @@ describe('init', function()
     }):wait()
 
     assert.equal(proc.code, 0, proc.stderr)
-    assert.contains(proc.stdout or '', 'lua/foo.lua 2 9\n')
+    assert.contains(proc.stdout or '', 'lua/foo.lua 2 7 w unused-local: ')
+    assert.contains(proc.stdout or '', 'lua/foo.lua 3 9 e operand-type-mismatch: ')
   end)
 
   it(
@@ -343,7 +344,7 @@ describe('init', function()
 
     local proc = cli { '-C', dir, 'run', 'lint' }
     assert.equal(proc.code, 0, proc.stdout)
-    assert.contains(proc.stdout or '', '0 findings')
+    assert.contains(proc.stdout or '', '0 errors, 0 warnings')
   end)
 
   it('writes a test script that builds, then runs the specs with its arguments', function()

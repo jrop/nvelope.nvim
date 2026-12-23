@@ -128,7 +128,7 @@ local M = {}
 --- @field node any the body of a function that a source defines
 --- @field file? nvelope.check.File
 --- @field env? any
---- @field outer_params? table<string, { given: table<integer, table<string, nvelope.check.Given>>, index: integer }> the parameters of the functions around it
+--- @field outer_params? table<nvelope.check.Place, { given: table<integer, table<nvelope.check.Step, nvelope.check.Given>>, index: integer }> the parameters of the functions around it
 --- @field method? boolean
 --- @field state? string
 --- @field stated? boolean whether a comment gives the function its type

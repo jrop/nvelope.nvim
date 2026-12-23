@@ -1,7 +1,8 @@
 --- Folds each read of a field of a constant module, one whose source returns a
 --- literal table, into the field's value, so dead-code removal sees it.
+local literal = require 'nvelope.literal'
+local nodes = require 'nvelope.parser.nodes'
 local parser = require 'nvelope.parser'
-local syntax = require 'nvelope.transform.syntax'
 
 local M = {}
 
@@ -52,58 +53,27 @@ function M.constant(src)
   return chunk()
 end
 
---- @param value string|number|boolean
---- @return string
-local function literal(value)
-  if type(value) == 'string' then return (('%q'):format(value):gsub('\\\n', '\\n')) end
-  if type(value) == 'number' and tonumber(tostring(value)) ~= value then
-    return ('%.17g'):format(value)
-  end
-  return tostring(value)
-end
-
---- @param tree nvelope.transform.Tree
---- @return table<string, { module: string, fields: table }> by local name
-local function bindings(tree)
-  local found = {}
-  parser.visit(tree.chunk, {
-    LocalStmt = function(node)
-      local name, value = node.names[1], node.values[1]
-      if not name or not value or #node.names > 1 then return nil end
-      local loaded = tree:requires()[value]
-      if not loaded or loaded.passed then return nil end
-      local module = loaded.module
-      local fields = module and tree.build.constants[module]
-      if fields then found[name.name.text] = { module = module, fields = fields } end
-      return nil
-    end,
-  })
-  return found
-end
-
 --- @param tree nvelope.transform.Tree
 --- @return nvelope.transform.Tree
 function M.pass(tree)
-  local found = bindings(tree)
-  if next(found) == nil then return tree end
+  if next(tree.build.constants) == nil then return tree end
+  local requires = tree:requires()
   --- @type nvelope.transform.Replacement[]
   local replacements = {}
   parser.visit(tree.chunk, {
     OperatorExpr = function(node)
-      local read = node
-      if read.op ~= '.' or read.arguments then return nil end
-      local binding = found[syntax.name_of(read.left) or '']
-      local field = syntax.name_of(read.right)
-      if not binding or not field then return nil end
-      local value = binding.fields[field]
-      if value == nil then
-        fail(tree, node, ('%s has no field %s'):format(binding.module, field))
-      end
+      if node.op ~= '.' or node.arguments then return nil end
+      local module = requires:module_of(node.left)
+      local fields = module and tree.build.constants[module]
+      local field = nodes.name_of(node.right)
+      if not fields or not field then return nil end
+      local value = fields[field]
+      if value == nil then fail(tree, node, ('%s has no field %s'):format(module, field)) end
       if tree:is_assignment_target(node) then
-        fail(tree, node, ('cannot assign to %s, a module of constants'):format(binding.module))
+        fail(tree, node, ('cannot assign to %s, a module of constants'):format(module))
       end
       if type(value) ~= 'table' then
-        replacements[#replacements + 1] = { node = node, text = literal(value) }
+        replacements[#replacements + 1] = { node = node, text = literal.scalar(value) }
       end
       return nil
     end,

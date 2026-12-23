@@ -239,9 +239,7 @@ can require the project's modules and read its files.
 
 Commit the output, so that a plain `git clone` has it. In CI, run
 `nvl build --check`, which fails when an output differs from what its script
-returns. To have git ignore the output instead, put a `--- @nvl ignore` line in
-the script. See [`build`](reference.md#build)
-for every rule.
+returns. See [`build`](reference.md#build) for every rule.
 
 ## Stamp build metadata
 
@@ -384,32 +382,6 @@ myplugin.path()')`. A refined class runs only that test. A module that checks
 `myplugin.Path` must require the path module first, so that the refinement
 has run. See [Refinements](reference.md#refinements) for the details.
 
-## Use the bundler from Lua
-
-When the repository's `lua/` directory is on `package.path`, require the module
-and call `bundle`:
-
-```lua
-local Nvelope = require 'nvelope'
-
-local result = Nvelope.bundle {
-  entry = 'myplugin',
-  root = 'lua',
-  out = 'dist/myplugin.lua',
-}
-
--- result = {
---   out = 'dist/myplugin.lua',
---   entry = 'myplugin',
---   modules = 12,
--- }
-```
-
-`bundle` raises on failure. The process boundary around it is private; the
-script and `--bin` bundles are the supported ways to get the printed summary,
-stderr errors, and exit status 1 on failure. See the
-[Programmatic API](reference.md#programmatic-api).
-
 ## Vendor a dependency
 
 Install a dependency from a tag of its repository, naming the module you want
@@ -436,23 +408,6 @@ URL, such as `https://codeberg.org/owner/dep.nvim@v1.0.0`. Pass `--as <alias>`
 to choose a different file name, and `--force` to replace a file already in
 `vendor/` that nvelope did not write. Commit `vendor/`, `nvelope.json`,
 and `nvelope.lock.json` together.
-
-## Vendor every dependency as one file
-
-Set `storage` to `bundle` in `nvelope.json`, then run `install` with no
-spec, which rebuilds every dependency as one self-contained file in
-`lua/<name>/vendor/`:
-
-```json
-{ "name": "myplugin", "storage": "bundle", "dependencies": {} }
-```
-
-```sh
-nvl install
-```
-
-Set it back to `fs`, or remove it, to return to one file per module; see
-[Storage](reference.md#storage).
 
 ## Vendor a test runner as a dev dependency
 
@@ -573,29 +528,6 @@ nvl update args     # one dependency
 `update` rewrites the tags in `nvelope.json`, and branch commits in the
 lock, so review the diff like any
 other dependency bump. To drop a dependency, run `nvl remove args`.
-
-## Migrate a project from nvim-bundle
-
-Run the new release's `migrate` in the project, through mise so nothing else
-needs installing. Install it first, because `mise exec` skips installing a
-missing version when mise's `exec_auto_install` setting is off:
-
-```sh
-mise install 'github:jrop/nvelope.nvim@0.6.1'
-mise exec 'github:jrop/nvelope.nvim@0.6.1' -- nvl migrate
-```
-
-It renames the manifest and lock, rebuilds the vendored files, and repins
-`mise.toml`. Rewrite each line it lists as still naming nvim-bundle:
-
-| Old line                     | New line                           |
-| ---------------------------- | ---------------------------------- |
-| `nvim-bundle build <args>`   | `nvl bundle <args>`                |
-| `nvim-bundle <other> <args>` | `nvl <other> <args>`               |
-
-`nvl build` is not the old `build`: it runs build scripts, and `nvl bundle`
-makes the bundle, with the same arguments. Then review the diff and commit
-it.
 
 ## Teach a coding agent to use nvelope
 

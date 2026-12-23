@@ -3,19 +3,15 @@ local describe, it = Test.describe, Test.it
 local assert = Test.assert
 
 local annotations = require 'nvelope.types.annotations'
+local docs = require 'nvelope.types.docs'
 
+--- The texts of the types that `lines` write, in order, and the names of the
+--- type parameters that they declare.
 --- @param lines string[]
---- @return nvelope.types.Index
-local function scan(lines)
-  return annotations.scan { { path = 'my/a.lua', src = table.concat(lines, '\n') .. '\n' } }
-end
-
---- The texts of the types that `lines` write, in order.
---- @param lines string[]
---- @return string[]
+--- @return string[] types, table<string, true> params
 local function written(lines)
-  local source = scan(lines).sources[1] --[[@as nvelope.types.ReadSource]]
-  return vim.tbl_map(function(read) return read.text end, source.types)
+  local types, params = docs.written(docs.read(table.concat(lines, '\n') .. '\n'))
+  return vim.tbl_map(function(read) return read.text end, types), params
 end
 
 describe('annotations', function()
@@ -53,7 +49,7 @@ describe('annotations', function()
   end)
 
   it('collects the type parameters that a source declares', function()
-    local index = scan {
+    local _, params = written {
       '--- @class my.Box<A>',
       '',
       '--- @alias my.Alias<B> B[]',
@@ -61,15 +57,13 @@ describe('annotations', function()
       '--- @generic C, D',
       '--- @param f fun<E>(x: E): C',
     }
-    assert.deep_equal(
-      (index.sources[1] --[[@as nvelope.types.ReadSource]]).type_params,
-      { A = true, B = true, C = true, D = true, E = true }
-    )
+    assert.deep_equal(params, { A = true, B = true, C = true, D = true, E = true })
   end)
 
   it('ignores annotations inside strings', function()
-    local index = scan { 'local s = [[', '---@class my.InString', '---@param x Nope', ']]' }
+    local lines = { 'local s = [[', '---@class my.InString', '---@param x Nope', ']]' }
+    assert.deep_equal(written(lines), {})
+    local index = annotations.scan { { path = 'my/a.lua', src = table.concat(lines, '\n') } }
     assert.deep_equal(index.classes, {})
-    assert.deep_equal((index.sources[1] --[[@as nvelope.types.ReadSource]]).types, {})
   end)
 end)

@@ -31,6 +31,14 @@ describe('static requires', function()
     assert.equal(entry.dep, 'dep')
   end)
 
+  it('leaves a string alone, whatever it says', function()
+    local root = fixture {
+      ['entry.lua'] = "return require 'dep' .. ' __nvl_link_1_()'\n",
+      ['dep.lua'] = "return 'dep'\n",
+    }
+    assert.equal(compile_bundle(root, 'entry')(), 'dep __nvl_link_1_()')
+  end)
+
   it('leaves a shadowed require dynamic', function()
     local root = fixture {
       ['entry.lua'] = "local function require(name) return 'local-' .. name end\n"

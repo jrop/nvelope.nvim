@@ -5,8 +5,6 @@ local assert = Test.assert
 
 local fixture = h.fixture
 local run_fail = h.run_fail
-local load_module = h.load_module
-local load_bundle = h.load_bundle
 local run_entry = h.run_entry
 
 after_each(h.remove_created)
@@ -47,6 +45,14 @@ describe('defines', function()
     for _, src in ipairs(cases) do
       assert.equal((run_entry(src, { __DEV__ = 'false' })), 'local')
     end
+  end)
+
+  it('replaces a global beside a variable of the same name', function()
+    local value = run_entry(
+      'local function f(__DEV__) return __DEV__ end\nreturn { f("local"), __DEV__ }\n',
+      { __DEV__ = 'false' }
+    )
+    assert.deep_equal(value, { 'local', false })
   end)
 
   it('parenthesizes a value that is indexed or called', function()
@@ -157,12 +163,5 @@ describe('defines', function()
       'x=2',
       'entry',
     }, '--define x is given twice')
-  end)
-
-  it('accepts defines from the Lua API', function()
-    local root = fixture { ['entry.lua'] = 'return __DEV__\n' }
-    local out = root .. '-out/entry.lua'
-    load_module().bundle { root = root, out = out, entry = 'entry', define = { __DEV__ = '42' } }
-    assert.equal(load_bundle(out)(), 42)
   end)
 end)

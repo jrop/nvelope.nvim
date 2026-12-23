@@ -566,6 +566,44 @@ function Lexer:read_trailing(pos)
   return trivia
 end
 
+---Every comment of the source, in order, and each dotted name that stands where
+---code can define it: after `function`, or before a `=` or a `,`. An example is
+---`vim.g` in `vim.g, vim.b = {}, {}`, and also in `f(vim.g, 1)`, which only the
+---syntax tree can tell apart. It does not move the lexer.
+---@return Token[] comments
+---@return table<string, true> definable
+function Lexer:outline()
+  local source, comments, definable = self.source, {}, {}
+  local pos = 1
+  -- `last` and `before` are the last two tokens of code. `path` is the dotted
+  -- name that ends at `last`, and `opener` is the token before that name.
+  ---@type TokenKind?, TokenKind?, string?, TokenKind?
+  local last, before, path, opener
+  while pos <= #source do
+    local kind, stop = scan_token(source, pos)
+    if kind == TokenKind.Comment or kind == TokenKind.LongComment then
+      comments[#comments + 1] = self:token(kind, pos, stop)
+    elseif not TRIVIA[kind] then
+      if kind == TokenKind.Name then
+        if last ~= TokenKind.Dot then
+          path, opener = source:sub(pos, stop), last
+        elseif path then
+          path = path .. '.' .. source:sub(pos, stop)
+        end
+      elseif kind ~= TokenKind.Dot or last ~= TokenKind.Name then
+        local is_target = kind == TokenKind.Equal or kind == TokenKind.Comma
+        if path and before == TokenKind.Dot and (is_target or opener == TokenKind.Function) then
+          definable[path] = true
+        end
+        path = nil
+      end
+      last, before = kind, last
+    end
+    pos = stop + 1
+  end
+  return comments, definable
+end
+
 ---Read the first non-trivia token from `pos` on, with the trivia it owns.
 ---@param pos integer
 ---@return Token

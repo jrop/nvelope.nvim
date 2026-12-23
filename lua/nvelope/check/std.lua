@@ -16,6 +16,9 @@ function file:read(format) end
 --- @param offset? integer
 --- @return integer? position
 --- @return string? err
+--- @return integer? code
+--- @return_overload integer
+--- @return_overload nil, string, integer
 function file:seek(whence, offset) end
 --- @param mode 'no'|'full'|'line'
 --- @param size? integer
@@ -23,6 +26,9 @@ function file:setvbuf(mode, size) end
 --- @param ... string|number
 --- @return file*? file
 --- @return string? err
+--- @return integer? code
+--- @return_overload file*
+--- @return_overload nil, string, integer
 function file:write(...) end
 
 --- @class debuglib.DebugInfo
@@ -54,6 +60,18 @@ function buffer:get(size) end
 function buffer:tostring() end
 --- @return string.buffer
 function buffer:reset() end
+
+--- @alias file file*
+--- @alias type 'nil'|'number'|'string'|'boolean'|'table'|'function'|'thread'|'userdata'|'cdata'
+--- @alias Trace any
+--- @alias ffi.VLA* any
+--- @alias ffi.VLS* any
+--- @alias ffi.cb* any
+--- @alias ffi.cdata* any
+--- @alias ffi.cdecl* any
+--- @alias ffi.ct* any
+--- @alias ffi.ctype* any
+--- @alias ffi.namespace* any
 
 --- @type table<integer, string>
 arg = {}
@@ -96,17 +114,23 @@ function ipairs(list) end
 --- @param env? table
 --- @return function? chunk
 --- @return string? err
+--- @return_overload function
+--- @return_overload nil, string
 function load(chunk, name, mode, env) end
 --- @param path? string
 --- @param mode? string
 --- @param env? table
 --- @return function? chunk
 --- @return string? err
+--- @return_overload function
+--- @return_overload nil, string
 function loadfile(path, mode, env) end
 --- @param source string
 --- @param name? string
 --- @return function? chunk
 --- @return string? err
+--- @return_overload function
+--- @return_overload nil, string
 function loadstring(source, name) end
 --- @generic K, V
 --- @param map table<K, V>
@@ -136,9 +160,6 @@ function rawequal(a, b) end
 --- @param key any
 --- @return any
 function rawget(value, key) end
---- @param value table|string
---- @return integer
-function rawlen(value) end
 --- @param value table
 --- @param key any
 --- @param item any
@@ -183,6 +204,14 @@ function unpack(list, from, to) end
 --- @return boolean
 --- @return R...
 function xpcall(fn, handler, ...) end
+--- @return integer kibibytes
+function gcinfo() end
+--- @param name string
+--- @param ... fun(module: table)
+function module(name, ...) end
+--- @param meta? boolean|userdata
+--- @return userdata
+function newproxy(meta) end
 
 string = {}
 --- @param s string|number
@@ -257,6 +286,25 @@ table = {}
 table.new = function(narray, nhash) end
 --- @param value table
 table.clear = function(value) end
+--- @param map table
+--- @param fn fun(key: any, value: any): any
+--- @return any
+function table.foreach(map, fn) end
+--- @param list any[]
+--- @param fn fun(index: integer, value: any): any
+--- @return any
+function table.foreachi(list, fn) end
+--- @param list any[]
+--- @return integer
+function table.getn(list) end
+--- @generic T
+--- @param list T[]
+--- @param from integer
+--- @param to integer
+--- @param at integer
+--- @param target? T[]
+--- @return T[]
+function table.move(list, from, to, at, target) end
 --- @param list (string|number)[]
 --- @param separator? string|number
 --- @param from? integer
@@ -285,6 +333,7 @@ function table.sort(list, before) end
 io = {}
 --- @type file*
 io.stdin = nil
+function io.flush() end
 --- @type file*
 io.stdout = nil
 --- @type file*
@@ -468,6 +517,15 @@ function math.sqrt(x) end
 --- @param x number
 --- @return number
 function math.tan(x) end
+--- @param x number
+--- @return number
+function math.sinh(x) end
+--- @param x number
+--- @return number
+function math.cosh(x) end
+--- @param x number
+--- @return number
+function math.tanh(x) end
 
 debug = {}
 --- @param thread? thread
@@ -505,6 +563,36 @@ function debug.setupvalue(fn, index, value) end
 --- @param level? integer
 --- @return string
 function debug.traceback(message, level) end
+function debug.debug() end
+--- @param value any
+--- @return table
+function debug.getfenv(value) end
+--- @return table
+function debug.getregistry() end
+--- @generic T
+--- @param value T
+--- @param env table
+--- @return T
+function debug.setfenv(value, env) end
+--- @param level integer
+--- @param index integer
+--- @param value any
+--- @return string? name
+function debug.setlocal(level, index, value) end
+--- @generic T
+--- @param value T
+--- @param meta table?
+--- @return T
+function debug.setmetatable(value, meta) end
+--- @param fn function
+--- @param index integer
+--- @return lightuserdata?
+function debug.upvalueid(fn, index) end
+--- @param fn function
+--- @param index integer
+--- @param other function
+--- @param other_index integer
+function debug.upvaluejoin(fn, index, other, other_index) end
 
 coroutine = {}
 --- @param fn function
@@ -542,15 +630,22 @@ package.path = ''
 package.cpath = ''
 --- @type string
 package.config = ''
+--- @param module table
+function package.seeall(module) end
 --- @param path string
 --- @param name string
 --- @return function? loader
 --- @return string? err
+--- @return string? where
+--- @return_overload function
+--- @return_overload nil, string, string
 function package.loadlib(path, name) end
 --- @param name string
 --- @param path string
 --- @return string? path
 --- @return string? err
+--- @return_overload string
+--- @return_overload nil, string
 function package.searchpath(name, path) end
 
 bit = {}
@@ -621,6 +716,12 @@ function jit.flush(fn, recursive) end
 --- @return boolean
 --- @return string ...
 function jit.status() end
+--- @param fn? function
+--- @param event? string
+function jit.attach(fn, event) end
+--- @param what? string
+--- @return integer
+function jit.security(what) end
 --- @type any
 jit.opt = nil
 --- @type any
@@ -631,6 +732,13 @@ jit.util = nil
 --- @param opts? { luanil?: { object?: boolean, array?: boolean }, skip_whitespace?: boolean }
 --- @return unknown
 function vim.json.decode(str, opts) end
+
+--- Neovim does not say that the keys and values are those of the argument.
+--- @generic K, V
+--- @param map table<K, V>
+--- @return fun(map: table<K, V>, key?: K): K, V
+--- @return table<K, V>
+function vim.spairs(map) end
 
 --- @type table<any, any>
 vim.g = {}

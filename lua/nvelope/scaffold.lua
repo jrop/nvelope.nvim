@@ -95,8 +95,10 @@ nvelope.local.json
   ['.nvim.lua'] = [=[
 -- Neovim runs this file when 'exrc' is set and you `:trust` it.
 
--- `:make` checks the types and lists the findings in the quickfix window.
+-- `:make` checks the types and lists the errors and warnings in the quickfix
+-- window.
 vim.o.makeprg = 'mise exec -- nvl check'
+vim.o.errorformat = '%f:%l:%c: %trror: %m,%f:%l:%c: %tarning: %m'
 
 -- Each time you save a Lua file of the project, this runs `nvl build` and
 -- reloads each module that the build rewrote, so a types module follows the

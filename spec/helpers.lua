@@ -296,12 +296,32 @@ local function cli_version()
   return assert(found)
 end
 
+--- Pass what `myplug.vendor.<alias>` returns to `use`, with the modules of
+--- `project` on the package path while it runs, as its runtimepath would put
+--- them. Another project's `myplug` modules are dropped first.
+--- @generic T
+--- @param project string
+--- @param alias string
+--- @param use fun(value: any): T
+--- @return T
+local function load_vendored(project, alias, use)
+  for name in pairs(package.loaded) do
+    if vim.startswith(name, 'myplug.') then package.loaded[name] = nil end
+  end
+  local path = package.path
+  package.path = ('%s/lua/?.lua;%s/lua/?/init.lua;%s'):format(project, project, path)
+  local ok, value = pcall(function() return use(require('myplug.vendor.' .. alias)) end)
+  package.path = path
+  if not ok then error(value, 0) end
+  return value
+end
+
 --- Require package `alias` from the registry vendored under that alias, for
 --- specs about which commit was vendored rather than the bundle's shape.
 --- @param project string
 --- @param alias string
 local function require_vendored(project, alias)
-  return load_bundle(('%s/lua/myplug/vendor/%s.lua'):format(project, alias))()[alias]()
+  return load_vendored(project, alias, function(registry) return registry[alias]() end)
 end
 
 --- Run `install` in `project` and require it to succeed.
@@ -480,6 +500,7 @@ return {
   git = git,
   remote = remote,
   cli_version = cli_version,
+  load_vendored = load_vendored,
   require_vendored = require_vendored,
   install = install,
   stub_host_module = stub_host_module,

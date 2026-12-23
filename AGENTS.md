@@ -6,7 +6,11 @@ nvelope is a package manager and bundler for Neovim plugin developers, not a
 plugin manager for end users. Its command, `nvl`, scaffolds a plugin (`init`),
 vendors its dependencies under the plugin's own module name with a lock
 (`install`, `update`, `remove`), runs its build scripts (`build`), bundles it
-(`bundle`), formats it (`fmt`), and lints it (`lint`).
+(`bundle`), formats it (`fmt`), and checks its types and style (`check`).
+
+`FEATURES.md` lists what nvelope does and guarantees, and why. Before you add,
+change, or remove a feature, read it, and update it in the same change. It never
+names a file or a function.
 
 `lua/nvelope.lua` is the CLI, not a Neovim plugin. The bundler scans a source
 root, maps each file to a module id, and emits one Lua file whose resolvable
@@ -41,9 +45,7 @@ annotation reader ships.
 
 A build script `x.build.lua` returns Lua source (a string) or data (a table),
 and `nvl build` writes it to `x.lua`. Outputs are committed, so a
-plain `git clone` works without `nvl`. A `--- @nvl ignore` line in a script
-opts out: a managed block of the root `.gitignore` lists its output, unless git
-tracks it. `bundle` and `install` run `build` first.
+plain `git clone` works without `nvl`. `bundle` and `install` run `build` first.
 
 ## Commands
 
@@ -52,7 +54,8 @@ them with the checkout's `nvl`, i.e. `nvim --clean -l lua/nvelope.lua run <scrip
 
 - `fmt` - format with this checkout's `nvl fmt`
 - `fmt:check` - check formatting
-- `lint` - type-check with this checkout's `nvl check`. Do not use
+- `lint` - type-check with this checkout's `nvl check`, where a warning fails
+  too. Do not use
   `emmylua_check` here: it cannot narrow a union by a tag
 - `lint:all` - the same with the types of each Neovim version in `test:all`, in
   parallel. The types of an older Neovim can give other findings
@@ -112,47 +115,40 @@ deletes `nvelope.local.json` when it has no other link.
 ## Architecture
 
 - **`lua/nvelope.lua`** - the CLI: one `COMMANDS` entry per subcommand
-  owns its options, usage text, and `run`. It also exposes the public `bundle`
-  API.
+  owns its options, usage text, and `run`.
 - **`lua/nvelope/build.lua`** - `build`: runs each `*.build.lua` (found by
   `files.own_lua`) in a child `nvim --clean -l` with cwd and rtp at the
   project, passes the result back as mpack, renders a string as formatted
   source with a generated-by line or a table as sorted data, between
   `-- stylua: ignore start` and `-- stylua: ignore end` (stylua documents only
-  a range that closes in the scope it opens in), and keeps the `.gitignore`
-  block of the outputs whose script has a `--- @nvl ignore` line (`plan`, `run`,
-  `check`). `run { frozen = true }` fails instead of writing any other output. The child puts a loader before the path search
+  a range that closes in the scope it opens in). `run { frozen = true }` fails
+  instead of writing an output. The child puts a loader before the path search
   that answers `*.vendor.nvl.types` with `{ generate }`: it `dofile`s nvl
   (`lua/nvelope.lua` with `lua/` on `package.path` in a checkout, else the
   bundle itself, found from `build.lua`'s own source) and calls its `_types`
   with the module that the script writes.
 - **`lua/nvelope/bundle.lua`** - module-id resolution, file discovery,
   and static bundle assembly. `discover` runs `build` first, skips
-  `*.build.lua`, adds the generated `build` and `types` virtual modules, and
-  records the literal table of each constant module. It is separate
+  `*.build.lua`, adds the generated `build` virtual module, fails on a
+  `types` one (it exists only in a build script), and records the literal table of each constant module. It is separate
   from the CLI so `install` can bundle dependencies without requiring the CLI
   module while it is still loading.
 - **`lua/nvelope/deps.lua`** - `install`, `remove`, `update`,
-  `outdated`, `ls`, and `migrate`. `ls` reads only the lock: each lock entry records what
+  `outdated`, and `ls`. `ls` reads only the lock: each lock entry records what
   the dependency vendors itself under `dependencies`, keyed by alias path
   (`inner/leaf`), because guard has no recursive schema. Every dependency is a git repository built from source: it parses
   each manifest entry once into a dependency value and owns the manifest and
-  lock entries. Every bundle starts with `---@diagnostic disable`, and its
-  locked `sha256` covers that line; every `fs` file silences its diagnostics
-  too. A dev dependency
+  lock entries. Every vendored file silences its diagnostics. A dev dependency
   (`dev_dependencies`) is vendored and managed like any other; `dev_excludes`
-  turns a project's dev dependencies into excludes, which the `bundle` CLI
-  applies to the cwd's project and `install` applies to a dependency's
-  checkout. The lock records no dev flag: the manifest section is the one
-  source. The manifest's top-level `storage` applies to every dependency:
-  `fs` (the default) or `bundle`. An `fs` dependency is linked by
-  `bundle.link` instead of bundled: one file per module at
+  turns the project's dev dependencies into excludes for the `bundle` CLI. The lock records no dev flag: the manifest section is the one
+  source. `bundle.link` links a dependency into one file per module at
   `lua/<name>/vendor/<host>/<owner>/<repo>@<commit:12>/<path>`
   (`.` encoded as `+`, other characters outside `[A-Za-z0-9_-]`
   percent-encoded), plus a shim at `vendor/<alias>.lua`, with each file's
-  sha256 under `files` in the lock. Its own manifest is authoritative: its
-  runtime dependencies are built from source at their locked commits, also
-  as `fs`, and its vendored files are excluded. `vendor/` belongs to nvelope:
+  sha256 under `files` in the lock. A lock entry also says `storage: "fs"`,
+  because nvl 0.7 and older read an entry without it as a bundle; an entry with
+  `sha256` comes from such a release and is rebuilt. Its own manifest is authoritative: its
+  runtime dependencies are built from source at their locked commits, and its vendored files are excluded. `vendor/` belongs to nvelope:
   every command that changes it deletes each file the lock does not record,
   and the folders that leaves empty, `install --frozen` reports them, and
   `bundle` refuses to run while any remain. The exceptions are
@@ -162,17 +158,17 @@ deletes `nvelope.local.json` when it has no other link.
   writes and `bundle` skips. `install --frozen` changes no tracked file: it
   still restores dev dependencies, fails on a stale `vendor/.gitignore`, and
   `sync` ends with an untrack hint when git tracks ignored files.
-  `nvelope.local.json` (git-ignored, `fs` storage only) overrides manifest
+  `nvelope.local.json` (git-ignored) overrides manifest
   entries by alias with the `Manifest` DTO. `read_overrides` keys each
-  replacement by the canonical URL of the repo it replaces, so `link_fs`
+  replacement by the canonical URL of the repo it replaces, so `link`
   also swaps that repo inside other dependencies. An override without a ref
-  links the folder as it is (`link_fs` with commit `worktree`), and one with
+  links the folder as it is (`link` with commit `worktree`), and one with
   a ref goes through git. Every command ends in `finish_vendor_change`: it
   rebuilds the dependencies that an override reaches over the locked files,
   keeps those files from garbage collection, and never writes them to the
   manifest or the lock. `bundle` and `install --frozen` refuse while an override applies.
   `link` and `unlink` only edit `nvelope.local.json` and then `sync`.
-- **`lua/nvelope/registry.lua`** - `fs` storage's file formats: a
+- **`lua/nvelope/registry.lua`** - the vendored files' formats: a
   dependency's folder (`folder`), each module's path and require name
   (`module_path`, `name`, which follows the module id, so `dep/init.lua` is
   `…dep`), the registry file (`render`), a table of loaders for a
@@ -184,14 +180,16 @@ deletes `nvelope.local.json` when it has no other link.
   with `end, ...)` and `---@diagnostic disable`. It is cached under
   `nvelope/2:<url>@<commit>:<path>`, and only the script receives
   `arg`.
+- **`lua/nvelope/linked_text.lua`** - a source whose links to other modules are
+  objects between its pieces of text, so no text in a source can look like a
+  link. `render` writes each link, and `keys` lists the modules it names.
 - **`lua/nvelope/git.lua`** - the git commands every dependency goes
   through: `latest_tag`, `branch_head`, `ref_kind`, and `checkout`, plus
   `init_repository`, which `init` runs.
 - **Runtime validation** - every value that enters from outside is checked
   with `types.check` through nvelope's own `nvelope.checks`, where
   it is used: the manifest and lock classes (`nvelope.deps.*`) and their
-  rules in `deps.lua`, `bundle` options (`nvelope.bundle.Options`) and the
-  `define` rules in `bundle.lua`. The call is
+  rules in `deps.lua`, and the `define` rules in `bundle.lua`. The call is
   `pcall(types.check, value, '<class>', what)`, so a bundle validates the name
   and the error, `nvl: <what>: ...`, has no location. `lua/nvelope/checks.lua`
   is written by `checks.build.lua` and committed, and the CLI needs it to
@@ -199,18 +197,16 @@ deletes `nvelope.local.json` when it has no other link.
   `nvim --clean -l lua/nvelope.lua build`, and restore a broken file with git.
 - **`lua/nvelope/parser.lua`, `lua/nvelope/parser/`** - nvelope.parser: a
   lossless, error-recovering LuaJIT parser with
-  text edits, patterns, scope analysis, lint rules, a compiler that lowers
-  LuaJIT's extension syntax to Lua 5.1 (`compile`), and a formatter that keeps
-  line breaks (`format`, for build output). The lexer gives each comment and
+  text edits, scope analysis, lint rules, a compiler that lowers
+  LuaJIT's extension syntax to Lua 5.1 (`compile`), and one printer (`pretty`,
+  for `fmt`, `check --fix`, and build outputs). The lexer gives each comment and
   line break to one token: as `trailing` trivia of the token before it on its
   line, else as `leading` trivia of the token after it. `pretty` lays out a
   source anew: `parser/pretty.lua` turns the tree into a `Doc`, and
   `parser/doc.lua` chooses the line breaks that fit 100 columns. It follows
   stylua's style where that needs no special cases. `parser/ast.lua` is written by the build script
   `parser/ast.build.lua` and committed, so it bootstraps the parser that
-  `build` itself uses. Its stylua ignore comments keep stylua from
-  rewrapping it, because nvelope's formatter does not wrap long lines as
-  stylua does. Its specs live in
+  `build` itself uses. Its specs live in
   `spec/parser/`, and they run compiled output in PUC Lua 5.1, a system
   `lua5.1` or a `lua` that reports 5.1. mise does not install it. When no
   Lua 5.1 is found, `compile_spec` and `fuzz_spec` are pending.
@@ -220,13 +216,22 @@ deletes `nvelope.local.json` when it has no other link.
   parent, `is_assignment_target` tells a write from a read, and `replace`
   swaps node texts and returns the re-parsed tree. Trees are read-only, so a
   pass changes text and the tree is parsed again. `run` lowers each module to
-  Lua 5.1 before the passes and formats it after them, so a build and an
-  installed dependency both load in any Neovim build. `replace` keeps every
+  Lua 5.1 before the passes, so a build and an installed dependency both load
+  in any Neovim build. It prints nothing anew: the text outside the edits stays
+  as its author wrote it. `replace` keeps every
   pass's line numbers (see Static linking).
+- **`lua/nvelope/parser/nodes.lua`** - reads single nodes: the value of a
+  literal (`constant`, `string_value`), a dotted path, a node without its
+  parentheses, and the opposite of a comparison. Every pass and the checker use
+  these, so do not evaluate a literal anywhere else.
+- **`lua/nvelope/transform/requires.lua`** - what a module loads and which
+  variables hold it, by binding and never by name. `module_of(node)` gives the
+  id of the module that an expression always holds: a parameter that has the
+  name of that variable is another variable, and so is one that is assigned
+  again. `holds_global(node)` does the same for a global, such as `pcall`.
 - **`lua/nvelope/transform/*.lua`** - passes from tree to tree. A pass reads
-  what the build knows from `tree.build` and walks `tree.chunk` with
-  `nvelope.parser`'s visitor; `syntax.lua` holds the node shapes that several
-  passes look for. `PASSES` in `transform.lua` fixes their order: `define`,
+  what the build knows from `tree.build`, asks `tree:requires()` which variable
+  holds a module, and walks `tree.chunk` with `nvelope.parser`'s visitor. `PASSES` in `transform.lua` fixes their order: `define`,
   `fold`, `dead_code`, `virtual.after_dead_code`, then `require`. Dead-code removal reads the literals that define and
   constant folding insert, virtual calls read the paths that survive it, and a require
   in a removed branch is never linked.
@@ -237,10 +242,20 @@ deletes `nvelope.local.json` when it has no other link.
   whose nodes hold their text and their position in the source (`parse`). A
   text that is not a type gives an `invalid` node, not an error, because only a
   type that something uses may fail a build.
-- **`lua/nvelope/types/annotations.lua`** - reads the annotations in a source's
-  comments into an index of classes and aliases, and lists every type that each
-  source writes (`scan`). `problems` finds the types that nothing declares,
-  for `lint`.
+- **`lua/nvelope/types/docs.lua`** - the only reader of annotation comments. The
+  lexer finds the comments (`Lexer:outline`), so text in a string is never an
+  annotation. `read` gives the comments, the blocks, and the line of code that
+  each block is about, and `parse` reads the tags of a block. The checker, the
+  runtime validators, and `@diagnostic` comments all use it. Add
+  a tag to its `TAGS` table, and do not search a source for `---`.
+- **`lua/nvelope/check/globals.lua`** - which global paths a source defines,
+  read from its tree and scope (`definitions`). To parse all of Neovim's
+  runtime takes over a second, so `Lexer:outline` first notes each dotted name
+  that stands where code can define it. The program parses a source only when a
+  project uses such a name, and the tree decides.
+- **`lua/nvelope/types/annotations.lua`** - gathers the classes and aliases of
+  several sources into the index that the runtime validators are built from
+  (`scan`).
 - **`lua/nvelope/types/build.lua`** - `new(t, index)` returns `resolve`,
   which builds a class or alias the first time it is named (memoized), and
   the table of built entries. It builds with `code.combinators`, which write
@@ -252,10 +267,9 @@ deletes `nvelope.local.json` when it has no other link.
   (`lib.lua` inlined, read beside it in a checkout or through `embed` in the
   self-bundle, then `entries[...] = <calls>`, then
   `t.registry()` and the documented wrappers) and why each name
-  cannot be checked. `from_sources(module, sources)` finds the literal names
-  of the checks bound to `module` and fails with `lua/<file>:<line>` of each
-  bad check; `module(name)` runs it on the cwd's `lua/` and is what
-  `generate()` calls.
+  cannot be checked. `module(name)`, which `generate()` calls, finds the literal names
+  of the checks bound to that module in the cwd's `lua/`, and fails with
+  `lua/<file>:<line>` of each bad check.
 - **`lua/nvelope/types/lib.lua`** - the runtime that every generated module
   inlines: a checker per built-in type (`t.string`, `t['nil']`), and the
   combinators `literal`, `record` (class, table literal, tuple, and
@@ -264,17 +278,11 @@ deletes `nvelope.local.json` when it has no other link.
   one error listing each problem. An alias is its type. A union drops an alternative when the value
   has another type, or a literal field of the value holds another value. It
   requires nothing.
-- **`lua/nvelope/bundle.lua` legacy types modules** - transitional: packages
-  released before types became a build output require
-  `<name>.vendor.nvl.types`, so `discover` writes that module with
-  `code.from_sources`. Remove it once those packages (args, img, morph,
-  screenshot, test) ship a `types.build.lua`.
 - **`lua/nvelope/transform/fold.lua`** - `constant(src)` returns the table a
   module returns when its body is only `return <literal table>`; the pass
-  replaces scalar field reads through a local `require` binding of such a
-  module with literals, and fails on a missing field or an assignment.
+  replaces scalar field reads of such a module with literals, and fails on a missing field or an assignment.
 - **`lua/nvelope/transform/virtual.lua`** - evaluates virtual modules at build
-  time. It follows a simple local `require` binding.
+  time, wherever `module_of` finds one.
   After dead-code removal it replaces `embed.text('literal')` with a
   single-line Lua string literal, and `types` validates `check` calls (a
   literal name is required). Each virtual `require` becomes an inert table so
@@ -289,11 +297,12 @@ deletes `nvelope.local.json` when it has no other link.
   except the outputs of build scripts. nvelope's own `fmt` script runs it. Do not
   run stylua on this repository: the two disagree on some lines.
 - **`lua/nvelope/check.lua`** - `check`: the strict type checker, and the
-  code rules (`check/lint.lua`: nvelope.parser's lint rules and
-  `annotations.problems`; `shared-name` runs only on the `lua/` files of a
+  code rules (`check/lint.lua`: nvelope.parser's lint rules, and the types that
+  nothing declares; `shared-name` runs only on the `lua/` files of a
   project without a `plugin/` folder). The type checker runs each
   function's body in order with types in place of values. `check/flow.lua` does
   the run, `check/state.lua` holds what is known at one point of it,
+  `check/place.lua` numbers the variables and fields that this is known about,
   `check/relate.lua` says which types fit where, `check/program.lua` finds
   declarations and loads sources only when something asks for them, and
   `check/std.lua` holds the types of Lua's standard library. Each own file runs
@@ -327,7 +336,12 @@ deletes `nvelope.local.json` when it has no other link.
   running file. A copy under mise's installs is refused, because mise owns its
   version; `NVL_RELEASES_URL` points the specs at a `file://` release.
 - **`lua/nvelope/files.lua`** - file and JSON I/O for building and
-  vendoring. JSON is written with sorted keys so manifests diff cleanly.
+  vendoring, and the one walk that finds Lua files (`lua_files`). JSON is
+  written with sorted keys so manifests diff cleanly.
+- **`lua/nvelope/literal.lua`**, **`sorted_keys.lua`**, **`finding.lua`** - the
+  one place that writes a value as Lua code, that orders the keys of a map, and
+  that makes a finding of `nvl check`. `types/lib.lua` keeps its own key order,
+  because every project inlines it and it requires nothing.
 - **`lua/nvelope/version.lua`** - `VERSION`, read from
   `vim.g.nvelope_version`, which the release script sets with `--define`.
 - **`lua/nvelope/vendor/args.lua`** - vendored args.nvim v0.1.0 parser.
@@ -340,8 +354,8 @@ deletes `nvelope.local.json` when it has no other link.
   embedding, and generated development modules), `virtual_types` (the types
   module in development, builds, and dependencies), `luacats` (annotation
   reading and checks, in process), `type_syntax`, `annotations`, `types`,
-  `project_files` (manifest and lock validation), `deps`, and `fs` (`fs`
-  storage). Each case
+  `project_files` (manifest and lock validation), `deps`, and `vendored`
+  (the vendored files). Each case
   writes a fixture tree to a temporary directory, runs the CLI in a child
   Neovim, and executes or inspects the emitted bundle. The `types` cases
   run `nvl check` on generated modules. Dependency cases run offline: the `remote` helper

@@ -1,15 +1,15 @@
---- The files that `fs` storage writes: one registry file per module of each
+--- The files that `install` writes: one registry file per module of each
 --- dependency, named after where its source came from, and a shim per
---- dependency. Every function here works on strings, so `build` (which links
---- modules) and `deps` (which writes them) agree on one definition.
+--- dependency. `bundle` (which links modules) and `deps` (which writes them)
+--- agree on the names here.
 ---
---- A module's text names the modules it requires by their registry names
---- behind a placeholder prefix, e.g. `require '__nvelope_registry__.<name>'`,
---- because one build of a dependency is written into any project, and each
---- project's registry has its own prefix, e.g. `myplug.vendor`.
-local M = {}
+--- A module's text holds its links apart, each with the registry name of the
+--- module that it loads, because one build of a dependency is written into any
+--- project, and each project's registry has its own prefix, e.g.
+--- `myplug.vendor`.
+local linked_text = require 'nvelope.linked_text'
 
-M.PLACEHOLDER = '__nvelope_registry__'
+local M = {}
 
 --------------------------------------------------------------------------------
 -- Paths
@@ -80,29 +80,6 @@ end
 --- @return string
 function M.require_text(prefix, name) return ("require '%s.%s'"):format(prefix, name) end
 
---- Replace one prefix of the registry's require paths with another, e.g. the
---- placeholder with a project's `myplug.vendor`.
---- @param text string
---- @param from string
---- @param to string
---- @return string
-function M.reprefix(text, from, to)
-  local escaped = vim.pesc("'" .. from .. '.')
-  return (text:gsub(escaped, function() return "'" .. to .. '.' end))
-end
-
---- The registry names that `text` requires through the prefix `prefix`.
---- @param text string
---- @param prefix string
---- @return string[]
-function M.refs(text, prefix)
-  local found = {}
-  for name in text:gmatch(vim.pesc("'" .. prefix .. '.') .. "([^']+)'") do
-    found[#found + 1] = name
-  end
-  return found
-end
-
 --------------------------------------------------------------------------------
 -- Registry files
 --------------------------------------------------------------------------------
@@ -111,7 +88,7 @@ end
 --- @field path string below the registry
 --- @field name string what `require` finds it under, below the registry's prefix
 --- @field key string what `package.loaded` caches it under, after `nvelope/2:`
---- @field text string its linked source, with the placeholder prefix
+--- @field text nvelope.linked_text.Text its source, whose links name registry modules
 
 --- A registry file keeps the module's code on its source lines, so an error
 --- reports the line of the source file: the loader fits on line 1, before the
@@ -170,22 +147,25 @@ local FOOTER = 'end, ...)\n---@diagnostic disable\n'
 --- @return string
 function M.render(module, prefix)
   return LOADER:format('nvelope/2:' .. module.key)
-    .. M.reprefix(module.text, M.PLACEHOLDER, prefix)
+    .. linked_text.render(module.text, function(name) return M.require_text(prefix, name) end)
     .. FOOTER
 end
 
 --- The text of a dependency's table of loaders, keyed by module id, as a
 --- registry bundle returns.
 --- @param names table<string, string> module id -> registry name
---- @return string
+--- @return nvelope.linked_text.Text
 function M.index(names)
-  local loaders = {}
-  for id, name in pairs(names) do
-    loaders[#loaders + 1] =
-      ('  [%q] = function() return %s end,\n'):format(id, M.require_text(M.PLACEHOLDER, name))
+  local text = { 'return {\n' } --- @type nvelope.linked_text.Text
+  for id, name in vim.spairs(names) do
+    vim.list_extend(text, {
+      ('  [%q] = function() return '):format(id),
+      { key = name, args = ('%q'):format(id) },
+      ' end,\n',
+    })
   end
-  table.sort(loaders)
-  return 'return {\n' .. table.concat(loaders) .. '}\n'
+  text[#text + 1] = '}\n'
+  return text
 end
 
 --------------------------------------------------------------------------------

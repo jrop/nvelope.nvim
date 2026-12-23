@@ -18,13 +18,6 @@ inlined modules are the same source at the same version, and to link both
 module ids to one function. Any design must keep each bundle loadable on its
 own, because a vendored file is placed and required independently.
 
-## Scope-aware virtual module pass
-
-The transforms now run on nvelope.parser, which has scope analysis
-(`parser.scope`). The virtual module pass still recognises only a local alias
-in a simple declaration. A scope-aware walk could follow parameter shadowing
-and reassignment instead.
-
 ## Hot reload virtual module
 
 `hot.nvim` is a natural virtual module for nvelope, and its PoC should be folded
@@ -52,20 +45,6 @@ development, `trace.span(name, fn)` could run `fn` and record timing and logs.
 In production bundles and installed dependencies, the transform would remove
 trace calls or replace them with line-preserving `do end` blocks. Source
 locations would help diagnostics, and nvelope.parser records them.
-
-## Drop modules that nothing requires
-
-Dead-code removal deletes a `require` that can never run, but the module it
-named is still emitted. An example of this is a development-only helper:
-
-1. `if __DEV__ then require('myplugin.devtools').start() end` is the only use
-   of `myplugin.devtools`.
-2. With `--define '__DEV__=false'`, the branch and its `require` are removed.
-3. So `myplugin.devtools` is emitted but can never load.
-
-Dropping such a module would require finding every module reachable from the
-entry through linked requires. A registry bundle has no entry, and a computed
-`require(name)` can reach any module, so either case would keep every module.
 
 ## Fold `vim.fn.has` calls in a bundle (to consider)
 

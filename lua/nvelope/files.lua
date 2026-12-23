@@ -1,4 +1,6 @@
 --- File and JSON I/O shared by building and vendoring.
+local sorted_keys = require 'nvelope.sorted_keys'
+
 local M = {}
 
 --- @param msg string
@@ -38,12 +40,27 @@ end
 
 --- @param rel string a path relative to the project root
 --- @return boolean
-local function is_own(rel)
-  return rel:match '%.lua$' ~= nil
-    and not rel:match '^lua/[^/]+/vendor/'
-    and not rel:match '^dist/'
-    and not rel:match '^%.'
-    and not rel:match '/%.'
+local function is_own(rel) return not rel:match '^lua/[^/]+/vendor/' and not rel:match '^dist/' end
+
+--- The Lua files under `root`, relative to it and sorted. Hidden files and
+--- folders do not count.
+--- @param root string
+--- @param enters? fun(dir: string): boolean whether to look in a folder, by its path below `root`
+--- @return string[]
+function M.lua_files(root, enters)
+  local found = {}
+  --- @param dir string
+  local function enter(dir)
+    return not vim.startswith(vim.fs.basename(dir), '.') and (not enters or enters(dir))
+  end
+  for rel, kind in vim.fs.dir(root, { depth = 100, skip = enter }) do
+    local is_hidden = vim.startswith(vim.fs.basename(rel), '.')
+    if kind == 'file' and vim.endswith(rel, '.lua') and not is_hidden then
+      found[#found + 1] = rel
+    end
+  end
+  table.sort(found)
+  return found
 end
 
 --- The project's own Lua files, relative to `root` and sorted: every file
@@ -51,14 +68,23 @@ end
 --- @param root string
 --- @return string[]
 function M.own_lua(root)
-  local found = {}
   --- @param dir string
-  local function enter(dir) return not vim.uv.fs_stat(vim.fs.joinpath(root, dir, '.git')) end
-  for rel, kind in vim.fs.dir(root, { depth = 100, skip = enter }) do
-    if kind == 'file' and is_own(rel) then found[#found + 1] = rel end
+  local function enters(dir) return not vim.uv.fs_stat(vim.fs.joinpath(root, dir, '.git')) end
+  return vim.tbl_filter(is_own, M.lua_files(root, enters))
+end
+
+--- The project's own Lua files, except the outputs of its build scripts, which
+--- `nvl build` lays out.
+--- @param root string
+--- @return string[]
+function M.hand_written(root)
+  local own = M.own_lua(root)
+  local generated = {}
+  for _, rel in ipairs(own) do
+    local module = rel:match '^(.*)%.build%.lua$'
+    if module then generated[module .. '.lua'] = true end
   end
-  table.sort(found)
-  return found
+  return vim.tbl_filter(function(rel) return not generated[rel] end, own)
 end
 
 --- `vim.json.encode` escapes `/` on every supported Neovim, which turns each URL
@@ -95,9 +121,8 @@ local function encode(value, indent)
     return '[\n' .. table.concat(parts, ',\n') .. '\n' .. indent .. ']'
   end
 
-  local keys = vim.tbl_keys(value)
+  local keys = sorted_keys(value)
   if #keys == 0 then return '{}' end
-  table.sort(keys)
   for _, key in ipairs(keys) do
     parts[#parts + 1] = inner .. encode_string(key) .. ': ' .. encode(value[key], inner)
   end

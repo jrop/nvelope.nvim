@@ -5,12 +5,12 @@
 local build = require 'nvelope.build'
 local files = require 'nvelope.files'
 local fold = require 'nvelope.transform.fold'
+local linked_text = require 'nvelope.linked_text'
 local parser = require 'nvelope.parser'
 local registry = require 'nvelope.registry'
 local requires = require 'nvelope.transform.requires'
+local sorted_keys = require 'nvelope.sorted_keys'
 local transform = require 'nvelope.transform'
-local types = require 'nvelope.checks'
-local types_code = require 'nvelope.types.code'
 local virtual = require 'nvelope.virtual'
 
 local M = {}
@@ -43,8 +43,7 @@ function M.package_name(root, hint)
     local name = kind == 'directory' and entry or entry:match '^(.+)%.lua$'
     if name then names[name] = true end
   end
-  local found = vim.tbl_keys(names)
-  table.sort(found)
+  local found = sorted_keys(names)
   if #found ~= 1 then
     local detail = #found == 0 and 'none' or table.concat(found, ', ')
     die(('cannot name the package under %s (found: %s); %s'):format(root, detail, hint))
@@ -73,18 +72,12 @@ end
 
 local function list_lua_files(root, patterns)
   local found = {}
-  for rel, kind in vim.fs.dir(root, { depth = math.huge --[[@as integer]] }) do
-    if
-      kind == 'file'
-      and rel:sub(-4) == '.lua'
-      and not rel:match '%.build%.lua$'
-      and not virtual.is_dev_path(rel)
-    then
+  for _, rel in ipairs(files.lua_files(root)) do
+    if not rel:match '%.build%.lua$' and not virtual.is_dev_path(rel) then
       local file = { rel = rel, path = root .. '/' .. rel }
       if not is_excluded(file, patterns) then found[#found + 1] = file end
     end
   end
-  table.sort(found, function(a, b) return a.rel < b.rel end)
   return found
 end
 
@@ -108,7 +101,7 @@ local function read_source(path)
   local src = f:read '*a'
   f:close()
   src = src:gsub('^\239\187\191', '') -- UTF-8 BOM
-  src = src:gsub('^#![^\n]*\n', '') -- shebang
+  src = src:gsub('^#![^\n]*', '') -- shebang, whose line stays so the others keep their numbers
   if src == '' or src:sub(-1) ~= '\n' then src = src .. '\n' end
   return src
 end
@@ -154,6 +147,22 @@ local function require_cycles(ids, links)
     if not index[id] then visit(id) end
   end
   return order
+end
+
+--- The modules that running `entry` can load.
+--- @param entry string
+--- @param links table<string, table<string, true>> module id -> ids it calls
+--- @return table<string, true>
+local function reached_from(entry, links)
+  local reached, pending = {}, { entry }
+  while #pending > 0 do
+    local id = assert(table.remove(pending))
+    if links[id] and not reached[id] then
+      reached[id] = true
+      vim.list_extend(pending, vim.tbl_keys(links[id]))
+    end
+  end
+  return reached
 end
 
 --- @class nvelope.bundle.Source
@@ -217,48 +226,38 @@ end
 --- @return nvelope.bundle.Links
 local function link_modules(sources, roles, define, salt, virtual_root, known)
   local keys, order = {}, {}
-  -- A module is linked under several keys, and only the text of its links
-  -- changes between them. So each module is transformed once, with a marker
-  -- call in place of each link, and `render` then replaces the markers.
-  --- @type table<string, { text: string, calls: { id: string, args: string }[] }>
-  local transformed = {}
+  -- A module is linked under several keys, and only its links change between
+  -- them, so each module is transformed once.
+  local texts = {} --- @type table<string, nvelope.linked_text.Text>
   local ids = {}
   for _, source in ipairs(sources) do
     ids[source.id] = source.id
   end
   local links = {}
   for _, source in ipairs(sources) do
-    --- @type { id: string, args: string }[]
-    local calls = {}
-    local text, linked = transform.run(source.src, source.path, {
+    texts[source.id], links[source.id] = transform.run(source.src, source.path, {
       keys_by_id = ids,
       define = define,
-      link = function(id, args)
-        calls[#calls + 1] = { id = id, args = args }
-        return ('__nvl_link_%d_()'):format(#calls)
-      end,
       virtual_root = virtual_root,
       constants = known.constants,
     })
-    transformed[source.id] = { text = text, calls = calls }
-    links[source.id] = linked
     order[#order + 1] = source.id
   end
   --- @param key string
   --- @param _ string
   --- @return string
-  local function canonical_call(key, _) return registry.require_text(registry.PLACEHOLDER, key) end
+  local function canonical_call(key, _)
+    return registry.require_text('__nvelope_registry__', key)
+  end
   --- @param id string
-  --- @param render? fun(key: string, args: string): string how a linked require reads
+  --- @param write? fun(key: string, args: string): string how a linked require reads
   --- @return string
-  local function link(id, render)
-    render = render or canonical_call
-    local module = assert(transformed[id])
-    local text = module.text:gsub('__nvl_link_(%d+)_%(%)', function(index)
-      local call = module.calls[tonumber(index)]
-      return call and render(assert(keys[call.id]), call.args)
-    end)
-    return text
+  local function link(id, write)
+    write = write or canonical_call
+    return linked_text.render(
+      assert(texts[id]),
+      function(called, args) return write(assert(keys[called]), args) end
+    )
   end
   --- @param id string
   --- @return 'entry'|'library'
@@ -334,6 +333,7 @@ end
 --- @param virtual_root string
 --- @param known nvelope.bundle.Known
 --- @return string
+--- @return integer modules how many of the sources it holds
 local function generate(sources, entry_id, bin, define, salt, virtual_root, known)
   local linked = link_modules(
     sources,
@@ -344,6 +344,10 @@ local function generate(sources, entry_id, bin, define, salt, virtual_root, know
     known
   )
   local hashes = linked.hashes
+  if entry_id then
+    local reached = reached_from(entry_id, linked.links)
+    sources = vim.tbl_filter(function(source) return reached[source.id] ~= nil end, sources)
+  end
   --- @param id string
   --- @return string
   local function cache_key(id) return 'nvelope/1:' .. assert(hashes[id]) end
@@ -456,7 +460,7 @@ local function generate(sources, entry_id, bin, define, salt, virtual_root, know
     emit ''
     emit(('if __loaded[%q] ~= nil then return __entry({}, ...) end'):format(cache_key(entry_id)))
     emit(('return __mods._%s(%q)'):format(hashes[entry_id], entry_id))
-    return table.concat(out, '\n')
+    return table.concat(out, '\n'), #sources
   end
 
   -- The returned table maps module ids to lazy loaders. Each loader calls the
@@ -468,7 +472,7 @@ local function generate(sources, entry_id, bin, define, salt, virtual_root, know
     emit(('  [%q] = function() return __mods._%s(%q) end,'):format(id, hashes[id], id))
   end
   emit '}'
-  return table.concat(out, '\n')
+  return table.concat(out, '\n'), #sources
 end
 
 --- The virtual modules of `kind` that the sources require.
@@ -479,15 +483,13 @@ local function required_virtual_modules(sources, kind)
   local found = {}
   for _, source in ipairs(sources) do
     if source.src:find('.vendor.nvl.' .. kind, 1, true) then
-      for _, loaded in pairs(requires(source.src, parser.parse(source.src).ast)) do
+      for _, loaded in pairs(requires(parser.parse(source.src).ast).calls) do
         local module = loaded.module
         if module and module:match('%.vendor%.nvl%.' .. kind .. '$') then found[module] = true end
       end
     end
   end
-  local ids = vim.tbl_keys(found)
-  table.sort(ids)
-  return ids
+  return sorted_keys(found)
 end
 
 --- @param sources nvelope.bundle.Source[]
@@ -534,15 +536,13 @@ local function discover(root, exclude, entry)
   for _, id in ipairs(required_virtual_modules(sources, 'build')) do
     add_source(sources, id, virtual.build_source(virtual.asset_root(root)))
   end
-  -- Transitional: packages released before the types module became a build
-  -- output require `<name>.vendor.nvl.types`, so the bundle writes it as
-  -- `generate()` would. Remove once those packages use a build script.
-  local legacy_sources = vim.tbl_map(
-    function(source) return { path = source.rel, src = source.src } end,
-    sources
-  )
-  for _, id in ipairs(required_virtual_modules(sources, 'types')) do
-    add_source(sources, id, types_code.from_sources(id, legacy_sources))
+  local types_module = required_virtual_modules(sources, 'types')[1]
+  if types_module then
+    die(
+      ('%s exists only in a build script; write the types module with one, or use a release that does'):format(
+        types_module
+      )
+    )
   end
   local constants = {}
   for _, source in ipairs(sources) do
@@ -551,9 +551,6 @@ local function discover(root, exclude, entry)
   return sources, { constants = constants }
 end
 
---- `opts.entry` is the module the bundle returns; without one, the bundle
---- returns a registry. The options are validated because this is the public
---- Lua API, so a caller's typo must fail rather than be ignored.
 --- The fields that say how a dependency is built. They appear in the manifest,
 --- in the lock, and in `bundle` options.
 --- @class nvelope.bundle.BuildSettings
@@ -561,8 +558,8 @@ end
 --- @field root? string
 --- @field exclude? string[]
 
---- Options for the public `bundle` API. Exact, so a misspelled option fails
---- instead of being silently ignored.
+--- `entry` is the module the bundle returns. Without one, the bundle returns a
+--- registry.
 --- @class (exact) nvelope.bundle.Options: nvelope.bundle.BuildSettings
 --- @field out? string
 --- @field bin? boolean
@@ -613,8 +610,6 @@ end
 --- @param opts nvelope.bundle.Options
 --- @return nvelope.bundle.Result
 function M.bundle(opts)
-  local ok, err = pcall(types.check, opts, 'nvelope.bundle.Options', 'bundle options')
-  if not ok then die(err) end
   check_define(opts.define or {})
   local root = (opts.root or M.DEFAULT_ROOT):gsub('/+$', '')
   if opts.bin and not opts.entry then
@@ -631,7 +626,7 @@ function M.bundle(opts)
     die('--out must be outside the source root (' .. root .. ')')
   end
 
-  local content = generate(
+  local content, modules = generate(
     sources,
     opts.entry,
     opts.bin,
@@ -647,7 +642,7 @@ function M.bundle(opts)
     local ok, chmod_err = vim.uv.fs_chmod(out, 493)
     if not ok then die(('cannot make %s executable: %s'):format(out, tostring(chmod_err))) end
   end
-  return { out = out, entry = opts.entry, modules = #sources }
+  return { out = out, entry = opts.entry, modules = modules }
 end
 
 --- @class nvelope.bundle.LinkOptions
@@ -664,10 +659,9 @@ end
 --- @field names table<string, string> module id -> registry name, for every module under the root
 
 --- Link the tree under `root` into one registry module per source file, as
---- `fs` storage writes them, instead of one bundle. Each require of another
---- module names that module's registry name, e.g. `require 'dep.util'` becomes
---- `require '__nvelope_registry__.<folder>.dep.util'`. `modules` holds what
---- the entry reaches, or every module without an entry.
+--- `install` writes them, instead of one bundle. Each require of another
+--- module links to that module's registry name, e.g. `<folder>.dep.util`.
+--- `modules` holds what the entry reaches, or every module without an entry.
 --- @param opts nvelope.bundle.LinkOptions
 --- @return nvelope.bundle.Linked
 function M.link(opts)
@@ -684,7 +678,6 @@ function M.link(opts)
   local build = {
     keys_by_id = keys,
     define = {},
-    link = function(name) return registry.require_text(registry.PLACEHOLDER, name) end,
     virtual_root = virtual_root,
     constants = known.constants,
   }
@@ -694,14 +687,7 @@ function M.link(opts)
     by_id[source.id] = source
     texts[source.id], links[source.id] = transform.run(source.src, source.path, build)
   end
-  local reached, pending = {}, opts.entry and { opts.entry } or vim.tbl_keys(by_id)
-  while #pending > 0 do
-    local id = table.remove(pending)
-    if by_id[id] and not reached[id] then
-      reached[id] = true
-      vim.list_extend(pending, vim.tbl_keys(assert(links[id])))
-    end
-  end
+  local reached = opts.entry and reached_from(opts.entry, links) or by_id
 
   local modules = {}
   for id in pairs(reached) do

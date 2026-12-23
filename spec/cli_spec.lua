@@ -13,26 +13,10 @@ local load_module = h.load_module
 after_each(h.remove_created)
 
 describe('public API', function()
-  it('exposes bundle and the internal behind types.generate, and not run or main', function()
-    local Nvelope = load_module()
-    local keys = vim.tbl_keys(Nvelope)
-    table.sort(keys)
-
-    assert.deep_equal(keys, { '_types', 'bundle' })
-    assert.equal(type(Nvelope.bundle), 'function')
-    assert.is_nil(Nvelope.run)
-    assert.is_nil(Nvelope.main)
-  end)
-
-  it('builds a fixture through build', function()
-    local root = fixture { ['entry.lua'] = 'return 1\n' }
-    local out = root .. '-out/entry.lua'
-    local result = load_module().bundle { root = root, out = out, entry = 'entry' }
-
-    assert.equal(result.out, out)
-    assert.equal(result.modules, 1)
-    assert.ok(vim.uv.fs_stat(out))
-  end)
+  it(
+    'exposes only the internal behind types.generate',
+    function() assert.deep_equal(vim.tbl_keys(load_module()), { '_types' }) end
+  )
 end)
 
 describe('arguments', function()

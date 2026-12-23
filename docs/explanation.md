@@ -170,7 +170,7 @@ example of this is guard, which nvelope vendors and which has its own CLI:
 
 The bundle cannot make the source paths differ again, so it changes the other
 side of the comparison instead. Every module except the returned one begins
-with `local arg = {}`. (In [`fs` storage](#why-fs-storage-exists), each
+with `local arg = {}`. (In [vendored files](#why-each-module-gets-its-own-file), each
 module has its own file, and its loader passes `arg` only to the module that
 is the script; every other module receives an empty table.)
 
@@ -320,10 +320,10 @@ Sharing has the cost that sharing an installed library has. A module that
 keeps state, such as the options from a `setup` call, keeps one copy for
 every bundle that loads it, so the last `setup` wins. Each bundle still
 carries and compiles its own copy of the code; sharing saves running the
-module and the state that running it creates. [`fs`
-storage](#why-fs-storage-exists) saves the disk as well, although an `fs`
-module and a bundled one never share an instance, because they are cached
-under different keys.
+module and the state that running it creates. [Vendored
+files](#why-each-module-gets-its-own-file) save the disk as well, although a
+vendored module and a bundled one never share an instance, because they are
+cached under different keys.
 
 Every bundle reads and writes these `package.loaded` entries and the loading
 marker in `package.loaded['nvelope/1']`. Bundles from different
@@ -546,6 +546,14 @@ read ahead of time in both. An example is `myplugin.Opts`:
 3. It writes each reached class as the calls that make its checker, such as
    `t.record('myplugin.Opts', { name = t.string })`, and `nvl build`
    writes the result to `lua/myplugin/types.lua`.
+4. It leaves out the combinators and functions that nothing uses. It finds them
+   as `nvl check` finds an `unused-function`: it starts from the functions that
+   the project reads, and follows the code and its types. No list of
+   dependencies can go stale.
+
+A removal needs more proof than a report. An example is a module that the code
+passes to `print`: nothing follows what `print` reads, so every function of that
+module stays.
 
 The annotation reader therefore stays in `nvl` and never reaches a user, and
 an annotation that cannot be checked fails the build, not the first call.
@@ -571,11 +579,10 @@ otherwise written by hand or by a script that each project wires up itself.
 writes `x.lua`. The output is a plain module, so development, the editor, and
 the bundler all read it as they read any other module.
 
-The output is committed by default, because most plugin managers install a
+The output is committed, because most plugin managers install a
 plugin with a plain `git clone`. A clone without the output would fail at the
-`require` that loads it. The cost is that a generated file shows up in diffs. A
-script can opt out with a `--- @nvl ignore` line, and `build --check` keeps a
-committed output current.
+`require` that loads it. The cost is that a generated file shows up in
+diffs, and `build --check` keeps it current.
 
 A script that returns a table returns data, which the bundle can fold. An
 example is `limits.max`, read from a data module: the bundle replaces the
@@ -650,44 +657,44 @@ the language server infers its return type from the loader body. That type
 information is why the indexed form was chosen over the more ergonomic call
 form.
 
-The bundler is not a tree-shaker. It includes every `.lua` file below the
-source root, minus excludes, whether or not the entry reaches it. This keeps
-the module-id mapping predictable and avoids building a separate module graph,
-at the cost of carrying unused files in the output.
+A bundle with an entry holds only the modules that the entry can reach through
+linked requires. Nothing else could load the others, because the bundle returns
+the entry and keeps its loaders to itself. An example is a helper that only a
+development branch requires:
 
-## Vendoring dependencies as bundles
+1. `if __DEV__ then require('myplugin.devtools').start() end` is the only use of
+   `myplugin.devtools`.
+2. `--define '__DEV__=false'` makes dead-code removal delete the branch.
+3. So the bundle leaves out `myplugin.devtools`, and every module that only it
+   requires.
 
-A vendored dependency is one bundle file, not a copied source tree, because a
-bundle stays correct wherever it is placed. An example of this is `args.nvim`,
-whose modules `require 'args.util'` internally:
+A registry has a loader for each module, so it holds every `.lua` file below the
+source root, minus excludes. A computed `require(name)` never reaches a bundled
+module (see [Why some requires stay dynamic](#why-some-requires-stay-dynamic)),
+so it keeps none.
+
+## Vendoring dependencies
+
+A vendored dependency is linked, not only copied, because a plain copy breaks
+the requires inside it. An example of this is `args.nvim`, whose modules
+`require 'args.util'` internally:
 
 1. Copied as a tree to `lua/myplugin/vendor/args/`, the module would now be
    `myplugin.vendor.args.util`.
-2. So every internal `require 'args.util'` would miss, unless each one were
-   rewritten.
-3. A bundle has already linked those requires statically, so the file can sit
-   at any path and still load.
+2. So every internal `require 'args.util'` would miss.
+3. `install` rewrites each of those requires to the vendored module's own
+   name, so the dependency loads from its new place.
 
-The dependency's own `vendor/` is linked into its bundle the same way, so a
-consumer never resolves transitive dependencies.
-
-Shared dependencies are not deduplicated: a module that two bundles both link
-is emitted once in each. An example of this is nvelope itself, which
-vendors args.nvim and also vendors guard, whose bundle links its own copy of
-args.nvim. So the release carries the parser twice, and each copy has its own
-module cache. See [`TODO.md`](../TODO.md) for what deduplicating would need.
-
-### Why `fs` storage exists
+### Why each module gets its own file
 
 A bundle shares memory but not disk: two plugins that vendor one library each
-carry a full copy, and Neovim compiles both. `fs` storage keeps one file per
+carry a full copy, and Neovim compiles both. So `install` writes one file per
 module, named after where its source came from, so a project that vendors
 the library twice holds and compiles its modules once. An example is two
 dependencies that both vendor `canvas.nvim` at one commit: the registry holds
 each `canvas` module once, and both shims reach the same files.
 
-`fs` is the default because a registry file reads like the source it came
-from. Its path names the repository, the commit, and the source file, e.g.
+A registry file also reads like the source it came from. Its path names the repository, the commit, and the source file, e.g.
 `github+com/jrop/canvas+nvim@3f2a91c0d4e5/canvas/color.lua`, and its code
 keeps the source file's line numbers. So an error in a vendored module reads
 `…/canvas+nvim@3f2a91c0d4e5/canvas/color.lua:12: …`, which names the
@@ -747,7 +754,7 @@ return type is then the entry's type, and the function never runs.
 
 A dependency that uses nvelope vendors its own dependencies, and its
 manifest and lock say exactly which ones and at which commits. So `install`
-builds each of them from source at the locked commit, also as `fs`, and
+builds each of them from source at the locked commit, and
 leaves the dependency's vendored copies out of its build. An example is a
 dependency that vendors `inner` as one bundle: `install` builds `inner` from
 source, and the dependency's `require '<its name>.vendor.inner'` links to the
@@ -867,7 +874,7 @@ resolved to. An example is editing `@v0.1.0` to `@v0.2.0` in
 `nvelope.json`: the lock then names a different tag, so `install` knows to
 resolve that one entry again, while every other entry is left alone.
 
-The lock records the commit that was built and the file's `sha256`. So a
+The lock records the commit that was built and each file's `sha256`. So a
 missing file is restored by rebuilding that commit, not the tag or branch, and a
 moved tag or an advanced branch cannot change the source that comes back. When every hash
 already matches, `install` runs no git command at all, so it is fast and works
@@ -902,7 +909,7 @@ build wrote. The commit decides what to build. The hashes only witness the
 last build, and they catch a hand edit to a vendored file without a rebuild.
 
 A restore rebuilds the locked commit and accepts the bytes it gets. An
-example is a newer nvelope that formats its output differently:
+example is a newer nvelope that writes its output differently:
 
 1. The lock records the hash of a bundle that nvelope 0.6.6 built.
 2. A fresh clone with nvelope 0.6.7 restores the git-ignored dev dependency.

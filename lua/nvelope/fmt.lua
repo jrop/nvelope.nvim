@@ -3,26 +3,12 @@ local parser = require 'nvelope.parser'
 
 local M = {}
 
---- The project's own Lua files, except the outputs of its build scripts, which
---- `nvl build` lays out.
---- @param root string
---- @return string[]
-local function hand_written(root)
-  local own = files.own_lua(root)
-  local generated = {}
-  for _, rel in ipairs(own) do
-    local module = rel:match '^(.*)%.build%.lua$'
-    if module then generated[module .. '.lua'] = true end
-  end
-  return vim.tbl_filter(function(rel) return not generated[rel] end, own)
-end
-
 --- @param root string
 --- @param check boolean whether to report the files instead of rewriting them
 --- @return string report one line per file that changes or has a syntax error, then a summary
 --- @return boolean ok whether each file parses and, for a check, none would change
 function M.run(root, check)
-  local paths = hand_written(root)
+  local paths = files.hand_written(root)
   local lines, changed, failed = {}, 0, false
   for _, rel in ipairs(paths) do
     local path = vim.fs.joinpath(root, rel)

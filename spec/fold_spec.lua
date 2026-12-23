@@ -45,6 +45,28 @@ describe('constant modules', function()
     )
   end)
 
+  it('leave a variable alone that only has the name of the one that holds the module', function()
+    local value = run_entry(
+      table.concat({
+        "local const = require 'const'",
+        'local function size(const) return const.n end',
+        "local changed = require 'const'",
+        'changed = { n = 7 }',
+        'return { size { n = 99 }, changed.n, const.n }',
+        '',
+      }, '\n'),
+      nil,
+      CONSTANTS
+    )
+    assert.deep_equal(value, { 99, 7, 2 })
+  end)
+
+  it('fold a read of the module where it is loaded', function()
+    local value, module = run_entry("return (require 'const').n\n", nil, CONSTANTS)
+    assert.equal(value, 2)
+    assert.contains(module, 'return 2')
+  end)
+
   it('leave a module alone unless its whole body returns a literal table', function()
     for _, src in ipairs {
       'local M = { n = 2 }\nreturn M\n',

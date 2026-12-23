@@ -44,7 +44,7 @@ local self_update = require 'nvelope.self_update'
 local types_code = require 'nvelope.types.code'
 local version = require 'nvelope.version'
 
-local M = { bundle = bundle.bundle, _types = types_code.module }
+local M = { _types = types_code.module }
 
 local USAGE = [[
 Usage: nvl <command> [options]
@@ -64,7 +64,6 @@ Commands:
   fmt                Format the project's own Lua
   check              Check the types and the style of the project's own Lua
                      (experimental)
-  migrate            Move a project from nvim-bundle to nvelope
   nvim <command>     Install and run Neovim releases
   run [<script>]       Run a script from nvelope.json, or list the scripts
   skill              Print a SKILL.md that teaches coding agents to use nvl
@@ -153,8 +152,7 @@ Usage: nvl build [options]
 Runs every build script, a file named <module>.build.lua, and writes its
 result to <module>.lua beside it. A string result is Lua source, and a table
 result is data, written as `return <table>`. Commit the outputs, so that a plain
-`git clone` has them. A `--- @nvl ignore` line in a script lists its output
-in the project's .gitignore instead.
+`git clone` has them.
 
 Options:
   --check            Fail when an output is stale, and write nothing
@@ -272,14 +270,11 @@ A <spec> is a git repository with an optional ref, built from source:
 A <ref> is a tag, a branch, or a full commit SHA; a tag wins over a branch of
 the same name. Without one, the newest stable tag (vX.Y.Z or X.Y.Z) is used.
 
-The repository is bundled as `nvl bundle [<entry>]` would bundle it, so
-<entry>, --root, and --exclude mean what they mean there, and
+<entry>, --root, and --exclude mean what they mean for `nvl bundle`, and
 nvelope.json records them.
 
-Every dependency is stored as nvelope.json's "storage" says: "fs" (the
-default) writes one file per module under lua/<name>/vendor/<repository>/,
-shared by every dependency that holds it, and "bundle" writes one
-self-contained file per dependency.
+A dependency is written as one file per module under
+lua/<name>/vendor/<repository>/, shared by every dependency that holds it.
 
 Options:
   --root <dir>       Source root in the repository (default: lua)
@@ -460,9 +455,9 @@ Options:
     end,
   },
   check = {
-    options = {},
+    options = { ['--fix'] = 'boolean', ['--fail-on-warnings'] = 'boolean' },
     usage = [[
-Usage: nvl check
+Usage: nvl check [options]
 
 Checks every Lua file of the project, except lua/<name>/vendor/, dist/, and
 hidden folders. It is experimental.
@@ -478,37 +473,23 @@ more than 4 deep, locals that are never read, globals that are not LuaJIT's or
 plugin/ folder, it also reports fixed names in lua/ that vendored copies would
 share: globals written through `_G`, augroups, and namespaces.
 
-Each finding is a line `<file>:<line>:<column>: <code>: <message>`, and
-`--- @diagnostic` comments turn off findings by their code. The output has color
-in a terminal. Exits 1 when it finds anything.
+Each finding is a line `<file>:<line>:<column>: <severity>: <code>: <message>`,
+and `--- @diagnostic` comments turn off findings by their code. A warning is
+about code that works but needs a cleanup, and any other finding is an error.
+The output has color in a terminal. Exits 1 when it finds an error.
 
 Options:
+  --fix              Fix what needs no judgment, format the changed files, and
+                     list what is left
+  --fail-on-warnings Exit 1 for a warning too
   -h, --help         Show this help
 ]],
     run = function(parsed)
       if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
-      local report, count = check.run('.', vim.uv.guess_handle(1) == 'tty')
-      return report, count == 0 and 0 or 1
-    end,
-  },
-  migrate = {
-    options = {},
-    usage = [[
-Usage: nvl migrate
-
-Moves a project from nvim-bundle, nvelope's former name. Renames
-nvim-bundle.json and nvim-bundle.lock.json to nvelope.json and
-nvelope.lock.json, rebuilds every locked dependency at its locked commit,
-and pins nvelope in place of nvim-bundle in mise.toml. Then lists each line of
-a tracked file outside vendor/ that still names nvim-bundle, such as a task
-that runs it.
-
-Options:
-  -h, --help         Show this help
-]],
-    run = function(parsed)
-      if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
-      return table.concat(deps.migrate(), '\n')
+      local is_terminal = vim.uv.guess_handle(1) == 'tty'
+      local report, errors, warnings = check.run('.', is_terminal, parsed['--fix'] == true)
+      local fails = errors > 0 or warnings > 0 and parsed['--fail-on-warnings'] == true
+      return report, fails and 1 or 0
     end,
   },
   nvim = {
@@ -672,12 +653,8 @@ local function main(argv)
   argv = with_nvim_shorthand(argv)
   local parse_ok, parsed = pcall(args.parse, ARGS_SPEC, argv)
   if not parse_ok then exit_error('nvl: ' .. tostring(parsed)) end
-  --- @cast parsed table
 
   if parsed['--version'] then
-    -- The type stubs model `vim.version` as a table, but Neovim exposes it as
-    -- a callable table.
-    --- @diagnostic disable-next-line: call-non-callable
     local v = vim.version()
     local neovim = ('%d.%d.%d'):format(v.major, v.minor, v.patch)
     if v.prerelease then neovim = neovim .. '-' .. v.prerelease end

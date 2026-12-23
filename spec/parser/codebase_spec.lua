@@ -3,6 +3,7 @@ local describe, it = Test.describe, Test.it
 local assert = Test.assert
 
 local M = require 'nvelope.parser'
+local check_coverage = require 'spec.parser.coverage'
 
 local ROOT = vim.fn.fnamemodify(assert(debug.getinfo(1, 'S')).source:sub(2), ':p:h:h:h')
 
@@ -37,21 +38,19 @@ describe('codebase rules', function()
       local result = M.parse(file:read '*a')
       file:close()
       assert.equal(#result.errors, 0, path)
-      for _, diagnostic in ipairs(M.lint(result.ast, { no_goto = M.rules.no_goto() })) do
-        found[#found + 1] = ('%s:%d %s'):format(path, diagnostic.node.line, diagnostic.message)
+      for _, diagnostic in ipairs(M.lint(path, result.ast, { no_goto = M.rules.no_goto() })) do
+        found[#found + 1] = ('%s:%d %s'):format(path, diagnostic.line, diagnostic.message)
       end
     end
     assert.deep_equal(found, {})
   end)
 
-  -- Printing reproduces a source only when the tree holds every token exactly
-  -- once, so the project's own files double as a large round-trip corpus.
-  it('prints every project file back unchanged', function()
+  it('holds every token and comment of every project file once', function()
     for _, path in ipairs(project_files()) do
       local file = assert(io.open(vim.fs.joinpath(ROOT, path), 'r'))
       local source = file:read '*a'
       file:close()
-      assert.equal(M.stringify(M.parse(source).ast), source, path)
+      check_coverage(M.parse(source).ast, source)
     end
   end)
 end)

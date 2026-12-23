@@ -113,6 +113,21 @@ describe('virtual modules', function()
     assert.deep_equal(value, {})
   end)
 
+  it('leaves a variable alone that only has the name of the one that holds a module', function()
+    local value = h.run_entry(
+      table.concat({
+        "local embed = require 'my.vendor.nvl.embed'",
+        'local function read(embed, path) return embed.text(path) end',
+        "local fake = { text = function(path) return 'fake ' .. path end }",
+        "return { read(fake, 'a'), embed.text 'queries/a.scm' }",
+        '',
+      }, '\n'),
+      nil,
+      { ['queries/a.scm'] = 'real' }
+    )
+    assert.deep_equal(value, { 'fake a', 'real' })
+  end)
+
   it('rejects a missing asset, a dynamic path, and an unknown method', function()
     local function build_fails(entry, pattern)
       local root = fixture { ['entry.lua'] = entry }
@@ -301,7 +316,7 @@ describe('virtual modules', function()
       }, '\n'),
     }, 'v1.0.0')
     local project = fixture {
-      ['nvelope.json'] = vim.json.encode { name = 'myplug', storage = 'bundle' },
+      ['nvelope.json'] = vim.json.encode { name = 'myplug' },
       ['lua/myplug/init.lua'] = 'return {}\n',
     }
 
@@ -312,7 +327,7 @@ describe('virtual modules', function()
     )
   end)
 
-  it('evaluates a virtual module in a bundle-storage dependency', function()
+  it('evaluates a virtual module in a dependency', function()
     local dep = remote()
     dep.commit({
       ['lua/dep/init.lua'] = table.concat({
@@ -323,7 +338,7 @@ describe('virtual modules', function()
       ['queries/q.scm'] = 'from bundled dependency\n',
     }, 'v1.0.0')
     local project = fixture {
-      ['nvelope.json'] = vim.json.encode { name = 'myplug', storage = 'bundle' },
+      ['nvelope.json'] = vim.json.encode { name = 'myplug' },
       ['lua/myplug/init.lua'] = 'return {}\n',
     }
 

@@ -1,5 +1,5 @@
+local nodes = require 'nvelope.parser.nodes'
 local parser = require 'nvelope.parser'
-local syntax = require 'nvelope.transform.syntax'
 local virtual = require 'nvelope.virtual'
 
 local M = {}
@@ -23,38 +23,6 @@ local function fail(tree, node, message)
   error(('nvl: %s:%d: %s'):format(tree.path, node.line, message), 0)
 end
 
---- @param node Node?
---- @return string? alias, string? field
-local function field_read(node)
-  if not node or node.kind ~= 'OperatorExpr' then return nil end
-  local read = node
-  if read.op ~= '.' or read.arguments then return nil end
-  local alias, field = syntax.name_of(read.left), syntax.name_of(read.right)
-  if not alias or not field then return nil end
-  return alias, field
-end
-
---- @param tree nvelope.transform.Tree
---- @param kind string
---- @return { alias: string, module: string, call: OperatorExpr }[]
-local function bindings(tree, kind)
-  local found = {}
-  parser.visit(tree.chunk, {
-    LocalStmt = function(node)
-      local name, value = node.names[1], node.values[1]
-      if not name or not value or #node.names > 1 then return nil end
-      local loaded = tree:requires()[value]
-      if not loaded or loaded.passed then return nil end
-      local module = loaded.module
-      if module and virtual.kind(module) == kind then
-        found[#found + 1] = { alias = name.name.text, module = module, call = loaded.call }
-      end
-      return nil
-    end,
-  })
-  return found
-end
-
 --- @param tree nvelope.transform.Tree
 --- @param node Node
 --- @param path string
@@ -68,42 +36,40 @@ local function file_contents(tree, node, path)
   return content
 end
 
+--- The method of the `embed` module that `node` reads, such as `text`.
+--- @param tree nvelope.transform.Tree
+--- @param node Node?
+--- @return string?
+local function embed_method(tree, node)
+  if not node or node.kind ~= 'OperatorExpr' or node.op ~= '.' or node.arguments then return nil end
+  local module = tree:requires():module_of(node.left)
+  return module and virtual.kind(module) == 'embed' and nodes.name_of(node.right) or nil
+end
+
 --- @param tree nvelope.transform.Tree
 --- @return nvelope.transform.Tree
 function M.after_dead_code(tree)
-  local found = bindings(tree, 'embed')
-  if #found == 0 then return tree end
-
-  --- @type table<string, boolean>
-  local aliases = {}
   --- @type nvelope.transform.Replacement[]
   local replacements = {}
-  for _, binding in ipairs(found) do
-    aliases[binding.alias] = true
-    local message =
-      ("nvl: virtual module '%s' was not evaluated at build time"):format(binding.module)
-    replacements[#replacements + 1] = {
-      node = binding.call,
-      text = ('{ text = function() error(%q, 2) end }'):format(message),
-    }
-  end
   parser.visit(tree.chunk, {
-    OperatorExpr = function(node)
-      local call = node
-      if not call.arguments or (call.op and call.op ~= '(') then return nil end
-      local alias, field = field_read(call.left)
-      if not alias or not aliases[alias] then return nil end
-      if field ~= 'text' then
-        fail(tree, call, ("virtual module 'embed' has no method %s"):format(field))
+    OperatorExpr = function(call)
+      local arguments = call.arguments
+      if not arguments or (call.op and call.op ~= '(') then return nil end
+      local loaded = tree:requires().calls[call]
+      local module = loaded and not loaded.passed and loaded.module
+      if module and virtual.kind(module) == 'embed' then
+        local message = ("nvl: virtual module '%s' was not evaluated at build time"):format(module)
+        replacements[#replacements + 1] =
+          { node = call, text = ('{ text = function() error(%q, 2) end }'):format(message) }
+        return 'skip'
       end
-      local arg = call.arguments[1]
-      local known, path = false, nil
-      if arg and arg.kind == 'StringExpr' then
-        known, path = tree:literal(arg)
+      local method = embed_method(tree, call.left)
+      if not method then return nil end
+      if method ~= 'text' then
+        fail(tree, call, ("virtual module 'embed' has no method %s"):format(method))
       end
-      if not known or type(path) ~= 'string' then
-        fail(tree, call, "virtual module 'embed'.text needs a literal path")
-      end
+      local path = nodes.string_value(arguments[1])
+      if not path then fail(tree, call, "virtual module 'embed'.text needs a literal path") end
       replacements[#replacements + 1] =
         { node = call, text = quote(file_contents(tree, call, path)) }
       return 'skip'

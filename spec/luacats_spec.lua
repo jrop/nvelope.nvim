@@ -549,9 +549,9 @@ describe('LuaCATS checks', function()
     assert.contains(
       src,
       table.concat({
-        "entries['my.Opts'] = t.record('my.Opts', {",
-        "  ['end'] = t.ref 'my.Opts',",
-        "  mode = t.optional(t.union(t.literal 'n', t.literal 'v')),",
+        'entries["my.Opts"] = t.record("my.Opts", {',
+        '  ["end"] = t.ref "my.Opts",',
+        '  mode = t.optional(t.union(t.literal "n", t.literal "v")),',
         '}, { exact = true })',
       }, '\n')
     )

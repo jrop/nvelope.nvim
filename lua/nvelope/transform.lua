@@ -2,6 +2,7 @@ local dead_code = require 'nvelope.transform.dead_code'
 local define = require 'nvelope.transform.define'
 local fold = require 'nvelope.transform.fold'
 local link = require 'nvelope.transform.require'
+local linked_text = require 'nvelope.linked_text'
 local parser = require 'nvelope.parser'
 local requires = require 'nvelope.transform.requires'
 local virtual = require 'nvelope.transform.virtual'
@@ -14,8 +15,6 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- tree, so the build travels with the tree.
 --- @class nvelope.transform.Build
 --- @field keys_by_id table<string, string> module id -> the key a linked require names
---- @field link fun(key: string, args: string): string the call that a linked
----   require becomes, given the key and the call's arguments (`"<id>"` or `...`)
 --- @field define table<string, string> key -> Lua expression
 --- @field virtual_root string directory that virtual module paths are relative to
 --- @field constants table<string, table> module id -> the literal table a constant module returns
@@ -35,38 +34,27 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- @field chunk Chunk
 --- @field path string names the module in an error
 --- @field build nvelope.transform.Build
---- @field links? table<string, true> the module ids the require pass linked
 --- @field private parents? table<Node, Node>
 --- @field private follows? table<integer, boolean>
---- @field private required? table<Node, nvelope.transform.RequireCall>
+--- @field private required? nvelope.transform.Requires
 local Tree = {}
 Tree.__index = Tree
 
 --- @param src string
 --- @param path string
 --- @param build nvelope.transform.Build
---- @return nvelope.transform.Tree? tree nil when the source cannot be parsed
---- @return Diagnostic? error the first syntax error
+--- @return_overload nvelope.transform.Tree
+--- @return_overload nil, Diagnostic the first syntax error
 local function parse(src, path, build)
   local result = parser.parse(src)
-  if #result.errors > 0 then return nil, result.errors[1] end
+  local problem = result.errors[1]
+  if problem then return nil, problem end
   return setmetatable({ src = src, chunk = result.ast, path = path, build = build }, Tree)
 end
 
 --- @param node { start: integer, stop: integer }
 --- @return string
 function Tree:text(node) return self.src:sub(node.start, node.stop) end
-
---- The value of a number or string literal. The node is a literal, so
---- evaluating its text cannot run user code.
---- @param node Node
---- @return boolean known, any value
-function Tree:literal(node)
-  local chunk = loadstring('return ' .. self:text(node))
-  if not chunk then return false, nil end
-  local ok, value = pcall(chunk)
-  return ok, value
-end
 
 --- @param node Node
 --- @return Node?
@@ -81,10 +69,10 @@ function Tree:parent(node)
   return self.parents[node]
 end
 
---- The calls that load a module.
---- @return table<Node, nvelope.transform.RequireCall>
+--- What the module loads, and which variables hold it.
+--- @return nvelope.transform.Requires
 function Tree:requires()
-  self.required = self.required or requires(self.src, self.chunk)
+  self.required = self.required or requires(self.chunk)
   return self.required
 end
 
@@ -198,15 +186,14 @@ local M = {}
 -- dead-code removal sees the literals it inserts, and a define value that
 -- contains a `require` is still linked. Constant modules fold before dead-code
 -- removal, so a branch chosen by `build.mode` disappears. Virtual calls run
--- after it, so a call in a removed branch embeds nothing. Require runs last, so
--- a require in a removed branch is never linked.
+-- after it, so a call in a removed branch embeds nothing. The requires are
+-- linked after every pass, so a require in a removed branch is never linked.
 --- @type nvelope.transform.Pass[]
 local PASSES = {
   define,
   fold.pass,
   dead_code,
   virtual.after_dead_code,
-  link,
 }
 
 --- @param tree nvelope.transform.Tree
@@ -220,23 +207,24 @@ end
 --- @param src string
 --- @param path string
 --- @param build nvelope.transform.Build
---- @return string src, table<string, true> links the module ids it calls
+--- @return nvelope.linked_text.Text text
+--- @return table<string, true> links the module ids it loads
 function M.run(src, path, build)
   local tree, err = parse(src, path, build)
   if not tree then
-    ---@cast err -?
     die(('syntax error in %s: %s:%d:%d: %s'):format(path, path, err.line, err.column, err.message))
   end
   tree = lowered(tree)
   for _, pass in ipairs(PASSES) do
     tree = pass(tree)
   end
-  local out = parser.format(tree.src, tree.chunk)
   -- The output is Lua 5.1, so this Neovim's LuaJIT can compile it to find
   -- the errors that LuaJIT reports only then, such as a `break` outside a loop.
-  local chunk, load_err = loadstring(out, '@' .. path)
+  local text, links = link(tree)
+  local linked = linked_text.render(text, function(_, args) return 'require(' .. args .. ')' end)
+  local chunk, load_err = loadstring(linked, '@' .. path)
   if not chunk then die(('syntax error in %s: %s'):format(path, load_err)) end
-  return out, tree.links or {}
+  return text, links
 end
 
 return M

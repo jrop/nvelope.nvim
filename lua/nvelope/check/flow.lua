@@ -1,22 +1,21 @@
+local Place = require 'nvelope.check.place'
 local State = require 'nvelope.check.state'
 local T = require 'nvelope.check.types'
-local docs = require 'nvelope.check.docs'
+local disable = require 'nvelope.check.disable'
+local docs = require 'nvelope.types.docs'
 local lua_format = require 'nvelope.check.lua_format'
 local lua_pattern = require 'nvelope.check.lua_pattern'
+local new_finding = require 'nvelope.finding'
+local nodes = require 'nvelope.parser.nodes'
+local reach = require 'nvelope.check.reach'
 local relate = require 'nvelope.check.relate'
 
+local constant, strip = nodes.constant, nodes.strip
 local NIL, ANY, UNKNOWN, NEVER = T['nil'], T.any, T.unknown, T.never
 local EMPTY = {}
 
---- @class nvelope.check.Finding
---- @field path string
---- @field line integer
---- @field column integer
---- @field code string
---- @field message string
-
 --- @class nvelope.check.Effects what running a function may change
---- @field fields table<string, nvelope.check.Type> by field name
+--- @field fields table<nvelope.check.Step, nvelope.check.Type> by the step that leads to them
 --- @field calls table<any, true> the functions it calls
 --- @field unknown boolean whether it calls code that nothing describes
 --- @field shrinks? boolean whether it removes items from a list
@@ -39,8 +38,8 @@ local EMPTY = {}
 --- @field depth integer how many branches and loops enclose this point
 --- @field breaks nvelope.check.State[]
 --- @field loops Node[]
---- @field params table<string, { given: table<integer, table<string, nvelope.check.Given>>, index: integer }> which parameter each place is, also of the functions around this one
---- @field given table<integer, table<string, nvelope.check.Given>> by parameter, then by field name
+--- @field params table<nvelope.check.Place, { given: table<integer, table<nvelope.check.Step, nvelope.check.Given>>, index: integer }> which parameter each place is, also of the functions around this one
+--- @field given table<integer, table<nvelope.check.Step, nvelope.check.Given>> by parameter, then by field name
 
 --- One run of a body that shows whether it can take a read-only argument. It
 --- leaves nothing behind that a normal run would read.
@@ -54,7 +53,7 @@ local EMPTY = {}
 
 --- @class nvelope.check.Flow
 --- @field program nvelope.check.Program
---- @field findings nvelope.check.Finding[]
+--- @field findings nvelope.Finding[]
 --- @field seen table<string, true>
 --- @field quiet integer above 0 while nothing may be reported
 --- @field nesting integer how many function bodies are being run inside each other
@@ -62,12 +61,14 @@ local EMPTY = {}
 --- @field file nvelope.check.File
 --- @field frame nvelope.check.Frame
 --- @field effects table<Node, nvelope.check.Effects> by function body
---- @field given table<Node, table<integer, table<string, nvelope.check.Given>>> by function body
+--- @field given table<Node, table<integer, table<nvelope.check.Step, nvelope.check.Given>>> by function body
 --- @field loop_effects table<Node, nvelope.check.Effects>
 --- @field loop_writes table<Node, table<Binding, nvelope.check.Type>> what each loop assigned to variables
 --- @field assigning table<Binding, true> the variables that the current statement assigns
 --- @field trial? nvelope.check.Trial
 --- @field trials table<Node, table<string, boolean>> what each trial of a function's body gave
+--- @field reads table<Node, nvelope.check.FieldRead> what each field that the code reads can give
+--- @field followed table<Node, true> the assignments to a field of a class or a shape
 --- @field lenient? boolean whether missing fields are not reported
 local Flow = {}
 Flow.__index = Flow
@@ -86,21 +87,22 @@ local statements = {} --- @type table<string, fun(self: nvelope.check.Flow, node
 --- @param code string
 --- @param message string
 --- @param ... any
+--- @return nvelope.Finding? finding nil when it is not reported
 function Flow:report(node, code, message, ...)
   if not self.file.own or self.frame.state.dead then return end
-  if docs.is_disabled(self.file.docs, node.line, code) then return end
+  local comments = self.program:disables(self.file)
+  if self.quiet > 0 then
+    if not disable.find(comments, node.line, code) then self:note(node, code) end
+    return
+  end
+  if disable.hides(comments, node.line, code) then return end
   self:note(node, code)
-  if self.quiet > 0 then return end
   local key = self.file.path .. ':' .. node.start .. ':' .. code
   if self.seen[key] then return end
   self.seen[key] = true
-  table.insert(self.findings, {
-    path = self.file.path,
-    line = node.line,
-    column = node.column,
-    code = code,
-    message = message:format(...),
-  })
+  local finding = new_finding(self.file.path, node, code, message:format(...))
+  table.insert(self.findings, finding)
+  return finding
 end
 
 --- Notes an error in the body that a trial runs. The bodies that it calls count
@@ -128,33 +130,6 @@ end
 -- Places
 --------------------------------------------------------------------------------
 
---- @param node any
---- @return any
-local function strip(node)
-  while node.kind == 'ParenExpr' do
-    node = node.expression
-  end
-  return node
-end
-
---- @param node any
---- @return string|number|boolean|nil
-local function constant(node)
-  if node.kind == 'StringExpr' then
-    local text = node.token.text
-    if text:sub(1, 1) == '[' then
-      return text:match '^%[(=*)%[\r?\n?' and (text:gsub('^%[=*%[\r?\n?', ''):gsub('%]=*%]$', ''))
-    end
-    local inner = text:sub(2, -2)
-    if not inner:find('\\', 1, true) then return inner end
-    local value = loadstring('return ' .. text)
-    return value and value() or inner
-  end
-  if node.kind == 'NumberExpr' then return tonumber(node.token.text) end
-  if node.kind == 'BooleanExpr' then return node.token.text == 'true' end
-  return nil
-end
-
 --- @param name Node
 --- @return Binding?
 function Flow:binding(name)
@@ -171,39 +146,37 @@ function Flow:declared(name) return assert(self:binding(name)) end
 function Flow:info(binding) return assert(self.file.info[binding]) end
 
 --- @param binding Binding
---- @return string
-function Flow:root(binding) return 'b' .. self:info(binding).id end
+--- @return nvelope.check.Place
+function Flow:root(binding) return Place.variable(self:info(binding).id) end
 
---- @param key any
---- @return string?
-local function step(key)
-  if type(key) == 'string' then return key:find '^[%w_]*$' and '.' .. key or nil end
-  return '[' .. tostring(key) .. ']'
-end
-
+--- The place that `node` reads, or nil when it is not one, such as a call.
 --- @param node any
---- @return string?
+--- @return nvelope.check.Place?
 function Flow:place(node)
   node = strip(node)
   if node.kind == 'NameExpr' then
     local binding = self:binding(node)
-    return binding and self:root(binding) or 'g_' .. node.name.text
+    return binding and self:root(binding) or Place.global(node.name.text)
   end
   if node.kind ~= 'OperatorExpr' or node.arguments or not node.left or not node.right then
     return nil
   end
   local base = self:place(node.left)
   if not base then return nil end
-  if node.op == '.' or node.op == '?.' then return base .. '.' .. node.right.name.text end
-  if node.op ~= '[' then return nil end
-  local value = constant(node.right)
-  if value ~= nil then
-    local text = step(value)
-    return text and base .. text
-  end
-  local key = strip(node.right)
+  if node.op == '.' or node.op == '?.' then return Place.field(base, node.right.name.text) end
+  return node.op == '[' and self:item_place(base, node.right) or nil
+end
+
+--- The place `base[key]`.
+--- @param base nvelope.check.Place
+--- @param key any
+--- @return nvelope.check.Place?
+function Flow:item_place(base, key)
+  key = strip(key)
+  local value = constant(key)
+  if value ~= nil then return Place.field(base, value) end
   if key.kind == 'OperatorExpr' and key.op == '#' and self:place(key.right) == base then
-    return base .. '[#]'
+    return Place.last(base)
   end
   local offset = key.kind == 'OperatorExpr'
     and (key.op == '+' or key.op == '-')
@@ -211,10 +184,10 @@ function Flow:place(node)
     and constant(key.right)
   if type(offset) == 'number' then
     local from = self:place(key.left)
-    return from and ('%s[%s%s%s]'):format(base, from, key.op, offset)
+    return from and Place.item(base, Place.offset(from, key.op == '+' and offset or -offset))
   end
   local inner = self:place(key)
-  return inner and base .. '[' .. inner .. ']'
+  return inner and Place.item(base, inner)
 end
 
 --- What a variable may hold when nothing more is known.
@@ -235,11 +208,10 @@ function Flow:record(binding, t)
     info.recorded = t
     return
   end
-  local all = T.union { info.recorded, t }
-  info.recorded = all.k == 'union' and #all.members > 24 and ANY or all
+  info.recorded = T.union { info.recorded, t }
 end
 
---- @param place string
+--- @param place nvelope.check.Place
 --- @param t nvelope.check.Type
 function Flow:know(place, t) self.frame.state.facts[place] = t end
 
@@ -325,7 +297,7 @@ local function by_equality(t, other, yes)
   return kept
 end
 
---- @param place string
+--- @param place nvelope.check.Place
 --- @param node any
 --- @param t nvelope.check.Type
 --- @param may_be_absent? boolean whether the place can be empty in spite of its type
@@ -347,7 +319,7 @@ function Flow:refine(place, node, t, may_be_absent)
   if key == nil then return end
   local list = type(key) == 'number' and key >= 1 and not T.has_nil(t) and self:place(node.left)
   local parent = list and self:look(node.left)
-  if parent and parent.k == 'array' then self:know(list .. '[#]', parent.item) end
+  if parent and parent.k == 'array' then self:know(Place.last(list), parent.item) end
   self:refine_parent(node.left, function(member)
     local field, indexed = relate.member(member, key)
     if not field then return T.has_nil(t) or member.k == 'any' or member.k == 'unknown' end
@@ -369,7 +341,7 @@ function Flow:refine_parent(node, keep)
   self:refine(place, node, kept)
 end
 
---- @param place string
+--- @param place nvelope.check.Place
 --- @param group nvelope.check.Group
 --- @param t nvelope.check.Type
 function Flow:refine_group(place, group, t)
@@ -442,25 +414,31 @@ function Flow:narrow_place(node, keep, presence)
   self:refine(place, node, keep(t), presence and self:may_be_absent(node, t))
 end
 
---- `node`'s call of the global function `name`, or nil.
+--- The name of the library function that `callee` holds, whatever the source
+--- calls it. An example is `type` for `kind_of`, after `local kind_of = type`.
+--- @param callee any
+--- @return string?
+function Flow:library_name(callee)
+  callee = strip(callee)
+  if callee.kind ~= 'NameExpr' then return nil end
+  return self:look(callee).qual
+end
+
+--- `node`'s call of Lua's own function `name`, or nil.
 --- @param node any
 --- @param name string
 --- @return any[]? arguments
 function Flow:call_to(node, name)
   node = strip(node)
   if node.kind ~= 'OperatorExpr' or not node.arguments or not node.left then return nil end
-  local callee = node.left
-  if callee.kind ~= 'NameExpr' or callee.name.text ~= name or self:binding(callee) then
-    return nil
-  end
-  return node.arguments
+  return self:library_name(node.left) == name and node.arguments or nil
 end
 
 --- The path of a member of Neovim's library, such as `vim.iter`, or nil.
 --- @param node any
 --- @return string?
 function Flow:library_path(node)
-  local path = node and self.program.dotted(node)
+  local path = node and nodes.dotted(node)
   if not path or path:sub(1, 4) ~= 'vim.' then return nil end
   while node.left do
     node = node.left
@@ -535,10 +513,7 @@ function Flow:narrow_length(node, yes)
   if not measures(left) then return end
   local count_place = left.kind == 'NameExpr' and self:place(left)
   left = self:meaning(left)
-  if not yes then
-    op =
-      ({ ['<'] = '>=', ['<='] = '>', ['>'] = '<=', ['>='] = '<', ['=='] = '~=', ['~='] = '==' })[op]
-  end
+  if not yes then op = nodes.OPPOSITE[op] end
   local list = self:place(left.right)
   if not list then return end
   local measured = T.non_nil(self:look(left.right))
@@ -550,14 +525,14 @@ function Flow:narrow_length(node, yes)
     local least = op == '>' and count + 1 or (op == '>=' or op == '==') and count or 0
     if op == '~=' and count == 0 then least = 1 end
     for i = 1, math.min(least, 8) do
-      self:know(list .. '[' .. i .. ']', item)
+      self:know(Place.field(list, i), item)
     end
-    if least >= 1 then self:know(list .. '[#]', item) end
-    if least >= 1 and count_place then self:know(('%s[%s]'):format(list, count_place), item) end
+    if least >= 1 then self:know(Place.last(list), item) end
+    if least >= 1 and count_place then self:know(Place.item(list, count_place), item) end
     return
   end
   local index = self:place(right)
-  if index and (op == '>=' or op == '>') then self:know(list .. '[' .. index .. ']', item) end
+  if index and (op == '>=' or op == '>') then self:know(Place.item(list, index), item) end
 end
 
 --- Records what holds when `node` is truthy, or when it is not.
@@ -649,8 +624,8 @@ function Flow:has_items(node)
   local list = self:place(node)
   local t = self:look(node)
   if not list or t.k ~= 'array' then return end
-  self:know(list .. '[1]', t.item)
-  self:know(list .. '[#]', t.item)
+  self:know(Place.field(list, 1), t.item)
+  self:know(Place.last(list), t.item)
 end
 
 --------------------------------------------------------------------------------
@@ -660,9 +635,12 @@ end
 --- @param node any
 --- @param from nvelope.check.Type
 --- @param to nvelope.check.Type
-function Flow:check_cast(node, from, to)
+--- @param comment nvelope.types.Comment
+function Flow:check_cast(node, from, to, comment)
   if from == to then
-    self:report(node, 'redundant-cast', 'the value already has the type `%s`', T.show(to))
+    local finding =
+      self:report(node, 'redundant-cast', 'the value already has the type `%s`', T.show(to))
+    if finding then finding.fix = { { start = comment.start, stop = comment.stop, text = ' ' } } end
     return
   end
   if relate.is_sub(from, to) or relate.is_sub(to, from) then return end
@@ -677,12 +655,12 @@ end
 --- @return nvelope.check.Type
 function Flow:expr(node, want)
   local cast = self.file.docs.casts[node.stop]
-  local to = cast and node.op ~= 'and' and node.op ~= 'or' and self:cast_target(node, cast)
+  local to = cast and node.op ~= 'and' and node.op ~= 'or' and self:cast_target(node, cast.type)
   if to then want = nil end
   local read = assert(expressions[node.kind], node.kind)
   local result = T.force(read(self, node, want))
-  if not to then return result end
-  self:check_cast(node, result, to)
+  if not cast or not to then return result end
+  self:check_cast(node, result, to, cast.comment)
   return to
 end
 
@@ -714,8 +692,8 @@ function Flow:multi(node, want)
     local packs = self:call(node, want)
     if not cast then return packs end
     -- A cast says what the first value is, which rules out some alternatives.
-    local to = self.program:resolve(cast, self.frame.vars)
-    self:check_cast(node, T.at(packs, 1), to)
+    local to = self.program:resolve(cast.type, self.frame.vars)
+    self:check_cast(node, T.at(packs, 1), to, cast.comment)
     local out = {}
     for _, pack in ipairs(packs) do
       local first = pack[1] or pack.rest or NIL
@@ -772,8 +750,9 @@ function expressions.ParenExpr(self, node, want) return self:expr(node.expressio
 function expressions.NameExpr(self, node)
   local binding = self:binding(node)
   if not binding then
-    local place = 'g_' .. node.name.text
-    return self.frame.state.facts[place] or self.program:global(node.name.text) or ANY
+    return self.frame.state.facts[Place.global(node.name.text)]
+      or self.program:global(node.name.text)
+      or ANY
   end
   local fact = self.frame.state.facts[self:root(binding)]
   if fact then return fact end
@@ -841,6 +820,14 @@ function Flow:member(node, t, key)
   return found
 end
 
+--- @param node any
+--- @return nvelope.check.FieldRead
+function Flow:read_at(node)
+  local read = self.reads[node] or { bodies = {}, loose = false }
+  self.reads[node] = read
+  return read
+end
+
 --- @param key any
 --- @return string
 function Flow:key_text(key)
@@ -876,6 +863,11 @@ function Flow:index(node)
   local place = self:place(node)
   local fact = place and self.frame.state.facts[place]
   local result = fact or self:member(node, base, key)
+  if type(key) == 'table' and key.k ~= 'literal' then
+    reach.record_all(self:read_at(node), base)
+  else
+    reach.record(self:read_at(node), result)
+  end
   return (optional or nil_key and not fact) and T.optional(result) or result
 end
 
@@ -1158,6 +1150,7 @@ end
 --- @param field any
 --- @param want nvelope.check.Type?
 --- @return nvelope.check.Type
+--- @return boolean? stated whether a comment gives the type
 function Flow:field_value(node, field, want)
   local doc = field.line ~= node.line and self.program:doc_at(self.file, field.line) or nil
   if field.value.kind == 'FunctionExpr' and doc and doc.has_signature then
@@ -1165,15 +1158,14 @@ function Flow:field_value(node, field, want)
   end
   local after = self.file.docs.trailing[field.end_line]
   local trailing = after and after.start >= field.stop and after or nil
-  local module = trailing
-    and trailing.src:sub(trailing.start, trailing.stop):match "@module '([^']+)'"
-  if module then return self.program:module(module) or ANY end
-  local declared = doc and doc.types[1] or trailing and docs.parse(trailing).types[1]
+  local beside = trailing and docs.parse(trailing)
+  if beside and beside.module then return self.program:module(beside.module) or ANY end
+  local declared = doc and doc.types[1] or beside and beside.types[1]
   if declared and field.line ~= node.line then
     local t = self.program:resolve(declared, self.frame.vars)
     local got = self:expr(field.value, t)
     self:fit(field.value, got, t, 'assign-type-mismatch')
-    return t
+    return t, true
   end
   return self:expr(field.value, want)
 end
@@ -1192,11 +1184,10 @@ end
 --- @param shape nvelope.check.Shape
 --- @param position integer how many items come before it
 --- @param packs nvelope.check.Pack[]
---- @param few boolean whether the shape tells its items apart
-function Flow:add_last(shape, position, packs, few)
+function Flow:add_last(shape, position, packs)
   for _, pack in ipairs(packs) do
     for j, t in ipairs(pack) do
-      if #packs == 1 and few and t.k ~= 'nil' then
+      if #packs == 1 and t.k ~= 'nil' then
         self:add_field(shape, position + j, T.widen(t), true)
       else
         self:add_entry(shape, T.integer, t)
@@ -1223,18 +1214,16 @@ function Flow:shape(node)
   for i, field in ipairs(node.fields) do
     if field.style == 'positional' then
       if i == #node.fields then
-        self:add_last(shape, position, self:multi(field.value), #node.fields <= 16)
-      elseif #node.fields <= 16 then
-        self:add_field(shape, position + 1, T.widen(self:field_value(node, field)), true)
+        self:add_last(shape, position, self:multi(field.value))
       else
-        self:add_entry(shape, T.integer, T.widen(self:field_value(node, field)))
+        self:add_field(shape, position + 1, T.widen(self:field_value(node, field)), true)
       end
       position = position + 1
     else
       local name = self:field_name(field)
-      local t = self:field_value(node, field)
+      local t, stated = self:field_value(node, field)
       if name ~= nil then
-        self:add_field(shape, name, t, true)
+        self:add_field(shape, name, t, true, stated)
       else
         self:add_entry(shape, T.widen(self:expr(field.key)), T.widen(t))
       end
@@ -1242,14 +1231,6 @@ function Flow:shape(node)
   end
   if position > 0 then shape.count = position end
   return shape
-end
-
---- @param t nvelope.check.Type
---- @return nvelope.check.Type
-local function capped(t)
-  if t.k ~= 'union' or #t.members <= 24 then return t end
-  t = T.widen(t)
-  return t.k == 'union' and #t.members > 24 and ANY or t
 end
 
 --- @param shape nvelope.check.Shape
@@ -1267,18 +1248,19 @@ function Flow:add_entry(shape, key, val)
   end
   if entry.val.k == 'any' and val.k ~= 'any' and self.quiet == 0 then return end
   entry.key = T.union { entry.key, key }
-  local all = T.union { entry.val, val }
-  entry.val = capped(all)
+  entry.val = T.union { entry.val, val }
 end
 
 --- @param shape nvelope.check.Shape
 --- @param name any
 --- @param t nvelope.check.Type
 --- @param certain boolean whether every use of the table has the field
-function Flow:add_field(shape, name, t, certain)
+--- @param stated? boolean whether a comment gives the type
+function Flow:add_field(shape, name, t, certain, stated)
   if self:is_outside(shape) then return self:note_kept(relate.member(shape, name), t) end
   local known = shape.fields[name]
-  local kept = t.k == 'literal' and type(t.value) ~= 'string' and T.widen(t) or t
+  local widens = not stated and t.k == 'literal' and type(t.value) ~= 'string'
+  local kept = widens and T.widen(t) or t
   if not known then
     shape.fields[name] = { type = kept, optional = not certain or nil }
     return
@@ -1288,7 +1270,7 @@ function Flow:add_field(shape, name, t, certain)
     if known.type.k == 'fn' and kept.k == 'fn' and known.type.node == kept.node then
       known.type = kept
     else
-      known.type = capped(T.union { known.type, kept })
+      known.type = T.union { known.type, kept }
     end
   end
 end
@@ -1389,7 +1371,7 @@ function Flow:captured(node)
   local state = self.frame.state
   local loop = self.frame.loops[1]
   for binding, info in pairs(self.frame.visible) do
-    local place = 'b' .. info.id
+    local place = Place.variable(info.id)
     local settled = not info.closure_writes and not self.assigning[binding]
     for _, write in ipairs(binding.writes) do
       if write.start > node.start or loop and write.start > loop.start then settled = false end
@@ -1410,9 +1392,29 @@ function Flow:captured(node)
   return out
 end
 
+--- Reports each `@param` whose name the function does not have.
+--- @param body any
+--- @param doc nvelope.types.Doc
+--- @param is_method boolean
+function Flow:check_param_names(body, doc, is_method)
+  local known = { self = is_method, ['...'] = body.vararg_token ~= nil }
+  for _, param in ipairs(body.params) do
+    known[param.name.text] = true
+  end
+  for _, tag in ipairs(doc.param_names) do
+    -- `opts.wide` describes a field of the parameter `opts`.
+    local name = tag.name == '...' and tag.name or tag.name:match '^[^.]*'
+    if name and not known[name] then
+      known[name] = true
+      local node = docs.position(self.file.docs, tag.start)
+      self:report(node, 'undefined-doc-param', 'the function has no parameter `%s`', name)
+    end
+  end
+end
+
 --- @param node any
 --- @param body any
---- @param doc nvelope.check.Doc?
+--- @param doc nvelope.types.Doc?
 --- @param want nvelope.check.Type?
 --- @param self_type nvelope.check.Type?
 --- @param vars table<string, nvelope.check.Type>?
@@ -1420,6 +1422,7 @@ end
 --- @return nvelope.check.Fn
 function Flow:closure(node, body, doc, want, self_type, vars, class_params)
   local fn = self.program:signature(self.file, body, doc, vars or self.frame.vars, self_type)
+  if doc then self:check_param_names(body, doc, self_type ~= nil) end
   -- A static function of a generic class, such as `Ctx.new`, solves the
   -- class's type parameters at each call.
   if class_params then
@@ -1502,7 +1505,7 @@ function Flow:run_body(fn, quiet)
   if quiet then self.quiet = self.quiet + 1 end
   local effects = { fields = {}, calls = {}, unknown = false }
   self.effects[fn.node] = effects
-  local given = {} --- @type table<integer, table<string, nvelope.check.Given>>
+  local given = {} --- @type table<integer, table<nvelope.check.Step, nvelope.check.Given>>
   self.given[fn.node] = given
   self.frame = {
     params = setmetatable({}, { __index = fn.outer_params }),
@@ -1591,7 +1594,6 @@ function Flow:bind_params(fn)
       self.frame.params[self:root(self_binding)] = { given = self.frame.given, index = 1 }
     end
   end
-  local group = {}
   for i, name in ipairs(fn.node.params) do
     local param = params[i + offset] or { name = name }
     local binding = self:binding(name)
@@ -1610,10 +1612,8 @@ function Flow:bind_params(fn)
       end
       self.frame.params[self:root(binding)] =
         { given = self.frame.given, index = i + offset - (fn.receiver and 1 or 0) }
-      group[i] = { place = self:root(binding), type = t, name = name.name.text }
     end
   end
-  self:correlate(group)
 end
 
 --- The type of a parameter that no annotation or caller's signature gives. A
@@ -1631,23 +1631,6 @@ function Flow:untyped(fn, i, name)
     self:report(name, 'missing-param-type', '`%s` has no type', name.name.text)
   end
   return ANY
-end
-
---- By libuv's convention a callback gets an error or a result, not both.
---- @param group { place: string, type?: nvelope.check.Type, name: string }[]
-function Flow:correlate(group)
-  local first, second = group[1], group[2]
-  local first_type, second_type = first and first.type, second and second.type
-  if not (first and second and first_type and second_type) then return end
-  local is_error = first.name == 'err' or first.name == 'error' or first.name == '_err'
-  if not is_error or not T.has_nil(first_type) or not T.has_nil(second_type) then return end
-  local err, result = T.non_nil(first_type), T.non_nil(second_type)
-  if err.k == 'never' or result.k == 'never' then return end
-  local packs = { { NIL, result }, { err, NIL } }
-  local places = { first.place, second.place }
-  local made = { places = places, packs = packs }
-  self.frame.state.groups[first.place] = made
-  self.frame.state.groups[second.place] = made
 end
 
 --- @param fn nvelope.check.Fn
@@ -1733,10 +1716,10 @@ function Flow:after_call(fn, arguments)
   local state = self.frame.state
   local has_fields, has_captured = false, false
   for place in pairs(state.facts) do
-    has_fields = has_fields or place:find '[.%[]' ~= nil
+    has_fields = has_fields or Place.step(place) ~= nil
   end
   for _, info in pairs(self.frame.visible) do
-    if info.closure_writes and state.facts['b' .. info.id] then has_captured = true end
+    if info.closure_writes and state.facts[Place.variable(info.id)] then has_captured = true end
   end
   if not has_fields and not has_captured then return end
   --- @type nvelope.check.Effects
@@ -1751,7 +1734,7 @@ function Flow:after_call(fn, arguments)
   end
   if not has_captured then return end
   for binding, info in pairs(self.frame.visible) do
-    local place = 'b' .. info.id
+    local place = Place.variable(info.id)
     if info.closure_writes and state.facts[place] then
       local touched = total.unknown
       for body in pairs(seen) do
@@ -2099,9 +2082,7 @@ end
 --- @return nvelope.check.Pack[]
 function Flow:call(node, want)
   local callee_node = node.left
-  local name = callee_node.kind == 'NameExpr'
-    and not self:binding(callee_node)
-    and callee_node.name.text
+  local name = self:library_name(callee_node)
   if name and self.special[name] then
     local result = self.special[name](self, node, want)
     if result then return result end
@@ -2117,6 +2098,7 @@ function Flow:call(node, want)
       receiver = self:need(callee_node.left, receiver, 'call a method of')
     end
     callee = self:member(callee_node, receiver, callee_node.right.name.text)
+    reach.record(self:read_at(callee_node), callee)
   else
     callee = self:expr(callee_node)
   end
@@ -2209,7 +2191,7 @@ function Flow:pass(fn, arguments)
     if not param.type then
       local argument = arguments[i]
       local t = argument and (argument.type or ANY) or NIL
-      passed[i] = capped(passed[i] and T.union { passed[i], t } or t)
+      passed[i] = passed[i] and T.union { passed[i], t } or t
     end
   end
 end
@@ -2243,8 +2225,8 @@ function Flow:matched(fn, arguments)
   if fn.qual == 'string.byte' and #arguments <= 2 and arguments[1] then
     local text = self:place(arguments[1].node)
     local at = arguments[2] and arguments[2].node
-    local index = not at and '1' or constant(at) or self:place(at)
-    local known = text and index and self.frame.state.facts[('%s[%s]'):format(text, index)]
+    local byte = text and (at and self:item_place(text, at) or not at and Place.field(text, 1))
+    local known = byte and self.frame.state.facts[byte]
     return known and { { T.integer } } or { { T.optional(T.integer) } }
   end
   local list = arguments[1] and arguments[1].type
@@ -2305,18 +2287,18 @@ function Flow:special_after(fn, arguments)
   local added = second and last and last.type
   if not added then return end
   if qual == 'table.insert' then
-    self:put(first, State.ITEM, { key = T.integer, val = added })
+    self:put(first, Place.ITEM, { key = T.integer, val = added })
     local list = #arguments == 2 and self:place(first.node)
-    if list and added.k ~= 'any' then self:know(list .. '[#]', added) end
+    if list and added.k ~= 'any' then self:know(Place.last(list), added) end
   end
   local item = qual == 'vim.list_extend' and relate.member(added, T.integer)
-  if item then self:put(first, State.ITEM, { key = T.integer, val = T.non_nil(item) }) end
+  if item then self:put(first, Place.ITEM, { key = T.integer, val = T.non_nil(item) }) end
 end
 
 --- What the current function puts in the table of one of its parameters, or nil
 --- for another table. An empty result says that the function writes the table.
 --- @param node any the table
---- @return table<string, nvelope.check.Given>?
+--- @return table<nvelope.check.Step, nvelope.check.Given>?
 function Flow:given_to(node)
   local place = self:place(node)
   local param = place and self.frame.params[place]
@@ -2336,7 +2318,7 @@ end
 
 --- Records what the current function puts in the table of one of its parameters.
 --- @param node any the table
---- @param name string the field, or `State.ITEM`
+--- @param name nvelope.check.Step
 --- @param given nvelope.check.Given
 function Flow:give(node, name, given)
   local fields = self:given_to(node)
@@ -2349,14 +2331,14 @@ end
 
 --- What code may put in a table of the type `want`, by field name.
 --- @param want nvelope.check.Type
---- @return table<string, nvelope.check.Given>
+--- @return table<nvelope.check.Step, nvelope.check.Given>
 local function writes_of(want)
-  local out = {} --- @type table<string, nvelope.check.Given>
+  local out = {} --- @type table<nvelope.check.Step, nvelope.check.Given>
   if want.writable then return out end
   if want.k == 'array' then
-    out[State.ITEM] = { key = T.integer, val = want.item }
+    out[Place.ITEM] = { key = T.integer, val = want.item }
   elseif want.k == 'map' then
-    out[State.ITEM] = { key = want.key, val = want.val }
+    out[Place.ITEM] = { key = want.key, val = want.val }
   elseif want.k == 'shape' or want.k == 'class' then
     for name, field in pairs(relate.fields(want) or EMPTY) do
       if type(name) == 'string' then out[name] = { key = T.literal(name), val = field.type } end
@@ -2373,15 +2355,15 @@ end
 --- of the type `got`. Of several alternatives, the one that `got` allows counts.
 --- @param want nvelope.check.Type
 --- @param got nvelope.check.Type
---- @return table<string, nvelope.check.Given>
+--- @return table<nvelope.check.Step, nvelope.check.Given>
 local function allowed_writes(want, got)
-  local first --- @type table<string, nvelope.check.Given>?
+  local first --- @type table<nvelope.check.Step, nvelope.check.Given>?
   got = T.non_nil(got)
   for _, alternative in ipairs(T.members(want)) do
     if alternative.k ~= 'nil' and relate.is_sub(got, alternative) then
       local writes, fits = writes_of(alternative), true
       for name, given in pairs(writes) do
-        local held = relate.member(got, name == State.ITEM and given.key or name)
+        local held = relate.member(got, name == Place.ITEM and given.key or name)
         fits = fits and (not held or relate.is_sub(given.val, T.optional(held)))
       end
       if fits then return writes end
@@ -2550,11 +2532,11 @@ function Flow:receive_allowed(fn, arguments)
 end
 
 --- @param shape nvelope.check.Shape
---- @param name string
+--- @param name nvelope.check.Step
 --- @param given nvelope.check.Given
 function Flow:widen(shape, name, given)
   if self:is_outside(shape) then return end
-  if name ~= State.ITEM then
+  if name ~= Place.ITEM then
     if shape.fields[name] then self:add_field(shape, name, given.val, false) end
     return
   end
@@ -2566,7 +2548,7 @@ function Flow:widen(shape, name, given)
 end
 
 --- @param argument nvelope.check.Argument
---- @param name string
+--- @param name nvelope.check.Step
 --- @param given nvelope.check.Given
 function Flow:put(argument, name, given)
   self:give(argument.node, name, given)
@@ -2574,7 +2556,7 @@ function Flow:put(argument, name, given)
     if member.k == 'shape' and member.open then
       self:widen(member, name, given)
     elseif member.k ~= 'any' and member.k ~= 'nil' and not member.writable then
-      local wanted = relate.member(member, name == State.ITEM and given.key or name)
+      local wanted = relate.member(member, name == Place.ITEM and given.key or name)
       if wanted and not relate.is_sub(given.val, T.optional(wanted)) then
         self:report(
           argument.node,
@@ -2679,11 +2661,11 @@ end
 
 --- @param self nvelope.check.Flow
 --- @param node any
+--- @param offset integer how many arguments come before those of the function that it calls
 --- @return nvelope.check.Pack[]?
-local function protected(self, node)
+local function protected(self, node, offset)
   local target = node.arguments[1]
   if not target then return nil end
-  local offset = node.left.name.text == 'xpcall' and 2 or 1
   if offset == 2 and node.arguments[2] then
     self:expr(
       node.arguments[2],
@@ -2726,7 +2708,8 @@ local function protected(self, node)
   end
   return out
 end
-special.pcall, special.xpcall = protected, protected
+function special.pcall(self, node) return protected(self, node, 1) end
+function special.xpcall(self, node) return protected(self, node, 2) end
 
 --- @param meta nvelope.check.Type
 --- @return nvelope.check.Type? instance what a table with this metatable is
@@ -2790,6 +2773,7 @@ function special.pairs(self, node)
   local target = node.arguments[1]
   if not target then return nil end
   local t = self:need(target, self:expr(target), 'iterate over')
+  reach.record_all(self:read_at(node), t)
   local keys, vals = {}, {}
   for _, member in ipairs(T.members(t)) do
     local k = member.k
@@ -2861,7 +2845,7 @@ function Flow:declare(binding, t, record)
   local info = self:info(binding)
   self.frame.names[binding.name] = binding
   self.frame.visible[binding] = info
-  local place = 'b' .. info.id
+  local place = Place.variable(info.id)
   self.frame.state:forget(place, true)
   self:know(place, t)
   if record then self:record(binding, t) end
@@ -2900,13 +2884,14 @@ end
 --- @param node any
 --- @param got nvelope.check.Type
 --- @param value any?
-function Flow:assign(node, got, value)
+--- @param stated? boolean whether a comment gives the type `got`
+function Flow:assign(node, got, value, stated)
   node = strip(node)
   if node.kind == 'NameExpr' then
     local binding = self:binding(node)
     if not binding then return end
     local info = self:info(binding)
-    local place = 'b' .. info.id
+    local place = Place.variable(info.id)
     local declared = info.declared
     if declared then
       self:fit(value or node, got, declared, 'assign-type-mismatch')
@@ -2924,19 +2909,21 @@ function Flow:assign(node, got, value)
     return
   end
   if node.kind ~= 'OperatorExpr' or not node.left then return end
-  self:assign_field(node, got, value)
+  self:assign_field(node, got, value, stated)
 end
 
 --- @param node any
 --- @param got nvelope.check.Type
 --- @param value any?
-function Flow:assign_field(node, got, value)
+--- @param stated? boolean whether a comment gives the type `got`
+function Flow:assign_field(node, got, value, stated)
   local base = self:need(node.left, self:expr(node.left), 'index')
   local key = self:key_of(node)
   if type(key) == 'table' then key = self:need(node.right, self:expr(node.right), 'index with') end
   local place = self:place(node)
   local name = type(key) == 'string' and key or nil
   local now = got
+  if base.k == 'class' or base.k == 'shape' then self.followed[node] = true end
   if T.is_readonly(base) then
     self:report(node, 'readonly', 'cannot write to this `%s`', T.show(base))
     return
@@ -2948,12 +2935,12 @@ function Flow:assign_field(node, got, value)
       self:add_entry(base, T.integer, got)
     else
       local certain = base.made_in == self.frame and base.made_at == self.frame.depth
-      self:add_field(base, key, got, certain)
+      self:add_field(base, key, got, certain, stated)
     end
   elseif base.k ~= 'any' and base.k ~= 'never' and base.k ~= 'table' then
-    now = self:assign_declared(node, base, key, got, value)
+    now = self:assign_declared(node, base, key, got, value, stated)
   end
-  local written = name or State.ITEM
+  local written = name or Place.ITEM
   self:give(node.left, written, {
     key = type(key) == 'table' and key or type(key) == 'number' and T.integer or T.literal(key),
     val = got,
@@ -2965,13 +2952,13 @@ function Flow:assign_field(node, got, value)
   -- Another path may reach the same table, so a fact about a field with this
   -- name holds only when the new value agrees with it.
   state:forget_fields(
-    { [written] = now } --[[@as table<string, nvelope.check.Type>]],
+    { [written] = now } --[[@as table<nvelope.check.Step, nvelope.check.Type>]],
     relate.is_sub
   )
   if place and (now.k ~= 'any' or value) then self:know(place, now) end
   local appends = type(key) == 'table' and strip(node.right).kind == 'OperatorExpr'
   local list = appends and self:place(node.left)
-  if list then self:know(list .. '[#]', now) end
+  if list then self:know(Place.last(list), now) end
 end
 
 --- @param node any
@@ -2979,8 +2966,9 @@ end
 --- @param key any
 --- @param got nvelope.check.Type
 --- @param value any?
+--- @param stated? boolean whether a comment gives the type `got`
 --- @return nvelope.check.Type
-function Flow:assign_declared(node, base, key, got, value)
+function Flow:assign_declared(node, base, key, got, value, stated)
   local own = strip(node.left)
   local binding = own.kind == 'NameExpr' and self:binding(own)
   -- A cast may have made the variable more than the class, such as callable.
@@ -2994,7 +2982,7 @@ function Flow:assign_declared(node, base, key, got, value)
       return got
     end
     if not declared then
-      class.decl.members[key] = { type = got.k == 'literal' and T.widen(got) or got }
+      class.decl.members[key] = { type = not stated and got.k == 'literal' and T.widen(got) or got }
       return got
     end
   end
@@ -3042,31 +3030,54 @@ function Flow:block(block)
   self.frame.names = names
 end
 
+--- @param cast nvelope.types.DocCast
+--- @param t nvelope.check.Type
+function Flow:report_cast(cast, t)
+  local node = docs.position(self.file.docs, cast.start)
+  local finding =
+    self:report(node, 'redundant-cast', '`%s` already has the type `%s`', cast.name, T.show(t))
+  if not finding then return end
+  finding.fix = { docs.without_comment(self.file.src, cast.comment) }
+end
+
 --- @param statement any
 function Flow:apply_casts(statement)
+  -- In `if done then return x end`, the `return` is on the line of the `if`,
+  -- which has applied the casts above it.
+  local before = self.file.src:sub(statement.start - statement.column + 1, statement.start - 1)
+  if before:find '%S' then return end
   local doc = self.program:doc_at(self.file, statement.line)
   for _, cast in ipairs(doc and doc.casts or EMPTY) do
-    local root, path = cast.name:match '^([%w_]+)(.*)$'
-    local binding = root and self.frame.names[root]
+    local names = vim.split(cast.name, '.', { plain = true })
+    local binding = self.frame.names[assert(names[1])]
     if binding then
-      local place = self:root(binding) .. path
-      local current = self.frame.state.facts[place]
-        or path == '' and self:binding_type(binding)
-        or ANY
-      local t = cast.type and self.program:resolve(cast.type, self.frame.vars) or NIL
-      if cast.sign == '+' then
-        t = T.union { current, t }
-      elseif cast.sign == '-' then
-        t = T.filter(current, function(member) return not relate.is_sub(member, t) end)
+      local place = self:root(binding)
+      for i = 2, #names do
+        place = Place.field(place, assert(names[i]))
       end
-      self:know(place, t)
+      local current = self.frame.state.facts[place]
+        or #names == 1 and self:binding_type(binding)
+        or ANY
+      local result = current
+      for _, step in ipairs(cast.steps) do
+        local t = step.type and self.program:resolve(step.type, self.frame.vars) or NIL
+        if step.sign == '+' then
+          result = T.union { result, t }
+        elseif step.sign == '-' then
+          result = T.filter(result, function(member) return not relate.is_sub(member, t) end)
+        else
+          result = t
+        end
+      end
+      if result == current then self:report_cast(cast, current) end
+      self:know(place, result)
     end
   end
 end
 
 --- The annotations about a statement, above it or after it on its last line.
 --- @param statement any
---- @return nvelope.check.Doc?
+--- @return nvelope.types.Doc?
 function Flow:doc_for(statement)
   local doc = self.program:doc_at(self.file, statement.line)
   if doc and (#doc.types > 0 or #doc.classes > 0 or doc.has_signature or doc.enum) then
@@ -3080,7 +3091,7 @@ function Flow:doc_for(statement)
   return doc
 end
 
---- @param doc nvelope.check.Doc?
+--- @param doc nvelope.types.Doc?
 --- @param statement any
 --- @return nvelope.check.Class?
 function Flow:class_for(doc, statement)
@@ -3105,12 +3116,12 @@ function Flow:define_class(class, value)
   for _, field in ipairs(value.fields) do
     local name = self:field_name(field)
     local wanted = name ~= nil and class.decl.declared[name] and relate.member(class, name) or nil
-    local t = self:field_value(value, field, wanted)
+    local t, stated = self:field_value(value, field, wanted)
     if name ~= nil then class.decl.provided[name] = true end
     if wanted then
       self:fit(field.value, t, wanted, 'assign-type-mismatch')
     elseif name ~= nil then
-      class.decl.members[name] = { type = t.k == 'literal' and T.widen(t) or t }
+      class.decl.members[name] = { type = not stated and t.k == 'literal' and T.widen(t) or t }
     end
   end
 end
@@ -3170,7 +3181,7 @@ end
 --- Keeps what the new variables say about each other and about other places.
 --- @param node any
 --- @param packs nvelope.check.Pack[]
---- @param places string[]
+--- @param places nvelope.check.Place[]
 function Flow:remember(node, packs, places)
   local state = self.frame.state
   if #packs > 1 and #node.names > 1 then
@@ -3185,8 +3196,8 @@ function Flow:remember(node, packs, places)
   local value = strip(node.values[1])
   if value.kind ~= 'OperatorExpr' then return end
   local list = value.op == '#' and self:place(value.right)
-  local last = list and state.facts[list .. '[#]']
-  if last then self:know(('%s[%s]'):format(list, place), last) end
+  local last = list and state.facts[Place.last(list)]
+  if last then self:know(Place.item(list, place), last) end
   local typed = self:call_to(value, 'type')
   if value.arguments and not typed then return end
   local uses = {}
@@ -3195,7 +3206,7 @@ function Flow:remember(node, packs, places)
 end
 
 --- @param node any
---- @param out string[]
+--- @param out nvelope.check.Place[]
 function Flow:places_in(node, out)
   node = strip(node)
   local place = self:place(node)
@@ -3320,7 +3331,8 @@ function statements.AssignStmt(self, node)
     end
   end
   for i, target in ipairs(node.targets) do
-    self:assign(target, T.at(packs, i), node.values[math.min(i, #node.values)])
+    local stated = doc and doc.types[i] ~= nil
+    self:assign(target, T.at(packs, i), node.values[math.min(i, #node.values)], stated)
   end
 end
 
@@ -3372,7 +3384,7 @@ function Flow:loop(node, enter, leave)
   for _, binding in ipairs(assert(self.file.writes_in[node])) do
     local info = frame.visible[binding]
     if info then
-      local place = 'b' .. info.id
+      local place = Place.variable(info.id)
       local now = frame.state.facts[place] or self:binding_type(binding)
       -- The first pass saw everything that the body assigns, except from a
       -- nested function.
@@ -3488,18 +3500,9 @@ function Flow:in_bounds(node, binding)
     if is_index(low) and high.kind == 'OperatorExpr' and high.op == '#' then
       local list = self:place(high.right)
       local item = relate.member(T.non_nil(self:look(high.right)), T.integer)
-      if list and item then self:know(list .. '[' .. self:root(binding) .. ']', T.non_nil(item)) end
+      if list and item then self:know(Place.item(list, self:root(binding)), T.non_nil(item)) end
     end
   end
-end
-
---- In `for key, value in pairs(map)`, `map[key]` is `value`.
---- @param place string
---- @param names NameExpr[]
-function Flow:know_item(place, names)
-  local key, value = assert(names[1]), assert(names[2])
-  local t = self.frame.state.facts[self:root(self:declared(value))]
-  if t then self:know(('%s[%s]'):format(place, self:root(self:declared(key))), t) end
 end
 
 function statements.GenericForStmt(self, node)
@@ -3529,12 +3532,11 @@ function statements.GenericForStmt(self, node)
       if i == 1 then t = T.non_nil(t) end
       self:declare(self:declared(name), t, true)
     end
-    local target = self:call_to(node.values[1], 'ipairs')
-    local list = target and target[1] and self:place(target[1])
-    if list and node.names[1] and node.names[2] then self:know_item(list, node.names) end
-    local pairs_target = self:call_to(node.values[1], 'pairs')
-    local map = pairs_target and pairs_target[1] and self:place(pairs_target[1])
-    if map and node.names[2] then self:know_item(map, node.names) end
+    -- In `for key in pairs(map)`, `map[key]` is the second value.
+    local target = self:call_to(node.values[1], 'ipairs') or self:call_to(node.values[1], 'pairs')
+    local map = target and target[1] and self:place(target[1])
+    local key = self:root(self:declared(node.names[1]))
+    if map then self:know(Place.item(map, key), T.at(rets, 2)) end
   end)
 end
 
@@ -3634,6 +3636,8 @@ function Flow.new(program)
     given = {},
     trials = {},
     loop_effects = {},
+    reads = {},
+    followed = {},
     loop_writes = {},
     assigning = {},
   } --[[@as nvelope.check.Flow]], Flow)
@@ -3656,6 +3660,28 @@ function Flow.new(program)
     return ANY
   end
   return self
+end
+
+--- Runs the project's own sources twice: the first pass learns what each variable
+--- and table holds, and the second one reports.
+--- @param program nvelope.check.Program
+--- @param paths string[] below the program's root
+--- @return nvelope.check.Flow flow
+--- @return nvelope.check.File[] own
+function Flow.check(program, paths)
+  local flow, own = Flow.new(program), {}
+  for i, path in ipairs(paths) do
+    own[i] = program:file(vim.fs.joinpath(program.root, path))
+    own[i].own = true
+  end
+  for _, file in ipairs(own) do
+    flow:run_file(file, true, true)
+  end
+  flow.reads = {}
+  for _, file in ipairs(own) do
+    if #file.errors == 0 then flow:run_file(file, false, true) end
+  end
+  return flow, own
 end
 
 return Flow

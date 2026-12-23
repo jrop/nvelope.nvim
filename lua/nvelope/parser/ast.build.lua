@@ -548,9 +548,6 @@ end
 ---@param node SchemaNode
 ---@param fields SchemaField[]
 local function emit_parts(node, fields)
-  emit(('  ---@param node %s'):format(node.kind))
-  emit '  ---@param on_token fun(token: Token)'
-  emit '  ---@param on_node fun(node: Node)'
   -- Every walker shares one signature, but a leaf node never calls on_node,
   -- so the callbacks a node's fields never reach are underscored to keep the
   -- linter's unused-parameter check meaningful.
@@ -562,13 +559,12 @@ local function emit_parts(node, fields)
       uses[field.role == 'token' and 'token' or 'node'] = true
     end
   end
-  emit(
-    ('  %s = function(node, %son_token, %son_node)'):format(
-      node.kind,
-      uses.token and '' or '_',
-      uses.node and '' or '_'
-    )
-  )
+  local on_token = uses.token and 'on_token' or '_on_token'
+  local on_node = uses.node and 'on_node' or '_on_node'
+  emit(('  ---@param node %s'):format(node.kind))
+  emit(('  ---@param %s fun(token: Token)'):format(on_token))
+  emit(('  ---@param %s fun(node: Node)'):format(on_node))
+  emit(('  %s = function(node, %s, %s)'):format(node.kind, on_token, on_node))
   for _, field in ipairs(fields) do
     local access = 'node.' .. field.name
     local call = field.role == 'token' and 'on_token' or 'on_node'

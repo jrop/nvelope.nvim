@@ -64,7 +64,7 @@ describe('build scripts', function()
       }, '\n'),
     }
     build_ok { '-C', project, 'build' }
-    assert.contains(slurp(project .. '/lua/my/words.lua'), '"ALPHA",\n  "BETA",')
+    assert.contains(slurp(project .. '/lua/my/words.lua'), "'ALPHA',\n  'BETA',")
   end)
 
   it('leaves its output out of .gitignore, so git add takes it', function()
@@ -73,49 +73,6 @@ describe('build scripts', function()
       ['lua/my/a.build.lua'] = 'return {}',
     }
     build_ok { '-C', project, 'build' }
-    assert.equal(slurp(project .. '/.gitignore'), '/dist/\n')
-  end)
-
-  it('lists the output of an @nvl ignore script in .gitignore, unless git tracks it', function()
-    local project = fixture {
-      ['.gitignore'] = '/dist/\n',
-      ['lua/my/a.build.lua'] = '--- @nvl ignore\nreturn {}',
-      ['lua/my/b.build.lua'] = '-- Slow to build.\n--- @nvl ignore\nreturn {}',
-      ['lua/my/kept.build.lua'] = '--- @nvl ignore\nreturn {}',
-    }
-    h.git(project, { 'init', '-q' })
-    build_ok { '-C', project, 'build' }
-    h.git(project, { 'add', '-f', 'lua/my/kept.lua' })
-    build_ok { '-C', project, 'build' }
-    assert.equal(
-      slurp(project .. '/.gitignore'),
-      table.concat({
-        '/dist/',
-        '',
-        '# Written by `nvl build`.',
-        '/lua/my/a.lua',
-        '/lua/my/b.lua',
-        '# End of `nvl build` outputs.',
-        '',
-      }, '\n')
-    )
-  end)
-
-  it('leaves .gitignore as it is while its block does not change', function()
-    local project = fixture { ['.gitignore'] = '/dist/\n\n\n/tmp', ['lua/my/init.lua'] = '' }
-    build_ok { '-C', project, 'build' }
-    assert.equal(slurp(project .. '/.gitignore'), '/dist/\n\n\n/tmp')
-  end)
-
-  it('deletes the ignored output of a script that is gone, and its ignore line', function()
-    local project = fixture {
-      ['.gitignore'] = '/dist/\n',
-      ['lua/my/a.build.lua'] = '--- @nvl ignore\nreturn {}',
-    }
-    build_ok { '-C', project, 'build' }
-    os.remove(project .. '/lua/my/a.build.lua')
-    assert.contains(build_ok { '-C', project, 'build' }, 'deleted lua/my/a.lua')
-    assert.is_nil(io.open(project .. '/lua/my/a.lua'))
     assert.equal(slurp(project .. '/.gitignore'), '/dist/\n')
   end)
 
@@ -139,8 +96,8 @@ describe('build scripts', function()
 
   it('run before every bundle, and are left out of it', function()
     local project = fixture {
-      ['lua/my/init.lua'] = "return require('my.const').n",
-      ['lua/my/const.build.lua'] = 'return { n = 7 }',
+      ['lua/my/init.lua'] = "return require('my.const').list[1]",
+      ['lua/my/const.build.lua'] = 'return { list = { 7 } }',
     }
     local out = project .. '-out/my.lua'
     local result = h.run_ok { '-C', project, 'bundle', 'my', '--out', out }
@@ -148,21 +105,16 @@ describe('build scripts', function()
     assert.equal(h.load_bundle(out)(), 7)
   end)
 
-  it('run on install, and install --frozen rewrites only the outputs git ignores', function()
+  it('run on install, and install --frozen fails on an output that nobody committed', function()
     local project = fixture {
       ['nvelope.json'] = vim.json.encode { name = 'my' },
-      ['lua/my/ignored.build.lua'] = '--- @nvl ignore\nreturn { n = 1 }',
       ['lua/my/kept.build.lua'] = 'return { n = 1 }',
     }
     h.git(project, { 'init', '-q' })
     h.install(project, {})
-    assert.contains(slurp(project .. '/lua/my/ignored.lua'), 'n = 1')
-
-    os.remove(project .. '/lua/my/ignored.lua')
+    assert.contains(slurp(project .. '/lua/my/kept.lua'), 'n = 1')
     h.install(project, { '--frozen' })
-    assert.contains(slurp(project .. '/lua/my/ignored.lua'), 'n = 1')
 
-    -- A clone lacks an output that nobody committed.
     os.remove(project .. '/lua/my/kept.lua')
     h.run_fail(
       { '-C', project, 'install', '--frozen' },
@@ -199,15 +151,15 @@ describe('build scripts', function()
         '  [10] = false,',
         '  has_rg = true,',
         '  list = {',
-        '    "a",',
-        '    "b",',
+        "    'a',",
+        "    'b',",
         '  },',
         '  n = 1.5,',
         '  nested = {',
         '    empty = {},',
-        '    x = "y",',
+        "    x = 'y',",
         '  },',
-        '  ["two words"] = 1,',
+        "  ['two words'] = 1,",
         '}',
         '-- stylua: ignore end',
         '',

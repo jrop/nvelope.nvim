@@ -213,7 +213,8 @@ end
 --- @return nvelope.types.Return
 function Reader:named_return()
   self:peek()
-  local label = self:take '^[%a_][%w_]*%??[ \t]*:' or self:take '^%.%.%.[ \t]*:?'
+  -- In `fun(): string? : Iterator over x`, the text after ` : ` is a description.
+  local label = self:take '^[%a_][%w_]*%??:' or self:take '^%.%.%.[ \t]*:?'
   return { name = label and label:match '^[%w_%.]+', type = self:union() }
 end
 

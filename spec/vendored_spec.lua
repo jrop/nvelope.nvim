@@ -58,7 +58,7 @@ local function package_files(name)
   }
 end
 
-describe('fs storage', function()
+describe('vendored files', function()
   it('stores each module once, and keeps identical code from two repos apart', function()
     local one, two = remote(), remote()
     one.commit(package_files 'one', 'v1.0.0')
@@ -151,7 +151,26 @@ describe('fs storage', function()
     assert.matches(stdout, '/dep/util%.lua:2: boom')
   end)
 
-  it('lowers each vendored module to Lua 5.1 and formats it, keeping its lines', function()
+  it('reports the line of the source file when the module starts with a shebang', function()
+    local dep = remote()
+    dep.commit({
+      ['lua/dep/init.lua'] = "#!/usr/bin/env lua\nreturn debug.getinfo(1, 'l').currentline\n",
+    }, 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    assert.equal(run_in(project, 'io.stdout:write(require "myplug.vendor.dep")'), '2')
+  end)
+
+  it('leaves a string alone, whatever it says', function()
+    local dep = remote()
+    local text = "'__nvelope_registry__.other'"
+    dep.commit({ ['lua/dep/init.lua'] = ('return %q\n'):format(text) }, 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    assert.equal(run_in(project, 'io.stdout:write(require "myplug.vendor.dep")'), text)
+  end)
+
+  it('lowers each vendored module to Lua 5.1, keeping its lines', function()
     local dep = remote()
     dep.commit({
       ['lua/dep/init.lua'] = 'local  t={n=1}\nt.n += 2\nerror(t.n ?? 0)\n',
@@ -159,10 +178,10 @@ describe('fs storage', function()
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
     install(project, { dep.url .. '@v1.0.0', 'dep' })
 
-    local file = registry_files(project)[1]
+    local file = assert(registry_files(project)[1])
     local text = slurp(project .. '/lua/myplug/vendor/' .. file)
     local lines = vim.split(text, '\n', { plain = true })
-    assert.contains(lines[1] or '', 'function(arg, ...) local t = { n = 1 }')
+    assert.contains(lines[1] or '', 'function(arg, ...) local  t={n=1}')
     assert.equal(lines[2], 'do local __nvl_object = t; __nvl_object.n = __nvl_object.n + (2) end')
     assert.contains(lines[3] or '', 'error((function(__nvl_value)')
     local stdout = run_in(
@@ -368,18 +387,19 @@ describe('fs storage', function()
     install(project, { dep.url .. '@v1.0.0', 'dep' })
     local dir = project .. '/lua/myplug/vendor/'
     local names = registry_files(project)
-    local edited = slurp(dir .. names[1])
-    local f = assert(io.open(dir .. names[1], 'ab'))
+    local first, second = assert(names[1]), assert(names[2])
+    local edited = slurp(dir .. first)
+    local f = assert(io.open(dir .. first, 'ab'))
     f:write '-- edited\n'
     f:close()
-    os.remove(dir .. names[2])
+    os.remove(dir .. second)
 
     local proc = cli { '-C', project, 'install' }
 
     assert.equal(proc.code, 0, proc.stderr)
     assert.contains(proc.stdout or '', 'restored dep')
     assert.deep_equal(registry_files(project), names)
-    assert.equal(slurp(dir .. names[1]), edited)
+    assert.equal(slurp(dir .. first), edited)
   end)
 
   it('needs no rebuild when every registry file matches its name', function()
@@ -448,7 +468,7 @@ describe('fs storage', function()
     assert.equal(stdout, 'ok')
   end)
 
-  it("flattens a dependency's own fs dependencies into the registry", function()
+  it("flattens a dependency's own dependencies into the registry", function()
     local inner = remote()
     inner.commit(package_files 'inner', 'v1.0.0')
     local outer_dir = fixture {
@@ -480,14 +500,30 @@ describe('fs storage', function()
     assert.equal(stdout, 'true')
   end)
 
-  it("splits a dependency's own bundled dependencies into the registry", function()
+  it("builds from source what a dependency's older lock records as a bundle", function()
     local inner = remote()
-    inner.commit(package_files 'inner', 'v1.0.0')
+    local commit = inner.commit(package_files 'inner', 'v1.0.0')
     local outer_dir = fixture {
       ['lua/outer/init.lua'] = 'return { inner = require "outer.vendor.inner" }\n',
-      ['nvelope.json'] = vim.json.encode { storage = 'bundle' },
+      ['lua/outer/vendor/inner.lua'] = 'return "the bundle that an older release wrote"\n',
+      ['nvelope.json'] = vim.json.encode {
+        dependencies = { inner = { repo = inner.url, ref = 'v1.0.0', entry = 'inner' } },
+      },
+      ['nvelope.lock.json'] = vim.json.encode {
+        lock_version = 1,
+        dependencies = {
+          inner = {
+            source = inner.url,
+            ref = 'v1.0.0',
+            kind = 'tag',
+            commit = commit,
+            built_with = '0.5.4',
+            entry = 'inner',
+            sha256 = string.rep('0', 64),
+          },
+        },
+      },
     }
-    install(outer_dir, { inner.url .. '@v1.0.0', 'inner' })
     local outer = remote(outer_dir)
     outer.commit({}, 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
@@ -786,25 +822,6 @@ describe('nvelope.local.json', function()
     assert.contains(
       proc.stderr or '',
       'nvelope.local.json sets storage; it may set only dependencies and dev_dependencies'
-    )
-  end)
-
-  it('fails in a project that stores bundles', function()
-    local dep = remote()
-    dep.commit(package_files 'dep', 'v1.0.0')
-    local project = fixture {
-      ['lua/myplug/init.lua'] = 'return {}\n',
-      ['nvelope.json'] = vim.json.encode { storage = 'bundle' },
-    }
-    install(project, { dep.url .. '@v1.0.0', 'dep' })
-    override(project, { dep = dep.url .. '@v1.0.0' })
-
-    local proc = cli { '-C', project, 'install' }
-
-    assert.equal(proc.code, 1, proc.stdout)
-    assert.contains(
-      proc.stderr or '',
-      'nvelope.local.json needs fs storage, but nvelope.json stores bundles'
     )
   end)
 

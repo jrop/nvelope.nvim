@@ -3,6 +3,7 @@ local describe, it, pending = Test.describe, Test.it, Test.pending
 local assert = Test.assert
 
 local M = require 'nvelope.parser'
+local check_coverage = require 'spec.parser.coverage'
 local lua51 = require 'spec.parser.lua51'
 if not lua51 then
   pending 'fuzzing with mutated project sources (Lua 5.1 is not installed)'
@@ -177,7 +178,7 @@ end
 
 describe('fuzzing with mutated project sources (FUZZ_SEED=' .. SEED .. ')', function()
   it(
-    'parses and analyzes every mutant without raising, and prints error-free trees back unchanged',
+    'parses and analyzes every mutant without raising, and holds every token of an error-free one',
     function()
       for source in mutants() do
         local ok, raised = pcall(M.parse, source)
@@ -185,7 +186,7 @@ describe('fuzzing with mutated project sources (FUZZ_SEED=' .. SEED .. ')', func
         local result = raised --[[@as ParseResult]]
         local analyzed, analysis = pcall(M.scope, result.ast)
         assert.ok(analyzed, ('scope raised %s on:\n%s'):format(tostring(analysis), source))
-        if #result.errors == 0 then assert.equal(M.stringify(result.ast), source) end
+        if #result.errors == 0 then check_coverage(result.ast, source) end
       end
     end
   )

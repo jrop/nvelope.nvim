@@ -71,7 +71,8 @@ local function dir_of(version) return vim.fs.joinpath(M.cache_dir(), version) en
 
 --- @param url string
 --- @param out? string the file to write, in place of returning the body
---- @return string? body, string? err
+--- @return_overload string
+--- @return_overload nil, string err
 local function curl(url, out)
   local cmd = { 'curl', '-fsSL', url }
   local token = os.getenv 'GITHUB_TOKEN'
@@ -87,7 +88,8 @@ local function curl(url, out)
 end
 
 --- Every release in one request: Neovim has fewer than 100.
---- @return nvelope.nvim.Release[]? releases, string? err
+--- @return_overload nvelope.nvim.Release[]
+--- @return_overload nil, string err
 local function fetch_releases()
   local url = (
     os.getenv 'NVL_NEOVIM_RELEASES'
@@ -102,7 +104,8 @@ local function fetch_releases()
 end
 
 --- @param version string
---- @return nvelope.nvim.Release? release, string? err why the releases could not be read
+--- @return_overload nvelope.nvim.Release
+--- @return_overload nil, string err why the releases could not be read
 local function find_release(version)
   local releases, err = fetch_releases()
   if not releases then return nil, err end

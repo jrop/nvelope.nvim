@@ -10,9 +10,9 @@ local M = require 'nvelope.parser'
 local function lint(source, rules)
   return vim.tbl_map(
     function(found)
-      return ('%s@%d:%d %s'):format(found.rule, found.node.line, found.node.column, found.message)
+      return ('%s@%d:%d %s'):format(found.code, found.line, found.column, found.message)
     end,
-    M.lint(M.parse(source).ast, rules)
+    M.lint('a.lua', M.parse(source).ast, rules)
   )
 end
 
@@ -88,10 +88,10 @@ describe('lint', function()
     })
   end)
 
-  it("reports globals that are neither LuaJIT's own nor in the caller's allowed list", function()
+  it("reports globals that are not in the caller's list", function()
     local source = 'print(x, bit.band(1, 2))\ny = vim.fn'
     assert.deep_equal(
-      lint(source, { globals = M.rules.undefined_global { allowed = { 'vim' } } }),
+      lint(source, { globals = M.rules.undefined_global { print = true, bit = true, vim = true } }),
       {
         "globals@1:7 'x' is not a known global",
         "globals@2:1 'y' is not a known global",

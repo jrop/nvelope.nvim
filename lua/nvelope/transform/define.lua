@@ -1,3 +1,4 @@
+local nodes = require 'nvelope.parser.nodes'
 local parser = require 'nvelope.parser'
 
 --- @type table<string, boolean>
@@ -13,20 +14,6 @@ local function indexes_or_calls(node)
   local operator = node
   return operator.arguments ~= nil
     or NEEDS_PARENS_ON_LEFT[operator.op --[[@as string]] or ''] == true
-end
-
---- @param node Node?
---- @return string?
-local function key_of(node)
-  if not node then return nil end
-  if node.kind == 'NameExpr' then return node.name.text end
-  if node.kind ~= 'OperatorExpr' then return nil end
-  local operator = node
-  if operator.op ~= '.' or operator.arguments then return nil end
-  local base = key_of(operator.left)
-  local field = operator.right
-  if not base or not field or field.kind ~= 'NameExpr' then return nil end
-  return base .. '.' .. field.name.text
 end
 
 --- @param tree nvelope.transform.Tree
@@ -52,8 +39,8 @@ end
 local function inside_longer_key(tree, node)
   local define = tree.build.define
   local parent = tree:parent(node)
-  while parent and key_of(parent) and (parent --[[@as OperatorExpr]]).left == node do
-    if define[key_of(parent) or ''] then return true end
+  while parent and nodes.dotted(parent) and (parent --[[@as OperatorExpr]]).left == node do
+    if define[nodes.dotted(parent) or ''] then return true end
     node, parent = parent, tree:parent(parent)
   end
   return false
@@ -69,14 +56,12 @@ end
 
 --- @param tree nvelope.transform.Tree
 --- @param node Node
---- @param declared table<string, boolean>
 --- @return string?
-local function replacement(tree, node, declared)
-  local key = key_of(node)
-  if not key then return nil end
-  local value = tree.build.define[key]
+local function replacement(tree, node)
+  local key, root = nodes.dotted(node)
+  local value = key and tree.build.define[key]
   if not value then return nil end
-  if declared[key:match '^[^.]+'] then return nil end
+  if tree:requires().scope.binding_of[root] then return nil end
   if is_field_or_label_name(tree, node) or inside_longer_key(tree, node) then return nil end
 
   if tree:is_assignment_target(node) then
@@ -86,38 +71,16 @@ local function replacement(tree, node, declared)
   return value
 end
 
---- @param chunk Chunk
---- @return table<string, boolean>
-local function names_declared_anywhere(chunk)
-  local declared = {}
-  --- @param names NameExpr[]
-  local function declare(names)
-    for _, name in ipairs(names) do
-      declared[name.name.text] = true
-    end
-  end
-  parser.visit(chunk, {
-    LocalStmt = function(node) declare(node.names) end,
-    LocalFunctionStmt = function(node) declare { node.name } end,
-    FunctionBody = function(node) declare(node.params) end,
-    ArrowFunctionExpr = function(node) declare(node.params) end,
-    NumericForStmt = function(node) declare { node.name } end,
-    GenericForStmt = function(node) declare(node.names) end,
-  })
-  return declared
-end
-
 --- @param tree nvelope.transform.Tree
 --- @return nvelope.transform.Tree
 return function(tree)
   if not next(tree.build.define) then return tree end
-  local declared = names_declared_anywhere(tree.chunk)
 
   --- @type nvelope.transform.Replacement[]
   local replacements = {}
   --- @param node Node
   local function consider(node)
-    local text = replacement(tree, node, declared)
+    local text = replacement(tree, node)
     if text then replacements[#replacements + 1] = { node = node, text = text } end
   end
   parser.visit(tree.chunk, { NameExpr = consider, OperatorExpr = consider })

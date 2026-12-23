@@ -133,7 +133,6 @@ local function requote(text)
   local _, doubles = content:gsub('"', '')
   local quote = singles > doubles and '"' or "'"
   local escaped = content:gsub('\\?[%z\1-\255]', function(char)
-    --- @cast char string
     if char == quote then return '\\' .. quote end
     local escaped_quote = char:match '^\\(["\'])$'
     if escaped_quote and escaped_quote ~= quote then return escaped_quote end

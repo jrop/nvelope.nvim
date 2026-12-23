@@ -1,12 +1,13 @@
 --- Dependency vendoring: every dependency is a git repository built from
---- source into `lua/<name>/vendor/`, as registry files (`fs` storage, the
---- default) or as one bundle, and the manifest and lock record what was asked
---- for and what it resolved to.
+--- source into `lua/<name>/vendor/`, as one registry file per module, and the
+--- manifest and lock record what was asked for and what it resolved to.
 local build = require 'nvelope.build'
 local bundle = require 'nvelope.bundle'
 local files = require 'nvelope.files'
 local git = require 'nvelope.git'
+local linked_text = require 'nvelope.linked_text'
 local registry = require 'nvelope.registry'
+local sorted_keys = require 'nvelope.sorted_keys'
 local types = require 'nvelope.checks'
 local version = require 'nvelope.version'
 local virtual = require 'nvelope.virtual'
@@ -19,26 +20,14 @@ local LOCAL_MANIFEST = 'nvelope.local.json'
 
 -- nvelope was named nvim-bundle, and so were these files. A tag made before
 -- the rename keeps the old names forever, so a dependency's checkout is read
--- under either. The project being worked on is renamed once, by `migrate`.
+-- under either.
 --- @type table<string, string>
 local LEGACY = { [MANIFEST] = 'nvim-bundle.json', [LOCK] = 'nvim-bundle.lock.json' }
 local LOCK_VERSION = 1
 
--- A diagnostic inside a vendored file cannot be fixed in the consuming
--- project: the file is generated, and `install` would overwrite an edit. So
--- every vendored file silences its own diagnostics. Code that calls into it is
--- still checked against its types, which the comment does not hide.
-local VENDORED_HEADER = '---@diagnostic disable\n'
-
 --- @param msg string
 --- @return never
 local function die(msg) error('nvl: ' .. msg, 0) end
-
---- How a project vendors every dependency: `fs`, one file per module in a
---- folder of `vendor/` named after its repository, or `bundle`, one
---- self-contained file per dependency. A manifest that names neither stores
---- `fs`. In the lock, an entry without it is a bundle.
---- @alias nvelope.deps.Storage 'bundle'|'fs'
 
 --- The object form of a manifest entry. It is exact, because a misspelled
 --- setting would otherwise be dropped and the dependency built without it.
@@ -53,7 +42,6 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- user keeps in the file.
 --- @class nvelope.deps.Manifest
 --- @field name? string
---- @field storage? nvelope.deps.Storage
 --- @field dependencies table<string, nvelope.deps.ManifestDependency>
 --- @field dev_dependencies table<string, nvelope.deps.ManifestDependency>
 
@@ -62,7 +50,7 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- @field source string
 --- @field ref string
 --- @field commit string
---- @field storage? nvelope.deps.Storage
+--- @field storage? 'fs' in a lock that an older release wrote
 
 --- What one dependency resolved to. The lock is written by nvelope, so an
 --- unknown key means the file was edited or comes from another version.
@@ -72,9 +60,9 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- @field kind nvelope.git.RefKind
 --- @field commit string
 --- @field built_with string
---- @field storage? nvelope.deps.Storage
---- @field sha256? string
---- @field files? table<string, string> each file `fs` storage wrote, relative to the project, and its sha256
+--- @field storage? 'fs' always written, because nvl 0.7 and older read an entry without it as a bundle
+--- @field sha256? string in a lock whose release vendored each dependency as one bundle
+--- @field files? table<string, string> each vendored file, relative to the project, and its sha256; nil beside `sha256`
 --- @field dependencies? table<string, nvelope.deps.LockedDependency> the dependencies this one brings with it, keyed by their alias path below it, such as `inner/leaf`
 
 --- The version is checked, so a lock in a format this release does not know
@@ -119,7 +107,6 @@ end
 --- @field ref? string a tag, branch, or commit; nil until the newest tag is chosen
 --- @field kind? nvelope.git.RefKind what `ref` names, once resolved
 --- @field dev? boolean listed under `dev_dependencies`
---- @field storage? 'fs' the project's storage; nil for a bundle
 
 --- A dependency whose ref and kind are known, which is what building and
 --- comparing need.
@@ -173,12 +160,6 @@ local function parse(entry)
   }
 end
 
---- A project stores every dependency one way, `fs` unless its manifest says
---- `bundle`.
---- @param manifest nvelope.deps.Manifest
---- @return 'fs'?
-local function storage(manifest) return manifest.storage ~= 'bundle' and 'fs' or nil end
-
 --- Both manifest sections as one table, because every command treats a dev
 --- dependency like any other; only a build of the project tells them apart.
 --- @param manifest nvelope.deps.Manifest
@@ -191,9 +172,6 @@ local function dependencies(manifest)
   for alias, entry in pairs(manifest.dev_dependencies) do
     deps[alias] = parse(entry)
     deps[alias].dev = true
-  end
-  for _, dep in pairs(deps) do
-    dep.storage = storage(manifest)
   end
   return deps
 end
@@ -229,8 +207,8 @@ local function manifest_entry(dep)
 end
 
 --- A lock entry still describes a dependency when it records the same source,
---- ref, build settings, and storage. A dependency with no ref pins nothing
---- yet, so it never matches.
+--- ref, and build settings, and the files it wrote. A dependency with no ref
+--- pins nothing yet, so it never matches.
 --- @param dep nvelope.deps.Dependency
 --- @param entry nvelope.deps.LockEntry
 --- @return boolean
@@ -238,7 +216,7 @@ local function locked(dep, entry)
   return dep.ref ~= nil
     and entry.source == dep.url
     and entry.ref == dep.ref
-    and entry.storage == dep.storage
+    and entry.files ~= nil
     and vim.deep_equal(settings(entry), settings(dep))
 end
 
@@ -262,16 +240,6 @@ local function resolve(dep, entry)
   return dep --[[@as nvelope.deps.Resolved]]
 end
 
---- Commands walk dependencies in sorted order, so their output and the order
---- of their writes never depend on table iteration.
---- @param t table<string, any>
---- @return string[]
-local function sorted_keys(t)
-  local keys = vim.tbl_keys(t)
-  table.sort(keys)
-  return keys
-end
-
 --- A project's files are in `dir`, or in the cwd when `dir` is nil, so that
 --- messages about the cwd's project name its files as the user sees them.
 --- @param dir string?
@@ -285,9 +253,9 @@ local function in_project(dir, file) return dir and dir .. '/' .. file or file e
 --- @param file string MANIFEST or LOCK
 --- @return string
 local function project_file(dir, file)
-  local path, legacy = in_project(dir, file), in_project(dir, LEGACY[file])
+  if not dir then return file end
+  local path, legacy = in_project(dir, file), in_project(dir, assert(LEGACY[file]))
   if vim.uv.fs_stat(path) or not vim.uv.fs_stat(legacy) then return path end
-  if not dir then die(('found %s; run `nvl migrate` to rename it'):format(legacy)) end
   return legacy
 end
 
@@ -364,16 +332,6 @@ end
 
 --- @alias nvelope.deps.Overrides table<string, nvelope.deps.Dependency> each replacement, by the canonical URL of the repo it replaces
 
---- A bundle is checked by the sha256 of its file, and `fs` storage by the
---- sha256 of each file it writes, so an entry records the one its storage
---- needs.
---- @param entry nvelope.deps.LockEntry
---- @return boolean
-local function has_its_check(entry)
-  if entry.storage == 'fs' then return entry.files ~= nil and entry.sha256 == nil end
-  return entry.sha256 ~= nil and entry.files == nil
-end
-
 --- A missing lock is valid, as a missing manifest is.
 --- @param content string?
 --- @param path string
@@ -383,11 +341,6 @@ local function check_lock(content, path)
   if type(lock) == 'table' then lock.dependencies = lock.dependencies or {} end
   rethrow(pcall(types.check, lock, 'nvelope.deps.Lock', path))
   --- @cast lock nvelope.deps.Lock
-  for alias, entry in pairs(lock.dependencies) do
-    if not has_its_check(entry) then
-      die(('%s: %s: A bundle records sha256, and fs storage records files'):format(path, alias))
-    end
-  end
   return lock
 end
 
@@ -398,7 +351,7 @@ local function read_lock(dir)
   return check_lock(files.read(path), path)
 end
 
---- The files that the `fs` dependencies `aliases` hold, as their lock entries
+--- The files that the dependencies `aliases` hold, as their lock entries
 --- record them, relative to the project directory.
 --- @param lock nvelope.deps.Lock
 --- @param aliases string[]
@@ -450,15 +403,11 @@ local function read_overrides(manifest)
         )
       end
       local original, replacement = parse(base), parse(entry)
-      for key, value in pairs(settings(original)) do
-        replacement[key] = replacement[key] or value
-      end
-      replacement.storage = 'fs'
+      replacement.entry = replacement.entry or original.entry
+      replacement.root = replacement.root or original.root
+      replacement.exclude = replacement.exclude or original.exclude
       replacements[canonical_url(original.url)] = replacement
     end
-  end
-  if next(replacements) and not storage(manifest) then
-    die(('%s needs fs storage, but %s stores bundles'):format(LOCAL_MANIFEST, MANIFEST))
   end
   return replacements
 end
@@ -503,7 +452,7 @@ end
 --- @return string
 local function vendored_path(name, alias) return ('lua/%s/vendor/%s.lua'):format(name, alias) end
 
---- The registry of project `name`: the directory that `fs` storage writes
+--- The registry of project `name`: the directory that `install` writes
 --- into, and the module path its requires start with. It is `vendor/` itself,
 --- because every registry file lives in a folder named after its repository,
 --- and a shim is a file named after its alias, so neither can take the
@@ -548,16 +497,15 @@ end
 
 --- A project vendors its dev dependencies only for developing it, so no build
 --- of the project includes them. This returns them as excludes for a build of
---- the project in `dir` (the cwd when nil) from `root`.
+--- the cwd's project from `root`.
 --- @param root string the build's source root
---- @param dir string? the project directory, which holds its manifest
 --- @return string[]
-function M.dev_excludes(root, dir)
-  local manifest = read_manifest(dir)
+function M.dev_excludes(root)
+  local manifest = read_manifest()
   -- Returning before the name is inferred keeps a project without dev
   -- dependencies buildable when its name is ambiguous.
   if not next(manifest.dev_dependencies) then return {} end
-  return excludes_below(root, dir, dev_only(module_name(manifest, dir), manifest, read_lock(dir)))
+  return excludes_below(root, nil, dev_only(module_name(manifest), manifest, read_lock()))
 end
 
 --- Where a project with module root `name` lists the files git ignores.
@@ -588,7 +536,7 @@ local function save_project(project)
   project.lock.lock_version = LOCK_VERSION
   -- Most projects have no dev dependencies, so their manifest keeps no empty
   -- section for them.
-  local manifest = vim.deepcopy(project.manifest)
+  local manifest = vim.deepcopy(project.manifest) --[[@as table<string, any>]]
   if not next(manifest.dev_dependencies) then manifest.dev_dependencies = nil end
   files.write_json(MANIFEST, manifest)
   files.write_json(LOCK, project.lock)
@@ -596,8 +544,8 @@ local function save_project(project)
 end
 
 --- Every file a project in `dir` vendors, as excludes for a build from
---- `root`: each dependency's vendored file and every `fs` file its lock
---- records. `fs` storage builds those dependencies on their own instead.
+--- `root`: each dependency's vendored file and every file its lock records.
+--- Those dependencies are built on their own instead.
 --- @param root string
 --- @param dir string
 --- @param manifest nvelope.deps.Manifest
@@ -618,68 +566,18 @@ end
 --- @param node nvelope.deps.LockedDependency|nvelope.deps.LockEntry
 --- @param below table<string, nvelope.deps.LockedDependency>?
 local function add_subtree(tree, alias, node, below)
-  tree[alias] =
-    { source = node.source, ref = node.ref, commit = node.commit, storage = node.storage }
+  tree[alias] = { source = node.source, ref = node.ref, commit = node.commit }
   for path, sub in pairs(below or {}) do
     tree[alias .. '/' .. path] = sub
   end
 end
 
---- Check out `ref` and build it exactly as `nvl bundle` would in that
---- checkout, with the consumer's settings as its arguments. Of the
---- dependency's own `nvelope.json`, only its dev dependencies are read for
---- the build, so any Lua repository can be vendored; its runtime dependencies
---- and their lock entries are read only to record what the bundle holds.
---- Returns the vendored file's content, the alias (`alias`, else the entry's
---- package, else the root's one package), the commit that was built, and the
---- dependencies it brings, by alias path.
---- @param dep nvelope.deps.Dependency
---- @param kind nvelope.git.RefKind
---- @param ref string
---- @param alias string?
---- @return string content, string alias, string commit, table<string, nvelope.deps.LockedDependency> tree
-local function build_from_source(dep, kind, ref, alias)
-  local checkout = vim.fn.tempname()
-  local out = checkout .. '.bundle.lua'
-  -- The checkout and output are removed whether or not the build succeeds.
-  local ok, built = pcall(function()
-    local commit = git.checkout(dep.url, kind, ref, checkout)
-    local root = checkout .. '/' .. (dep.root or bundle.DEFAULT_ROOT)
-    local exclude = vim.list_extend(M.dev_excludes(root, checkout), dep.exclude or {})
-    local tree = {}
-    if vim.uv.fs_stat(project_file(checkout, MANIFEST)) then
-      local lock = read_lock(checkout)
-      for _, name in ipairs(sorted_keys(read_manifest(checkout).dependencies)) do
-        local entry = lock.dependencies[name]
-        if entry then add_subtree(tree, name, entry, entry.dependencies) end
-      end
-    end
-    bundle.bundle {
-      entry = dep.entry,
-      root = root,
-      exclude = exclude,
-      out = out,
-      salt = canonical_url(dep.url),
-    }
-    local name = alias
-      or dep.entry and dep.entry:match '^[^.]+'
-      or bundle.package_name(root, 'pass an entry or --as')
-    -- build either wrote `out` or raised, so the file is there to read.
-    local bundle = files.read(out) --[[@as string]]
-    return { content = VENDORED_HEADER .. bundle, alias = name, commit = commit, tree = tree }
-  end)
-  vim.fn.delete(checkout, 'rf')
-  vim.fn.delete(out)
-  if not ok then error(built, 0) end
-  return built.content, built.alias, built.commit, built.tree
-end
-
 local WORKTREE_COMMIT = 'worktree'
 
---- @type fun(dep: nvelope.deps.Dependency, dir: string, commit: string, alias: string?, overrides: nvelope.deps.Overrides): nvelope.deps.FsBuild
-local link_fs
+--- @type fun(dep: nvelope.deps.Dependency, dir: string, commit: string, alias: string?, overrides: nvelope.deps.Overrides): nvelope.deps.Build
+local link
 
---- @class nvelope.deps.FsBuild
+--- @class nvelope.deps.Build
 --- @field modules table<string, nvelope.registry.Module> registry name -> module
 --- @field main string the registry name the shim returns: the entry, else a table of loaders
 --- @field commit string
@@ -691,13 +589,13 @@ local link_fs
 --- @param ref string
 --- @param alias string?
 --- @param overrides nvelope.deps.Overrides
---- @return nvelope.deps.FsBuild
-local function build_fs(dep, kind, ref, alias, overrides)
+--- @return nvelope.deps.Build
+local function build_ref(dep, kind, ref, alias, overrides)
   local checkout = vim.fn.tempname()
   -- The checkout is removed whether or not the build succeeds.
   local ok, built = pcall(
     function()
-      return link_fs(dep, checkout, git.checkout(dep.url, kind, ref, checkout), alias, overrides)
+      return link(dep, checkout, git.checkout(dep.url, kind, ref, checkout), alias, overrides)
     end
   )
   vim.fn.delete(checkout, 'rf')
@@ -708,11 +606,11 @@ end
 --- @param dep nvelope.deps.Dependency
 --- @param alias string
 --- @param overrides nvelope.deps.Overrides
---- @return nvelope.deps.FsBuild
+--- @return nvelope.deps.Build
 local function build_override(dep, alias, overrides)
   if dep.ref then
     local resolved = resolve(dep)
-    return build_fs(dep, resolved.kind, resolved.ref, alias, overrides)
+    return build_ref(dep, resolved.kind, resolved.ref, alias, overrides)
   end
   local dir = vim.fn.fnamemodify(dep.url, ':p')
   if vim.fn.isdirectory(dir) == 0 then
@@ -724,31 +622,30 @@ local function build_override(dep, alias, overrides)
       )
     )
   end
-  return link_fs(dep, dir, WORKTREE_COMMIT, alias, overrides)
+  return link(dep, dir, WORKTREE_COMMIT, alias, overrides)
 end
 
 --- A dependency's own `nvelope.json` is authoritative for what it vendors:
 --- each of its runtime dependencies is built from source at the commit its
---- lock records, also as `fs`, and its vendored copies are left out of its
---- build. Its `require '<name>.vendor.<alias>'` then links to the modules
---- just built, so a library vendored by two dependencies is one set of
---- modules. A dependency without a manifest is linked from its files as they
+--- lock records, and its vendored copies are left out of its build. Its
+--- `require '<name>.vendor.<alias>'` then links to the modules just built, so
+--- a library vendored by two dependencies is one set of modules. A dependency without a manifest is linked from its files as they
 --- are.
 --- @param dep nvelope.deps.Dependency
 --- @param dir string the dependency's files
 --- @param commit string what `dir` holds, which names its registry folder
 --- @param alias string?
 --- @param overrides nvelope.deps.Overrides
---- @return nvelope.deps.FsBuild
-function link_fs(dep, dir, commit, alias, overrides)
+--- @return nvelope.deps.Build
+function link(dep, dir, commit, alias, overrides)
   local root = dir .. '/' .. (dep.root or bundle.DEFAULT_ROOT)
   local modules, extern, tree = {}, {}, {}
   local exclude = vim.deepcopy(dep.exclude or {})
   if vim.uv.fs_stat(project_file(dir, MANIFEST)) then
     local manifest, lock = read_manifest(dir), read_lock(dir)
     vim.list_extend(exclude, vendored_excludes(root, dir, manifest))
-    for _, name in ipairs(sorted_keys(manifest.dependencies)) do
-      local sub = parse(manifest.dependencies[name])
+    for name, listed in vim.spairs(manifest.dependencies) do
+      local sub = parse(listed)
       local replacement = overrides[canonical_url(sub.url)]
       local locked_entry = lock.dependencies[name]
       local sub_built, sub_ref
@@ -757,13 +654,13 @@ function link_fs(dep, dir, commit, alias, overrides)
           build_override(replacement, name, overrides), replacement.ref or WORKTREE_COMMIT
       elseif locked_entry then
         sub_built, sub_ref =
-          build_fs(sub, 'rev', locked_entry.commit, name, overrides), locked_entry.ref
+          build_ref(sub, 'rev', locked_entry.commit, name, overrides), locked_entry.ref
       else
         local resolved = resolve(sub)
         sub_built, sub_ref =
-          build_fs(sub, resolved.kind, resolved.ref, name, overrides), resolved.ref
+          build_ref(sub, resolved.kind, resolved.ref, name, overrides), resolved.ref
       end
-      local node = { source = sub.url, ref = sub_ref, commit = sub_built.commit, storage = 'fs' }
+      local node = { source = sub.url, ref = sub_ref, commit = sub_built.commit }
       add_subtree(tree, name, node, sub_built.tree)
       modules = vim.tbl_extend('force', modules, sub_built.modules)
       extern[('%s.vendor.%s'):format(module_name(manifest, dir), name)] = sub_built.main
@@ -803,23 +700,24 @@ function link_fs(dep, dir, commit, alias, overrides)
   }
 end
 
---- What `fs` storage writes for `built` in project `name`: each file's
+--- What `install` writes for `built` in project `name`: each file's
 --- content, by its path relative to the project, i.e. the shim and every
 --- registry file the shim reaches.
 --- @param name string
---- @param built nvelope.deps.FsBuild
+--- @param built nvelope.deps.Build
 --- @return table<string, string>
-local function fs_layout(name, built)
+local function vendored_layout(name, built)
   local registry_dir, prefix = registry_of(name)
-  local contents =
-    { [vendored_path(name, built.alias)] = registry.shim(prefix, built.modules[built.main]) }
+  local contents = {
+    [vendored_path(name, built.alias)] = registry.shim(prefix, assert(built.modules[built.main])),
+  }
   local pending = { built.main }
   while #pending > 0 do
-    local module = built.modules[table.remove(pending)]
+    local module = assert(built.modules[table.remove(pending)])
     local file = registry_dir .. '/' .. module.path
     if not contents[file] then
       contents[file] = registry.render(module, prefix)
-      vim.list_extend(pending, registry.refs(module.text, registry.PLACEHOLDER))
+      vim.list_extend(pending, linked_text.keys(module.text))
     end
   end
   return contents
@@ -839,10 +737,10 @@ local function write_all(contents)
   end
 end
 
---- Whether every file an `fs` lock entry records still has its locked hash.
+--- Whether every file a lock entry records still has its locked hash.
 --- @param locked table<string, string> path -> sha256
 --- @return boolean
-local function fs_intact(locked)
+local function intact(locked)
   for path, sha256 in pairs(locked) do
     local content = files.read(path)
     if not content or vim.fn.sha256(content) ~= sha256 then return false end
@@ -913,11 +811,11 @@ end
 --- @param project nvelope.deps.Project
 --- @return string[] sorted
 local function overridden_aliases(project)
-  local deps = dependencies(project.manifest)
-  return vim.tbl_filter(
-    function(alias) return project.overrides[canonical_url(deps[alias].url)] ~= nil end,
-    sorted_keys(deps)
-  )
+  local aliases = {}
+  for alias, dep in vim.spairs(dependencies(project.manifest)) do
+    if project.overrides[canonical_url(dep.url)] then aliases[#aliases + 1] = alias end
+  end
+  return aliases
 end
 
 --- The aliases that the cwd's `nvelope.local.json` overrides, sorted.
@@ -954,9 +852,9 @@ end
 local function write_dev_files(project)
   local written = {}
   local contents = virtual.dev_files(project_name(project))
-  for _, path in ipairs(sorted_keys(contents)) do
-    if files.read(path) ~= contents[path] then
-      files.write(path, contents[path])
+  for path, content in vim.spairs(contents) do
+    if files.read(path) ~= content then
+      files.write(path, content)
       written[#written + 1] = path:match '([^/]+)%.lua$'
     end
   end
@@ -977,13 +875,13 @@ end
 local function finish_vendor_change(project)
   local deps = dependencies(project.manifest)
   local written, aliases = {}, {}
-  for _, alias in ipairs(sorted_keys(deps)) do
-    local dep, entry = deps[alias], project.lock.dependencies[alias]
+  for alias, dep in vim.spairs(deps) do
+    local entry = project.lock.dependencies[alias]
     if affected_by_override(project, dep, entry) then
       local replacement = project.overrides[canonical_url(dep.url)]
       local built = replacement and build_override(replacement, alias, project.overrides)
-        or build_fs(dep, 'rev', entry.commit, alias, project.overrides)
-      local contents = fs_layout(project_name(project), built)
+        or build_ref(dep, 'rev', assert(entry).commit, alias, project.overrides)
+      local contents = vendored_layout(project_name(project), built)
       write_all(contents)
       for path in pairs(contents) do
         written[path] = true
@@ -1003,47 +901,30 @@ end
 --- @param dep nvelope.deps.Dependency
 --- @param alias string? overrides the package name as the file name
 --- @param force boolean?
---- @param commit string? build this commit of the resolved ref, not its tip
 --- @return string alias, string path
-local function add(project, dep, alias, force, commit)
+local function add(project, dep, alias, force)
   local resolved = resolve(dep, alias and project.lock.dependencies[alias])
-  local kind, ref = resolved.kind, resolved.ref
-  if commit then
-    kind, ref = 'rev', commit
-  end
   local name = project_name(project)
-  --- @type fun(path: string)
-  local write
-  local commit, sha256, fs_files, tree
-  if dep.storage == 'fs' then
-    local built = build_fs(dep, kind, ref, alias, {})
-    local contents = fs_layout(name, built)
-    alias, commit, tree, fs_files = built.alias, built.commit, built.tree, hashes(contents)
-    write = function() write_all(contents) end
-  else
-    local content
-    content, alias, commit, tree = build_from_source(dep, kind, ref, alias)
-    sha256 = vim.fn.sha256(content)
-    write = function(path) files.write(path, content) end
-  end
+  local built = build_ref(dep, resolved.kind, resolved.ref, alias, {})
+  local contents = vendored_layout(name, built)
+  alias = built.alias
 
   local path = vendored_path(name, alias)
   if not force and not project.lock.dependencies[alias] and files.read(path) then
     die(('%s exists but is not in the lock; move it, pass --as, or pass --force'):format(path))
   end
-  write(path)
+  write_all(contents)
 
   record(project.manifest, alias, manifest_entry(dep), dep.dev)
   project.lock.dependencies[alias] = {
     source = dep.url,
     ref = resolved.ref,
     kind = resolved.kind,
-    commit = commit,
+    commit = built.commit,
     built_with = version,
-    storage = dep.storage,
-    sha256 = sha256,
-    files = fs_files,
-    dependencies = next(tree) and tree or nil,
+    storage = 'fs',
+    files = hashes(contents),
+    dependencies = next(built.tree) and built.tree or nil,
     entry = dep.entry,
     root = dep.root,
     exclude = dep.exclude,
@@ -1058,22 +939,13 @@ end
 --- @param dep nvelope.deps.Dependency
 --- @param alias string
 --- @param entry nvelope.deps.LockEntry updated to witness this build when `record`
---- @param path string
 --- @param name string the project's module root
 --- @param record boolean
-local function restore(dep, alias, entry, path, name, record)
-  if entry.files then
-    local contents = fs_layout(name, build_fs(dep, 'rev', entry.commit, alias, {}))
-    write_all(contents)
-    if record then
-      entry.files, entry.built_with = hashes(contents), version
-    end
-    return
-  end
-  local content = build_from_source(dep, 'rev', entry.commit, alias)
-  files.write(path, content)
+local function restore(dep, alias, entry, name, record)
+  local contents = vendored_layout(name, build_ref(dep, 'rev', entry.commit, alias, {}))
+  write_all(contents)
   if record then
-    entry.sha256, entry.built_with = vim.fn.sha256(content), version
+    entry.files, entry.built_with = hashes(contents), version
   end
 end
 
@@ -1089,50 +961,9 @@ function M.install(spec, opts)
   local project = load_project()
   local dep = parse(spec)
   dep.entry, dep.root, dep.exclude, dep.dev = opts.entry, opts.root, opts.exclude, opts.dev
-  dep.storage = storage(project.manifest)
   local alias, path = add(project, dep, opts.as, opts.force)
   finish_vendor_change(project)
   return alias, path
-end
-
---- Move a project from nvim-bundle, nvelope's former name: rename its files,
---- then rebuild each locked dependency at its locked commit, because the files
---- nvim-bundle generated name a loader and registry that nvelope does not
---- link. Returns one line per change, then one per line of a tracked file that
---- still names nvim-bundle, which only its author can rewrite.
---- @return string[]
-function M.migrate()
-  local changes = {}
-  for _, file in ipairs { MANIFEST, LOCK } do
-    if vim.uv.fs_stat(LEGACY[file]) and not vim.uv.fs_stat(file) then
-      git.move(LEGACY[file], file)
-      changes[#changes + 1] = ('renamed %s to %s'):format(LEGACY[file], file)
-    end
-  end
-
-  local project = load_project()
-  local deps = dependencies(project.manifest)
-  for _, alias in ipairs(sorted_keys(project.lock.dependencies)) do
-    local entry = project.lock.dependencies[alias]
-    if deps[alias] and locked(deps[alias], entry) then
-      add(project, deps[alias], alias, false, entry.commit)
-      changes[#changes + 1] = 'rebuilt ' .. alias
-    end
-  end
-  finish_vendor_change(project)
-
-  local mise = files.read 'mise.toml'
-  local pin = ('"github:jrop/nvelope.nvim" = "%s"'):format(version)
-  local repinned, count = (mise or ''):gsub('"github:jrop/nvim%-bundle"%s*=%s*"[^"\n]*"', pin)
-  if count > 0 then
-    files.write('mise.toml', repinned)
-    changes[#changes + 1] = ('pinned nvelope %s in mise.toml'):format(version)
-  end
-
-  for _, line in ipairs(git.grep('nvim-bundle', registry_of(project_name(project)))) do
-    changes[#changes + 1] = 'still mentions nvim-bundle: ' .. line
-  end
-  return changes
 end
 
 --- @param alias string
@@ -1220,7 +1051,7 @@ function M.update(alias)
   local changes = {}
   for _, name in ipairs(alias and { alias } or sorted_keys(deps)) do
     local entry = project.lock.dependencies[name]
-    local dep = resolve(deps[name], entry)
+    local dep = resolve(assert(deps[name]), entry)
     local move = newer(dep, entry)
     if move then
       dep.ref = move.ref
@@ -1240,9 +1071,9 @@ function M.outdated()
   local project = load_project()
   local deps = dependencies(project.manifest)
   local lines = {}
-  for _, alias in ipairs(sorted_keys(deps)) do
+  for alias, listed in vim.spairs(deps) do
     local entry = project.lock.dependencies[alias]
-    local dep = resolve(deps[alias], entry)
+    local dep = resolve(listed, entry)
     local move = newer(dep, entry)
     if dep.kind == 'rev' then
       lines[#lines + 1] = ('%s is pinned to %s'):format(alias, short(dep.ref))
@@ -1273,8 +1104,6 @@ end
 --- The tree of vendored dependencies, read from the lock alone, one line per
 --- dependency, as `npm ls` prints it. A dependency whose files another one
 --- already holds is labeled `deduped`, and its children are not repeated.
---- Only `fs` storage shares files, and only when every dependency above it is
---- `fs` as well, because a bundle carries its own copy of what it vendors.
 --- @return string[]
 function M.ls()
   local project = load_project()
@@ -1284,8 +1113,7 @@ function M.ls()
   --- @param nodes table<string, nvelope.deps.LockedDependency> alias path -> dependency
   --- @param path string the parent's alias path, or '' for the project
   --- @param indent string
-  --- @param shared boolean whether the parent's files are the project's own
-  local function print_level(nodes, path, indent, shared)
+  local function print_level(nodes, path, indent)
     local aliases = {}
     for key in pairs(nodes) do
       local alias = key:sub(#path + 1)
@@ -1293,12 +1121,11 @@ function M.ls()
     end
     table.sort(aliases)
     for i, alias in ipairs(aliases) do
-      local node = nodes[path .. alias]
+      local node = assert(nodes[path .. alias])
       local last = i == #aliases
       local key = canonical_url(node.source) .. '@' .. node.commit
-      local fs = shared and node.storage == 'fs'
-      local deduped = fs and seen[key]
-      if fs then seen[key] = true end
+      local deduped = seen[key]
+      seen[key] = true
       local missing = path == '' and not is_vendored(project, alias)
       lines[#lines + 1] = ('%s%s %s@%s%s%s%s'):format(
         indent,
@@ -1310,7 +1137,7 @@ function M.ls()
         project.overrides[canonical_url(node.source)] and ' (local)' or ''
       )
       if not deduped then
-        print_level(nodes, path .. alias .. '/', indent .. (last and '    ' or '│   '), fs)
+        print_level(nodes, path .. alias .. '/', indent .. (last and '    ' or '│   '))
       end
     end
   end
@@ -1319,22 +1146,11 @@ function M.ls()
   for alias, entry in pairs(project.lock.dependencies) do
     add_subtree(nodes, alias, entry, entry.dependencies)
   end
-  print_level(nodes, '', '', true)
+  print_level(nodes, '', '')
   return lines
 end
 
 --- @alias nvelope.deps.SyncAction 'resolve' | 'restore' | 'remove'
-
---- Whether the vendored files of `alias` still match its lock entry.
---- @param name string
---- @param alias string
---- @param entry nvelope.deps.LockEntry
---- @return boolean
-local function intact(name, alias, entry)
-  if entry.files then return fs_intact(entry.files) end
-  local current = files.read(vendored_path(name, alias))
-  return current ~= nil and vim.fn.sha256(current) == entry.sha256
-end
 
 --- Decide what each dependency needs before touching anything, so a frozen
 --- run can report the whole plan and leave every file as it was.
@@ -1343,14 +1159,11 @@ end
 --- @return { action: nvelope.deps.SyncAction, alias: string }[]
 local function plan_sync(project, deps)
   local plan = {}
-  for _, alias in ipairs(sorted_keys(deps)) do
+  for alias, dep in vim.spairs(deps) do
     local entry = project.lock.dependencies[alias]
-    if not entry or not locked(deps[alias], entry) then
+    if not entry or not locked(dep, entry) then
       plan[#plan + 1] = { action = 'resolve', alias = alias }
-    elseif
-      not affected_by_override(project, deps[alias], entry)
-      and not intact(project_name(project), alias, entry)
-    then
+    elseif not affected_by_override(project, dep, entry) and not intact(entry.files or {}) then
       plan[#plan + 1] = { action = 'restore', alias = alias }
     end
   end
@@ -1414,12 +1227,12 @@ function M.sync(opts)
       os.remove(path)
       project.lock.dependencies[alias] = nil
     else
-      local dep = deps[alias]
+      local dep = assert(deps[alias])
       if step.action == 'resolve' then
         add(project, dep, alias, opts and opts.force)
       else
-        local entry = project.lock.dependencies[alias]
-        restore(dep, alias, entry, path, project_name(project), not (opts and opts.frozen))
+        local entry = assert(project.lock.dependencies[alias])
+        restore(dep, alias, entry, project_name(project), not (opts and opts.frozen))
       end
     end
     changes[#changes + 1] = done[step.action] .. ' ' .. alias

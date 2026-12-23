@@ -1,4 +1,5 @@
 local git = require 'nvelope.git'
+local literal = require 'nvelope.literal'
 
 local M = {}
 
@@ -76,23 +77,6 @@ function M.dev_path(project, kind) return ('lua/%s/vendor/nvl/%s.lua'):format(pr
 --- @return boolean
 function M.is_dev_path(rel) return rel:match '^[^/]+/vendor/nvl/' ~= nil end
 
---- @param value string|number|boolean|table
---- @return string
-local function sorted_literal(value)
-  if type(value) == 'number' or type(value) == 'boolean' then return tostring(value) end
-  if type(value) == 'string' then return (('%q'):format(value):gsub('\\\n', '\\n')) end
-  local keys = vim.tbl_keys(value)
-  table.sort(keys, function(a, b)
-    if type(a) ~= type(b) then return type(a) == 'number' end
-    return a < b
-  end)
-  local parts = {}
-  for _, key in ipairs(keys) do
-    parts[#parts + 1] = ('[%s] = %s'):format(sorted_literal(key), sorted_literal(value[key]))
-  end
-  return '{ ' .. table.concat(parts, ', ') .. ' }'
-end
-
 --- @param project string
 --- @param kind 'build'|'embed'|'types'
 --- @return string
@@ -153,6 +137,6 @@ end
 --- module, whose reads the fold pass replaces with its values.
 --- @param root string
 --- @return string
-function M.build_source(root) return 'return ' .. sorted_literal(M.build_info(root)) .. '\n' end
+function M.build_source(root) return 'return ' .. literal.write(M.build_info(root)) .. '\n' end
 
 return M
