@@ -263,7 +263,8 @@ describe('pretty', function()
   end)
 
   it('raises the position of a syntax error', function()
-    assert.matches(assert.raises(function() pretty 'a()\nlocal = 1' end), '^2:7: ')
+    local err = assert.raises(function() pretty 'a()\nlocal = 1' end)
+    assert.matches(tostring(err), '^2:7: ')
   end)
 
   it(
