@@ -7,9 +7,11 @@ local syntax = require 'nvelope.types.syntax'
 --- The rules about how the code is written, which need no types.
 local M = {}
 
---- @param vendorable boolean whether other plugins can vendor the file
+local ANY_MESSAGE = 'nothing checks a value of type `any`: write its real type, or `unknown`'
+local UNTYPED_PARAM = 'the parameter `%s` has no type, so it is `any`'
+
 --- @return table<string, LintRule>
-local function rules(vendorable)
+local function rules()
   local r = parser.rules
   --- @type table<string, LintRule>
   local by_code = {
@@ -20,18 +22,17 @@ local function rules(vendorable)
     ['unused-local'] = r.unused_local(),
     ['undefined-global'] = r.undefined_global(globals.std),
   }
-  if vendorable then by_code['shared-name'] = r.shared_name() end
   return by_code
 end
 
 --- @param path string
 --- @param chunk Chunk
---- @param vendorable boolean whether other plugins can vendor the file
 --- @return nvelope.Finding[]
-function M.code(path, chunk, vendorable) return parser.lint(path, chunk, rules(vendorable)) end
+function M.code(path, chunk) return parser.lint(path, chunk, rules()) end
 
---- The types of a file that cannot be read or that nothing declares. A type
---- parameter counts as declared in its whole source, not only in its scope.
+--- The types of a file that cannot be read, that nothing declares, or that are
+--- `any`, also where a parameter has no type. A type parameter counts as declared in its whole source, not only in
+--- its scope.
 --- @param file nvelope.check.File
 --- @param program nvelope.check.Program
 --- @return nvelope.Finding[]
@@ -45,6 +46,12 @@ function M.annotations(file, program)
     if node.kind == 'invalid' then report(node, 'invalid-type', node.message) end
     if node.kind == 'name' and not params[node.name] and not program:is_type(node.name) then
       report(node, 'undefined-type', ("nothing declares the type '%s'"):format(node.name))
+    end
+    if node.kind == 'name' and node.name == 'any' then report(node, 'explicit-any', ANY_MESSAGE) end
+    for _, param in ipairs(node.kind == 'function' and node.params or {}) do
+      if not param.type and param.name ~= 'self' and param.name:find '^%a' then
+        report(node, 'implicit-any', UNTYPED_PARAM:format(param.name))
+      end
     end
   end)
   return out

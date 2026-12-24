@@ -93,7 +93,7 @@ describe('virtual modules', function()
       'return M',
       '',
     }, '\n'))
-    assert.equal(value.value, 'production branch')
+    assert.deep_equal(value, { value = 'production branch' })
     assert.is_nil((module:find('development branch', 1, true)))
   end)
 

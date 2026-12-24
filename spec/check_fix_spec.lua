@@ -108,8 +108,8 @@ until done
   end)
 
   it('keeps the comments of a condition', function() assert.equal((fix [[
---- @param a any
---- @param b any
+--- @param a unknown
+--- @param b unknown
 return function(a, b)
   if
     a -- the first
@@ -119,12 +119,12 @@ return function(a, b)
     print(b)
   end -- done
 end
-]]):gsub('%s+', ' '), '--- @param a any --- @param b any return function(a, b) if not a -- the first or not b' .. ' -- the second then return end -- both print(a) print(b) -- done end ') end)
+]]):gsub('%s+', ' '), '--- @param a unknown --- @param b unknown return function(a, b) if not a -- the first or not b' .. ' -- the second then return end -- both print(a) print(b) -- done end ') end)
 
   it('fixes what an earlier fix uncovers, and lists what is left', function()
     local fixed, stdout, code = fix [[
---- @param a any
---- @param b any
+--- @param a unknown
+--- @param b unknown
 return function(a, b)
   if a then
     print(a)
@@ -138,8 +138,8 @@ end
     assert.equal(
       fixed,
       [[
---- @param a any
---- @param b any
+--- @param a unknown
+--- @param b unknown
 return function(a, b)
   if not a then return end
   print(a)

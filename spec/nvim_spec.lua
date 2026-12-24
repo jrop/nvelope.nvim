@@ -132,7 +132,7 @@ describe('nvl nvim', function()
     --- @param hours integer
     local function checked_hours_ago(releases, hours)
       local path = releases.cache .. '/nightly/install.json'
-      local install = vim.json.decode(slurp(path)) --[[@as table<string, any>]]
+      local install = vim.json.decode(slurp(path)) --[[@as table<string, unknown>]]
       install.checked_at = os.time() - hours * 3600
       h.write_json(path, install)
     end

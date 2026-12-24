@@ -211,7 +211,9 @@ return function(item, size)
   return size
 end
 ]],
-      {}
+      {
+        '1: explicit-any: nothing checks a value of type `any`: write its real type, or `unknown`',
+      }
     )
   end)
 end)
@@ -296,5 +298,45 @@ return text:upper(), count + 1
 ]==],
       {}
     )
+  end)
+end)
+
+describe('check: any', function()
+  it('warns about each `any` that an annotation writes', function()
+    local message =
+      'explicit-any: nothing checks a value of type `any`: write its real type, or `unknown`'
+    finds(
+      [[
+--- @class demo.Box
+--- @field value any
+--- @field any string a name, such as any other
+local Box = {}
+
+--- @param items table<string, any[]>
+--- @param use fun(item: any): string
+--- @return any
+function Box.map(items, use)
+  local first = items.a --[=[@as any]=]
+  return use(first)
+end
+
+--- @param item unknown
+function Box.put(item)
+  --- @diagnostic disable-next-line: explicit-any
+  local value = item --[=[@as any]=]
+  Box.value = value
+end
+
+return Box
+]],
+      { '2: ' .. message, '6: ' .. message, '7: ' .. message, '8: ' .. message, '10: ' .. message }
+    )
+  end)
+
+  it('is a warning, so it does not fail the check', function()
+    local project = h.fixture { ['lua/demo/init.lua'] = 'return {} --- @type any\n' }
+    local proc = h.cli { '-C', project, 'check' }
+    assert.equal(proc.code, 0)
+    assert.contains(proc.stdout or '', 'warning: explicit-any')
   end)
 end)

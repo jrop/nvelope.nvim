@@ -8,7 +8,7 @@ local slurp = h.slurp
 local cli = h.cli
 local run_fail = h.run_fail
 local load_vendored = h.load_vendored
-local read_json = h.read_json
+local read_lock, read_manifest = h.read_lock, h.read_manifest
 local write_json = h.write_json
 local remote = h.remote
 local cli_version = h.cli_version
@@ -33,9 +33,9 @@ describe('install', function()
     local vendored = slurp(project .. '/lua/myplug/vendor/dep.lua')
     assert.contains(vendored, '---@diagnostic disable')
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    local lock = read_json(project .. '/nvelope.lock.json')
+    local lock = read_lock(project)
     assert.equal(
-      assert(lock.dependencies.dep).files['lua/myplug/vendor/dep.lua'],
+      assert(assert(lock.dependencies.dep).files)['lua/myplug/vendor/dep.lua'],
       vim.fn.sha256(vendored)
     )
   end)
@@ -51,8 +51,8 @@ describe('install', function()
     install(project, { dep.url .. '@v1.0.0' })
 
     -- With no entry, the value is a table of loaders, one per module.
-    assert.equal(require_vendored(project, 'dep').util, 'dep-util')
-    assert.deep_equal(read_json(project .. '/nvelope.json'), {
+    assert.equal((require_vendored(project, 'dep') --[[@as table]]).util, 'dep-util')
+    assert.deep_equal(read_manifest(project), {
       name = 'myplug',
       dependencies = { dep = dep.url .. '@v1.0.0' },
     })
@@ -64,7 +64,7 @@ describe('install', function()
       end
     end
     assert.equal(vim.tbl_count(hashes), 4)
-    assert.deep_equal(read_json(project .. '/nvelope.lock.json'), {
+    assert.deep_equal(read_lock(project), {
       lock_version = 1,
       dependencies = {
         dep = {
@@ -113,9 +113,9 @@ describe('install', function()
     install(project, { 'jrop/dep.nvim@v1.0.0' }, env)
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    assert.equal(read_json(project .. '/nvelope.json').dependencies.dep, 'jrop/dep.nvim@v1.0.0')
+    assert.equal(read_manifest(project).dependencies.dep, 'jrop/dep.nvim@v1.0.0')
     assert.equal(
-      read_json(project .. '/nvelope.lock.json').dependencies.dep.source,
+      assert(read_lock(project).dependencies.dep).source,
       'https://github.com/jrop/dep.nvim'
     )
   end)
@@ -130,7 +130,7 @@ describe('install', function()
     install(project, { dep.url })
 
     assert.equal(require_vendored(project, 'dep'), 'v0.10.0')
-    assert.equal(read_json(project .. '/nvelope.json').dependencies.dep, dep.url .. '@v0.10.0')
+    assert.equal(read_manifest(project).dependencies.dep, dep.url .. '@v0.10.0')
   end)
 
   it('ignores tags that only contain a version', function()
@@ -143,7 +143,7 @@ describe('install', function()
     install(project, { dep.url })
 
     assert.equal(require_vendored(project, 'dep'), 'v0.1.0')
-    assert.equal(read_json(project .. '/nvelope.json').dependencies.dep, dep.url .. '@v0.1.0')
+    assert.equal(read_manifest(project).dependencies.dep, dep.url .. '@v0.1.0')
   end)
 
   it('follows a branch named after @', function()
@@ -152,7 +152,7 @@ describe('install', function()
     local project = project_with()
     install(project, { dep.url .. '@main' })
 
-    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
+    local locked = assert(read_lock(project).dependencies.dep)
     assert.equal(locked.ref, 'main')
     assert.equal(locked.kind, 'branch')
     assert.equal(locked.commit, old)
@@ -163,7 +163,7 @@ describe('install', function()
 
     assert.equal(proc.stdout, ('updated dep %s -> %s\n'):format(old:sub(1, 7), new:sub(1, 7)))
     assert.equal(require_vendored(project, 'dep'), 'new')
-    assert.equal(read_json(project .. '/nvelope.json').dependencies.dep, dep.url .. '@main')
+    assert.equal(read_manifest(project).dependencies.dep, dep.url .. '@main')
   end)
 
   it('pins a full commit SHA named after @', function()
@@ -175,7 +175,7 @@ describe('install', function()
     install(project, { dep.url .. '@' .. first })
 
     assert.equal(require_vendored(project, 'dep'), 'first')
-    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
+    local locked = assert(read_lock(project).dependencies.dep)
     assert.equal(locked.kind, 'rev')
     assert.equal(locked.commit, first)
     local proc = cli { '-C', project, 'outdated' }
@@ -192,7 +192,7 @@ describe('install', function()
     install(project, { dep.url .. '@same' })
 
     assert.equal(require_vendored(project, 'dep'), 'tag')
-    assert.equal(read_json(project .. '/nvelope.lock.json').dependencies.dep.kind, 'tag')
+    assert.equal(assert(read_lock(project).dependencies.dep).kind, 'tag')
   end)
 
   it('rejects an @ref that is neither a tag nor a branch', function()
@@ -233,12 +233,12 @@ describe('install', function()
     assert.equal(load_vendored(project, 'dep', function(core) return core end), 'core')
     local settings = { entry = 'dep.core', root = 'src', exclude = { '**/_test/**' } }
     assert.deep_equal(
-      read_json(project .. '/nvelope.json').dependencies.dep,
+      read_manifest(project).dependencies.dep,
       vim.tbl_extend('error', settings, { repo = dep.url, ref = 'v1.0.0' })
     )
-    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
+    local locked = assert(read_lock(project).dependencies.dep)
     assert.equal(locked.commit, commit)
-    for path in pairs(locked.files) do
+    for path in pairs(assert(locked.files)) do
       assert.is_nil(path:find('_test', 1, true), path)
     end
     locked = { entry = locked.entry, root = locked.root, exclude = locked.exclude }
@@ -295,7 +295,7 @@ describe('install', function()
     install(project, { dep.url .. '@v1.0.0', '--force' })
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    assert.ok(read_json(project .. '/nvelope.lock.json').dependencies.dep)
+    assert.ok(read_lock(project).dependencies.dep)
   end)
 
   it('overwrites a vendored file the lock does not know under a bare --force', function()
@@ -316,7 +316,7 @@ describe('install', function()
     install(project, { '--force' })
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    assert.ok(read_json(project .. '/nvelope.lock.json').dependencies.dep)
+    assert.ok(read_lock(project).dependencies.dep)
   end)
 end)
 
@@ -329,7 +329,7 @@ describe('dev dependencies', function()
     install(project, { '--dev', dep.url .. '@v1.0.0' })
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    assert.deep_equal(read_json(project .. '/nvelope.json'), {
+    assert.deep_equal(read_manifest(project), {
       name = 'myplug',
       dependencies = {},
       dev_dependencies = { dep = dep.url .. '@v1.0.0' },
@@ -344,7 +344,7 @@ describe('dev dependencies', function()
 
     install(project, { dep.url .. '@v1.0.0' })
 
-    local manifest = read_json(project .. '/nvelope.json')
+    local manifest = read_manifest(project)
     assert.equal(manifest.dependencies.dep, dep.url .. '@v1.0.0')
     assert.is_nil(manifest.dev_dependencies)
   end)
@@ -361,7 +361,7 @@ describe('dev dependencies', function()
 
     assert.equal(proc.stdout, 'restored dep\n')
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    assert.ok(read_json(project .. '/nvelope.json').dev_dependencies.dep)
+    assert.ok(read_manifest(project).dev_dependencies.dep)
   end)
 
   it(
@@ -372,12 +372,13 @@ describe('dev dependencies', function()
       local project = project_with()
       install(project, { '--dev', dep.url .. '@v1.0.0' })
       local lock_path = project .. '/nvelope.lock.json'
-      local built = read_json(lock_path).dependencies.dep
-      local lock = read_json(lock_path)
-      local entry = lock.dependencies.dep
+      local built = read_lock(project).dependencies.dep
+      local lock = read_lock(project)
+      local entry = assert(lock.dependencies.dep)
       entry.built_with = '0.0.1'
-      for path in pairs(entry.files) do
-        entry.files[path] = string.rep('0', 64)
+      local files = assert(entry.files)
+      for path in pairs(files) do
+        files[path] = string.rep('0', 64)
       end
       write_json(lock_path, lock)
       local vendor = project .. '/lua/myplug/vendor'
@@ -390,10 +391,10 @@ describe('dev dependencies', function()
       local frozen = cli { '-C', project, 'install', '--frozen' }
       assert.equal(frozen.code, 0, frozen.stderr)
       assert.contains(frozen.stdout or '', 'restored dep')
-      assert.deep_equal(read_json(lock_path), lock)
+      assert.deep_equal(read_lock(project), lock)
 
       install(project, {})
-      assert.deep_equal(read_json(lock_path).dependencies.dep, built)
+      assert.deep_equal(read_lock(project).dependencies.dep, built)
     end
   )
 
@@ -410,10 +411,7 @@ describe('dev dependencies', function()
     assert.equal(proc.code, 0, proc.stderr)
 
     assert.equal(require_vendored(project, 'dep'), 'v0.2.0')
-    assert.deep_equal(
-      read_json(project .. '/nvelope.json').dev_dependencies,
-      { dep = dep.url .. '@v0.2.0' }
-    )
+    assert.deep_equal(read_manifest(project).dev_dependencies, { dep = dep.url .. '@v0.2.0' })
   end)
 
   it('removes a dev dependency', function()
@@ -426,8 +424,8 @@ describe('dev dependencies', function()
     assert.equal(proc.code, 0, proc.stderr)
 
     assert.is_nil(vim.uv.fs_stat(project .. '/lua/myplug/vendor/dep.lua'))
-    assert.is_nil(read_json(project .. '/nvelope.json').dev_dependencies)
-    assert.is_nil(next(read_json(project .. '/nvelope.lock.json').dependencies))
+    assert.is_nil(read_manifest(project).dev_dependencies)
+    assert.deep_equal(read_lock(project).dependencies, {})
   end)
 
   it("leaves a dependency's own dev dependencies out", function()
@@ -442,9 +440,9 @@ describe('dev dependencies', function()
     install(project, { dep.url .. '@v1.0.0' })
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
+    local locked = assert(read_lock(project).dependencies.dep)
     assert.is_nil(locked.dependencies)
-    for path in pairs(locked.files) do
+    for path in pairs(assert(locked.files)) do
       assert.is_nil(path:find('tool', 1, true), path)
     end
   end)
@@ -496,9 +494,9 @@ describe('install without arguments', function()
     install(project, {})
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
-    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
+    local locked = assert(read_lock(project).dependencies.dep)
     assert.is_nil(locked.sha256)
-    assert.ok(locked.files['lua/myplug/vendor/dep.lua'])
+    assert.ok(assert(locked.files)['lua/myplug/vendor/dep.lua'])
   end)
 
   it('resolves an entry whose manifest tag was edited', function()
@@ -508,13 +506,13 @@ describe('install without arguments', function()
     local project = project_with()
     install(project, { dep.url .. '@v0.1.0' })
 
-    local manifest = read_json(project .. '/nvelope.json')
+    local manifest = read_manifest(project)
     manifest.dependencies.dep = dep.url .. '@v0.2.0'
     write_json(project .. '/nvelope.json', manifest)
     install(project, {})
 
     assert.equal(require_vendored(project, 'dep'), 'v0.2.0')
-    assert.equal(read_json(project .. '/nvelope.lock.json').dependencies.dep.ref, 'v0.2.0')
+    assert.equal(assert(read_lock(project).dependencies.dep).ref, 'v0.2.0')
   end)
 
   it('needs no network when every vendored file matches the lock', function()
@@ -568,10 +566,7 @@ describe('install without arguments', function()
     assert.is_nil(vim.uv.fs_stat(vendor_dir .. 'drop.lua'))
     assert.ok(vim.uv.fs_stat(vendor_dir .. 'keep.lua'))
     assert.is_nil(vim.uv.fs_stat(vendor_dir .. 'handwritten.lua'))
-    assert.deep_equal(
-      vim.tbl_keys(read_json(project .. '/nvelope.lock.json').dependencies),
-      { 'keep' }
-    )
+    assert.deep_equal(vim.tbl_keys(read_lock(project).dependencies), { 'keep' })
   end)
 
   it('fails under --frozen while vendor/ holds a file that install did not write', function()
@@ -654,9 +649,9 @@ describe('install without arguments during a merge conflict', function()
     assert.equal(proc.stdout, 'restored a\n')
     assert.equal(require_vendored(project, 'a'), 'a2')
     assert.equal(require_vendored(project, 'b'), 'b1')
-    local lock = read_json(project .. '/nvelope.lock.json').dependencies
-    assert.equal(lock.a.ref, 'v2.0.0')
-    assert.equal(lock.b.ref, 'v1.0.0')
+    local lock = read_lock(project).dependencies
+    assert.equal(assert(lock.a).ref, 'v2.0.0')
+    assert.equal(assert(lock.b).ref, 'v1.0.0')
   end)
 
   it('deletes the files that only the other side vendored', function()
@@ -664,7 +659,8 @@ describe('install without arguments during a merge conflict', function()
 
     install(project, {})
 
-    local paths = vim.fn.glob(project .. '/lua/myplug/vendor/**/*.lua', false, true)
+    local paths =
+      vim.fn.glob(project .. '/lua/myplug/vendor/**/*.lua', false, true) --[[@as string[] ]]
     local vendored = table.concat(vim.tbl_map(slurp, paths))
     assert.contains(vendored, '"a2"')
     assert.equal(vendored:find('"a3"', 1, true), nil)
@@ -711,8 +707,8 @@ describe('remove', function()
     assert.equal(proc.code, 0, proc.stderr)
 
     assert.is_nil(vim.uv.fs_stat(project .. '/lua/myplug/vendor/dep.lua'))
-    assert.is_nil(next(read_json(project .. '/nvelope.json').dependencies))
-    assert.is_nil(next(read_json(project .. '/nvelope.lock.json').dependencies))
+    assert.deep_equal(read_manifest(project).dependencies, {})
+    assert.deep_equal(read_lock(project).dependencies, {})
   end)
 
   it(
@@ -734,7 +730,7 @@ describe('update', function()
 
     assert.equal(proc.stdout, 'updated dep v0.1.0 -> v0.2.0\n')
     assert.equal(require_vendored(project, 'dep'), 'v0.2.0')
-    assert.equal(read_json(project .. '/nvelope.json').dependencies.dep, dep.url .. '@v0.2.0')
+    assert.equal(read_manifest(project).dependencies.dep, dep.url .. '@v0.2.0')
   end)
 
   it('moves a branch to its new head and leaves a rev alone', function()

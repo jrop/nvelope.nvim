@@ -19,16 +19,17 @@ end
 ---@param kinds string[]
 ---@return Visitor
 local function recorder(log, kinds)
-  ---@type table<string, any>
-  local visitor = { leave = {} }
+  ---@type table<string, fun(node: Node)>
+  local enter, leave = {}, {}
   for _, key in ipairs(kinds) do
     ---@param phase string
     ---@return fun(node: Node)
     local function record(phase)
       return function(node) log[#log + 1] = phase .. ' ' .. key .. ' ' .. node.kind end
     end
-    visitor[key], visitor.leave[key] = record 'enter', record 'leave'
+    enter[key], leave[key] = record 'enter', record 'leave'
   end
+  local visitor = vim.tbl_extend('error', enter, { leave = leave })
   return visitor --[[@as Visitor]]
 end
 

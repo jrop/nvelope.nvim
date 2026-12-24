@@ -24,6 +24,7 @@ end
 function M.make_dir(dir)
   if vim.uv.fs_stat(dir) then return end
   M.make_dir(vim.fs.dirname(dir))
+  --- @type boolean?, string?, string?
   local ok, err, name = vim.uv.fs_mkdir(dir, 493) -- rwxr-xr-x
   if not ok and name ~= 'EEXIST' then die(('cannot make %s: %s'):format(dir, err)) end
 end
@@ -104,7 +105,7 @@ end
 
 --- Encode with sorted keys and two-space indentation, so rewriting a manifest
 --- after a one-entry change produces a one-line diff.
---- @param value any
+--- @param value unknown
 --- @param indent string?
 --- @return string
 local function encode(value, indent)
@@ -115,13 +116,13 @@ local function encode(value, indent)
   local inner = indent .. '  '
   local parts = {}
   if #value > 0 then
-    for _, item in ipairs(value) do
+    for _, item in ipairs(value --[[@as unknown[] ]]) do
       parts[#parts + 1] = inner .. encode(item, inner)
     end
     return '[\n' .. table.concat(parts, ',\n') .. '\n' .. indent .. ']'
   end
 
-  local keys = sorted_keys(value)
+  local keys = sorted_keys(value --[[@as table<string, unknown>]])
   if #keys == 0 then return '{}' end
   for _, key in ipairs(keys) do
     parts[#parts + 1] = inner .. encode_string(key) .. ': ' .. encode(value[key], inner)
@@ -141,7 +142,7 @@ function M.decode_json(content, path)
 end
 
 --- @param path string
---- @param value table
+--- @param value table<string, unknown>
 function M.write_json(path, value) M.write(path, encode(value) .. '\n') end
 
 return M

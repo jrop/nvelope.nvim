@@ -29,12 +29,12 @@ local HAS_FIELDS = {
 --- @class nvelope.check.Quiet
 --- @field program nvelope.check.Program
 --- @field scope Scope
---- @field functions table<Binding, any> the body of each variable that always holds one function
+--- @field functions table<Binding, FunctionBody> the body of each variable that always holds one function
 --- @field quiet table<Binding, boolean> whether calling the function only makes a value
 local Quiet = {}
 Quiet.__index = Quiet
 
---- @param node any
+--- @param node Expression
 --- @return boolean
 function Quiet:is_quiet(node)
   local kind = node.kind
@@ -71,7 +71,7 @@ end
 
 --- The type of a global, or of a field in one, and whether the field may be
 --- missing. An example is `vim.log.levels.WARN`.
---- @param node any
+--- @param node Expression
 --- @return nvelope.check.Type? t nil when nothing defines it
 --- @return boolean? may_be_nil
 function Quiet:global_type(node)
@@ -88,7 +88,7 @@ end
 
 --- The type of a global that is a table for sure, so reading a field of it
 --- cannot fail.
---- @param node any
+--- @param node Expression
 --- @return nvelope.check.Type?
 function Quiet:table_type(node)
   local t, may_be_nil = self:global_type(node)
@@ -99,11 +99,11 @@ end
 
 --- Whether `node` reads a global that exists, such as `string.format`. A read of
 --- any other may read a field of nil, which fails.
---- @param node any
+--- @param node Expression
 --- @return boolean
 function Quiet:is_known_global(node) return self:global_type(node) ~= nil end
 
---- @param call any
+--- @param call CallExpr
 --- @return boolean
 function Quiet:is_quiet_call(call)
   local binding = call.left and self.scope.binding_of[call.left]
@@ -120,7 +120,7 @@ function Quiet:is_quiet_call(call)
   return self.quiet[binding] == true
 end
 
---- @param body any
+--- @param body FunctionBody
 --- @return boolean
 function Quiet:is_quiet_body(body)
   for _, statement in ipairs(body.body.body) do
@@ -142,24 +142,23 @@ end
 
 --- @class nvelope.check.Definition
 --- @field file nvelope.check.File
---- @field statement any
+--- @field statement Statement
 --- @field bindings Binding[] the variables that it declares or assigns
---- @field node? any the `M.name` or `M:name` that it assigns, when it sets a field instead
+--- @field node? Expression the `M.name` or `M:name` that it assigns, when it sets a field instead
 --- @field table? Binding the variable that holds the table of that field
 --- @field name? string the name of that field
 --- @field body? Node the function that it puts in that field
 
---- @type table<string, boolean>
-local FIELD = { ['.'] = true, [':'] = true }
-
 --- The variable and the name when `target` is `M.name`, `M:name`, or `M['name']`.
---- @param target any
+--- @param target Expression
 --- @param scope Scope
 --- @return Binding? binding, string? name
 function M.field_of(target, scope)
   if target.kind ~= 'OperatorExpr' or target.arguments or not target.left then return nil end
   local binding = scope.binding_of[target.left]
-  if FIELD[target.op] or target.op == '?.' then return binding, target.right.name.text end
+  if target.op == '.' or target.op == ':' or target.op == '?.' then
+    return binding, target.right.name.text
+  end
   if target.op ~= '[' and target.op ~= '?.[' or target.right.kind ~= 'StringExpr' then
     return nil
   end
@@ -168,31 +167,35 @@ end
 
 --- The value that each top-level local always holds, when its declaration gives
 --- it one and nothing assigns it later: a table constructor or a function body.
---- @param body any[] the top-level statements
+--- @param body Statement[] the top-level statements
 --- @param scope Scope
---- @return table<Binding, true> tables, table<Binding, any> functions
+--- @return table<Binding, true> tables, table<Binding, FunctionBody> functions
 local function constant_locals(body, scope)
   local tables, functions = {}, {}
   --- @param name NameExpr
-  --- @param value any
-  local function note(name, value)
+  --- @return Binding? binding nil when something assigns the variable later
+  local function constant(name)
     local binding = assert(scope.binding_of[name])
-    if not value or #binding.writes > 0 then return end
-    if value.kind == 'TableExpr' then tables[binding] = true end
-    if value.kind == 'FunctionExpr' then functions[binding] = value.body end
+    return #binding.writes == 0 and binding or nil
   end
   for _, statement in ipairs(body) do
     if statement.kind == 'LocalFunctionStmt' then
-      note(statement.name, { kind = 'FunctionExpr', body = statement.body })
-    end
-    for i, name in ipairs(statement.kind == 'LocalStmt' and statement.names or {}) do
-      note(name, statement.values[i])
+      local binding = constant(statement.name)
+      if binding then functions[binding] = statement.body end
+    elseif statement.kind == 'LocalStmt' then
+      for i, name in ipairs(statement.names) do
+        local binding, value = constant(name), statement.values[i]
+        if binding and value and value.kind == 'TableExpr' then tables[binding] = true end
+        if binding and value and value.kind == 'FunctionExpr' then
+          functions[binding] = value.body
+        end
+      end
     end
   end
   return tables, functions
 end
 
---- @param statement any
+--- @param statement Statement
 --- @param file nvelope.check.File
 --- @param quiet nvelope.check.Quiet
 --- @return nvelope.check.Definition? nil when the statement does something else
@@ -206,6 +209,7 @@ local function definition_of(statement, file, quiet)
   for _, value in ipairs(statement.values or {}) do
     if not quiet:is_quiet(value) then return nil end
   end
+  --- @type nvelope.check.Definition
   local definition = { file = file, statement = statement, bindings = {} }
   for i, target in ipairs(targets) do
     local binding = scope.binding_of[target]

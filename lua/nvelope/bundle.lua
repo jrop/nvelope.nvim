@@ -501,7 +501,7 @@ local function add_source(sources, id, src)
 end
 
 --- @class nvelope.bundle.Known
---- @field constants table<string, table> module id -> the literal table a constant module returns
+--- @field constants table<string, nvelope.literal.Fields> module id -> the literal table a constant module returns
 
 --- The modules under `root`, read and checked after its project's build
 --- scripts run: no two files share a module id, and `entry` is among them.
@@ -639,6 +639,7 @@ function M.bundle(opts)
   if not chunk then die('generated bundle has a syntax error: ' .. err) end
   files.write(out, content)
   if opts.bin then
+    --- @type boolean?, string?
     local ok, chmod_err = vim.uv.fs_chmod(out, 493)
     if not ok then die(('cannot make %s executable: %s'):format(out, tostring(chmod_err))) end
   end

@@ -102,9 +102,7 @@ local function analyze(chunk)
       if NAMES_A_FIELD[node.op] and node.right then not_references[node.right] = true end
     end,
     TableField = function(node)
-      if node.style == 'named' then
-        not_references[node.key --[[@as NameExpr]]] = true
-      end
+      if node.style == 'named' then not_references[node.key] = true end
     end,
     GotoStmt = function(node) not_references[node.label] = true end,
     LabelStmt = function(node) not_references[node.name] = true end,

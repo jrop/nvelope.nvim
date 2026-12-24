@@ -18,11 +18,11 @@ describe('project files', function()
     run_fail({ '-C', fixture(files), 'remove', 'dep' }, pattern)
   end
 
-  --- @param entry any
+  --- @param entry unknown
   --- @return string
   local function manifest(entry) return vim.json.encode { dependencies = { dep = entry } } end
 
-  --- @param fields table<string, any>
+  --- @param fields { lock_version?: integer, entry?: table<string, unknown> }
   --- @return string
   local function lock(fields)
     local entry = {

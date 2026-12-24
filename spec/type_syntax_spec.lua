@@ -5,13 +5,15 @@ local assert = Test.assert
 local syntax = require 'nvelope.types.syntax'
 
 --- `value` without the positions and texts of its nodes.
---- @param value any
---- @return any
+--- @param value unknown
+--- @return unknown
 local function shape(value)
   if type(value) ~= 'table' then return value end
   local copy = {}
-  for key, item in pairs(value) do
-    if key ~= 'start' and key ~= 'text' then copy[key] = shape(item) end
+  for key, item in pairs(value --[[@as table<unknown, unknown>]]) do
+    if key ~= 'start' and key ~= 'text' then
+      copy[key --[[@as string]]] = shape(item)
+    end
   end
   return copy
 end
@@ -126,6 +128,7 @@ describe('type syntax', function()
     })
     reads('async fun<T: table>(): (ok: boolean, value: T)', {
       kind = 'function',
+      async = true,
       type_params = { { name = 'T', bound = named 'table' } },
       params = {},
       returns = {

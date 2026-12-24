@@ -77,8 +77,10 @@ function buffer:reset() end
 arg = {}
 --- @type string
 _VERSION = ''
---- @type table<string, any>
+--- @class _G
+--- @field [string] any
 _G = {}
+--- @intrinsic assert
 --- @generic T
 --- @param value T
 --- @param message? any
@@ -89,6 +91,8 @@ function assert(value, message, ...) end
 --- @param value? number
 --- @return any
 function collectgarbage(option, value) end
+--- @intrinsic dofile
+--- @runs_code
 --- @param path? string
 --- @return any ...
 function dofile(path) end
@@ -99,9 +103,11 @@ function error(message, level) end
 --- @param target? function|integer
 --- @return table
 function getfenv(target) end
+--- @intrinsic getmetatable
 --- @param value any
 --- @return any
 function getmetatable(value) end
+--- @intrinsic ipairs
 --- @generic T
 --- @param list T[]
 --- @return fun(list: T[], i?: integer): integer, T
@@ -132,18 +138,21 @@ function loadfile(path, mode, env) end
 --- @return_overload function
 --- @return_overload nil, string
 function loadstring(source, name) end
+--- @intrinsic next
 --- @generic K, V
 --- @param map table<K, V>
 --- @param key? any
 --- @return K?
 --- @return V?
 function next(map, key) end
+--- @intrinsic pairs
 --- @generic K, V
 --- @param map table<K, V>
 --- @return fun(map: table<K, V>, key?: K): K, V
 --- @return table<K, V>
 --- @return nil
 function pairs(map) end
+--- @intrinsic pcall
 --- @generic R...
 --- @param fn fun(...: any): R...
 --- @param ... any
@@ -160,14 +169,17 @@ function rawequal(a, b) end
 --- @param key any
 --- @return any
 function rawget(value, key) end
+--- @writes value
 --- @param value table
 --- @param key any
 --- @param item any
 --- @return table
 function rawset(value, key, item) end
+--- @intrinsic require
 --- @param name string
 --- @return any
 function require(name) end
+--- @intrinsic select
 --- @param first integer|'#'
 --- @param ... any
 --- @return any ...
@@ -176,6 +188,7 @@ function select(first, ...) end
 --- @param env table
 --- @return function
 function setfenv(target, env) end
+--- @intrinsic setmetatable
 --- @generic T: table
 --- @param value T
 --- @param meta table?
@@ -188,15 +201,18 @@ function tonumber(value) end
 --- @param value any
 --- @return string
 function tostring(value) end
+--- @intrinsic type
 --- @param value any
 --- @return 'nil'|'number'|'string'|'boolean'|'table'|'function'|'thread'|'userdata'|'cdata'
 function type(value) end
+--- @intrinsic unpack
 --- @generic T
 --- @param list T[]
 --- @param from? integer
 --- @param to? integer
 --- @return T ...
 function unpack(list, from, to) end
+--- @intrinsic xpcall
 --- @generic R...
 --- @param fn fun(...: any): R...
 --- @param handler fun(err: any): any
@@ -214,6 +230,7 @@ function module(name, ...) end
 function newproxy(meta) end
 
 string = {}
+--- @intrinsic string.byte
 --- @param s string|number
 --- @param from? integer
 --- @param to? integer
@@ -226,6 +243,7 @@ function string.char(...) end
 --- @param strip? boolean|string
 --- @return string
 function string.dump(fn, strip) end
+--- @intrinsic string.find
 --- @param s string|number
 --- @param pattern string|number
 --- @param from? integer
@@ -236,10 +254,12 @@ function string.dump(fn, strip) end
 --- @return_overload integer, integer, any...
 --- @return_overload nil, nil
 function string.find(s, pattern, from, plain) end
+--- @intrinsic string.format
 --- @param format string|number
 --- @param ... any
 --- @return string
 function string.format(format, ...) end
+--- @intrinsic string.gmatch
 --- @param s string|number
 --- @param pattern string|number
 --- @return fun(): string, string...
@@ -257,6 +277,7 @@ function string.len(s) end
 --- @param s string|number
 --- @return string
 function string.lower(s) end
+--- @intrinsic string.match
 --- @param s string|number
 --- @param pattern string|number
 --- @param from? integer
@@ -284,6 +305,7 @@ table = {}
 --- @param nhash? integer
 --- @return table
 table.new = function(narray, nhash) end
+--- @writes value
 --- @param value table
 table.clear = function(value) end
 --- @param map table
@@ -297,6 +319,7 @@ function table.foreachi(list, fn) end
 --- @param list any[]
 --- @return integer
 function table.getn(list) end
+--- @writes target or list
 --- @generic T
 --- @param list T[]
 --- @param from integer
@@ -311,6 +334,8 @@ function table.move(list, from, to, at, target) end
 --- @param to? integer
 --- @return string
 function table.concat(list, separator, from, to) end
+--- @intrinsic append
+--- @writes list
 --- @generic T
 --- @param list T[]
 --- @param position integer
@@ -320,11 +345,13 @@ function table.insert(list, position, value) end
 --- @param list table
 --- @return integer
 function table.maxn(list) end
+--- @writes list
 --- @generic T
 --- @param list T[]
 --- @param position? integer
 --- @return T?
 function table.remove(list, position) end
+--- @writes list
 --- @generic T
 --- @param list T[]
 --- @param before? fun(a: T, b: T): boolean
@@ -595,31 +622,64 @@ function debug.upvalueid(fn, index) end
 function debug.upvaluejoin(fn, index, other, other_index) end
 
 coroutine = {}
+--- @intrinsic coroutine.create
 --- @param fn function
 --- @return thread
 function coroutine.create(fn) end
 --- @return boolean
 function coroutine.isyieldable() end
+--- @intrinsic coroutine.resume
+--- @runs_code
 --- @param thread thread
 --- @param ... any
 --- @return boolean
---- @return any ...
+--- @return unknown ...
 function coroutine.resume(thread, ...) end
+--- @intrinsic coroutine.running
 --- @return thread?
 function coroutine.running() end
+--- @intrinsic coroutine.status
 --- @param thread thread
 --- @return 'running'|'suspended'|'normal'|'dead'
 function coroutine.status(thread) end
+--- @intrinsic coroutine.wrap
 --- @param fn function
 --- @return function
 function coroutine.wrap(fn) end
+--- @intrinsic coroutine.yield
+--- @async
 --- @param ... any
---- @return any ...
+--- @return unknown ...
 function coroutine.yield(...) end
 
 package = {}
 --- @type table<string, any>
 package.loaded = {}
+package.loaded['_G'] = _G
+package.loaded['bit'] = bit
+package.loaded['coroutine'] = coroutine
+package.loaded['debug'] = debug
+package.loaded['io'] = io
+package.loaded['jit'] = jit
+package.loaded['math'] = math
+package.loaded['os'] = os
+package.loaded['package'] = package
+package.loaded['string'] = string
+package.loaded['table'] = table
+--- @type any
+package.loaded['ffi'] = nil
+--- @type any
+package.loaded['jit.opt'] = nil
+--- @type any
+package.loaded['jit.profile'] = nil
+--- @type any
+package.loaded['jit.util'] = nil
+--- @type any
+package.loaded['string.buffer'] = nil
+--- @type any
+package.loaded['table.clear'] = nil
+--- @type any
+package.loaded['table.new'] = nil
 --- @type table<string, function>
 package.preload = {}
 --- @type function[]
@@ -726,26 +786,4 @@ function jit.security(what) end
 jit.opt = nil
 --- @type any
 jit.util = nil
-
---- Neovim says `any`, but nothing is known about a decoded value until code tests it.
---- @param str string
---- @param opts? { luanil?: { object?: boolean, array?: boolean }, skip_whitespace?: boolean }
---- @return unknown
-function vim.json.decode(str, opts) end
-
---- Neovim does not say that the keys and values are those of the argument.
---- @generic K, V
---- @param map table<K, V>
---- @return fun(map: table<K, V>, key?: K): K, V
---- @return table<K, V>
-function vim.spairs(map) end
-
---- @type table<any, any>
-vim.g = {}
---- @type table<any, any>
-vim.b = {}
---- @type table<any, any>
-vim.w = {}
---- @type table<any, any>
-vim.t = {}
 ]==]

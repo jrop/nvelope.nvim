@@ -5,6 +5,10 @@ local sorted_keys = require 'nvelope.sorted_keys'
 --- Writes values as Lua code.
 local M = {}
 
+--- What a file can hold as Lua code.
+--- @alias nvelope.literal.Value string|number|boolean|nvelope.literal.Fields
+--- @alias nvelope.literal.Fields table<string|number, nvelope.literal.Value>
+
 --- @param value string|number|boolean
 --- @return string
 function M.scalar(value)
@@ -22,14 +26,14 @@ function M.is_name(text)
   return token.kind == TokenKind.Name and token.stop == #text
 end
 
---- @param key string|number
+--- @param key string|number|boolean
 --- @return string
 function M.key(key)
   if type(key) == 'string' and M.is_name(key) then return key end
   return '[' .. M.scalar(key) .. ']'
 end
 
---- @param value any a scalar, or a table of what this can write
+--- @param value nvelope.literal.Value
 --- @param indent? string
 --- @return string
 function M.write(value, indent)
@@ -40,7 +44,7 @@ function M.write(value, indent)
   local inner = outer .. '  '
   local lines = { '{' }
   for _, key in ipairs(keys) do
-    local item = M.write(value[key], inner)
+    local item = M.write(value[key] --[[@as nvelope.literal.Value]], inner)
     lines[#lines + 1] = inner .. (is_list and item or M.key(key) .. ' = ' .. item) .. ','
   end
   lines[#lines + 1] = outer .. '}'

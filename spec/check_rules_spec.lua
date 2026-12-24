@@ -82,6 +82,29 @@ describe('check: code rules', function()
     assert.equal(proc.stdout, '0 errors, 0 warnings in 2 files\n')
   end)
 
+  it('reports each shared name, whatever the code calls what makes it', function()
+    local source = table.concat({
+      'local make, api, global = vim.api.nvim_create_augroup, vim.api, _G',
+      "local own = api.nvim_create_namespace ''",
+      "make('mine', {})",
+      "api.nvim_create_namespace 'mine'",
+      "make('mine.' .. own, {})",
+      'function _G.first() end',
+      'global.second = 1',
+      "_G['third'] = 1",
+      '_G[tostring(own)] = 1',
+      '_G.first.count = 1',
+      'return _G.first',
+    }, '\n')
+    local project = h.fixture { ['lua/mylib/init.lua'] = source }
+    local proc = h.cli { '-C', project, 'check' }
+    local found = {}
+    for line in (proc.stdout or ''):gmatch 'init%.lua:(%d+):%d+: error: shared%-name' do
+      found[#found + 1] = line
+    end
+    assert.deep_equal(found, { '3', '4', '6', '7', '8' })
+  end)
+
   it('reports a type name that nothing declares, and a type that it cannot read', function()
     local project = h.fixture {
       ['lua/myplug/init.lua'] = table.concat({

@@ -113,6 +113,56 @@
 ---@field close Token?
 ---@field op Operator?
 
+---@class UnaryExpr: BaseNode
+---@field kind 'OperatorExpr'
+---@field left nil
+---@field op_tokens Token[]
+---@field right Expression
+---@field arguments nil
+---@field arguments_separators nil
+---@field close Token?
+---@field op UnaryOp
+
+---@class BinaryExpr: BaseNode
+---@field kind 'OperatorExpr'
+---@field left Expression
+---@field op_tokens Token[]
+---@field right Expression
+---@field arguments nil
+---@field arguments_separators nil
+---@field close Token?
+---@field op BinaryOp
+
+---@class FieldExpr: BaseNode
+---@field kind 'OperatorExpr'
+---@field left Expression
+---@field op_tokens Token[]
+---@field right NameExpr
+---@field arguments nil
+---@field arguments_separators nil
+---@field close Token?
+---@field op FieldOp
+
+---@class ItemExpr: BaseNode
+---@field kind 'OperatorExpr'
+---@field left Expression
+---@field op_tokens Token[]
+---@field right Expression
+---@field arguments nil
+---@field arguments_separators nil
+---@field close Token?
+---@field op ItemOp
+
+---@class CallExpr: BaseNode
+---@field kind 'OperatorExpr'
+---@field left Expression
+---@field op_tokens Token[]
+---@field right nil
+---@field arguments Expression[]
+---@field arguments_separators Token[]
+---@field close Token?
+---@field op CallOp?
+
 ---One operator application. `op` is its canonical spelling, so `&&`, `||`, and
 ---`!=` read as `and`, `or`, and `~=`; `op_tokens` holds the tokens that spelled
 ---it. A unary operator has no `left`; an index has `left` and `right`; a binary
@@ -120,8 +170,12 @@
 ---`close`. A call with no written operator, such as `f "x"`, has no `op`.
 ---Method calls are calls whose callee is a `:` index, so `a:m?.(x)` needs no
 ---special case.
----@class OperatorExpr: BaseNode, OperatorExprFields
----@field kind 'OperatorExpr'
+---@alias OperatorExpr
+---| UnaryExpr
+---| BinaryExpr
+---| FieldExpr
+---| ItemExpr
+---| CallExpr
 
 ---@class ParenExprFields
 ---@field open Token
@@ -226,7 +280,7 @@
 ---@field kind 'CompoundAssignStmt'
 
 ---@class CallStmtFields
----@field expression OperatorExpr
+---@field expression CallExpr
 
 ---@class CallStmt: BaseNode, CallStmtFields
 ---@field kind 'CallStmt'
@@ -310,7 +364,7 @@
 
 ---@class FunctionStmtFields
 ---@field keyword Token
----@field target NameExpr|OperatorExpr
+---@field target NameExpr|FieldExpr
 ---@field body FunctionBody
 ---@field is_method boolean
 
@@ -385,8 +439,37 @@
 ---@field value Expression
 ---@field style 'positional'|'named'|'indexed'
 
----@class TableField: BaseNode, TableFieldFields
+---@class PositionalField: BaseNode
 ---@field kind 'TableField'
+---@field open Token?
+---@field key nil
+---@field close Token?
+---@field equal_token Token?
+---@field value Expression
+---@field style 'positional'
+
+---@class NamedField: BaseNode
+---@field kind 'TableField'
+---@field open Token?
+---@field key NameExpr
+---@field close Token?
+---@field equal_token Token?
+---@field value Expression
+---@field style 'named'
+
+---@class IndexedField: BaseNode
+---@field kind 'TableField'
+---@field open Token?
+---@field key Expression
+---@field close Token?
+---@field equal_token Token?
+---@field value Expression
+---@field style 'indexed'
+
+---@alias TableField
+---| PositionalField
+---| NamedField
+---| IndexedField
 
 ---@alias Expression
 ---| NameExpr
@@ -465,7 +548,11 @@
 
 ---@alias CompoundAssignOp '+'|'-'|'*'|'/'|'%'|'&'|'|'|'~'|'<<'|'>>'|'~>>'|'..'
 
----@alias IndexOp '.'|'?.'|'['|'?.['|':'|'?.:'
+---@alias FieldOp '.'|'?.'|':'|'?.:'
+
+---@alias ItemOp '['|'?.['
+
+---@alias IndexOp FieldOp|ItemOp
 
 ---@alias CallOp '('|'?.('|'?.'
 
@@ -613,7 +700,7 @@ M.kinds = {
 ---@param kind NodeKind
 ---@param first Token|BaseNode
 ---@param last Token|BaseNode
----@return any
+---@return table
 local function finish(node, kind, first, last)
   node.kind = kind
   node.start = first.start
@@ -630,7 +717,7 @@ end
 ---@param node table
 ---@param kind NodeKind
 ---@param anchor Token?
----@return any
+---@return table
 local function empty(node, kind, anchor)
   assert(anchor, ('an empty %s needs an anchor token'):format(kind))
   node.kind = kind
@@ -882,7 +969,46 @@ end
 -- Parts
 --------------------------------------------------------------------------------
 
----@type table<NodeKind, fun(node: any, on_token: fun(token: Token), on_node: fun(node: Node))>
+---@alias PartWalker fun(node: Node, on_token: fun(token: Token), on_node: fun(node: Node))
+
+---@class PartWalkers
+---@field Chunk fun(node: Chunk, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field Block fun(node: Block, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field NameExpr fun(node: NameExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field NumberExpr fun(node: NumberExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field StringExpr fun(node: StringExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field NilExpr fun(node: NilExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field BooleanExpr fun(node: BooleanExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field VarargExpr fun(node: VarargExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field OperatorExpr fun(node: OperatorExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field ParenExpr fun(node: ParenExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field FunctionExpr fun(node: FunctionExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field TableExpr fun(node: TableExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field ConditionalExpr fun(node: ConditionalExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field ArrowFunctionExpr fun(node: ArrowFunctionExpr, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field LocalStmt fun(node: LocalStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field LocalFunctionStmt fun(node: LocalFunctionStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field AssignStmt fun(node: AssignStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field CompoundAssignStmt fun(node: CompoundAssignStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field CallStmt fun(node: CallStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field DoStmt fun(node: DoStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field WhileStmt fun(node: WhileStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field RepeatStmt fun(node: RepeatStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field IfClause fun(node: IfClause, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field IfStmt fun(node: IfStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field NumericForStmt fun(node: NumericForStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field GenericForStmt fun(node: GenericForStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field FunctionStmt fun(node: FunctionStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field ReturnStmt fun(node: ReturnStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field BreakStmt fun(node: BreakStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field ContinueStmt fun(node: ContinueStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field GotoStmt fun(node: GotoStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field LabelStmt fun(node: LabelStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field EmptyStmt fun(node: EmptyStmt, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field FunctionBody fun(node: FunctionBody, on_token: fun(token: Token), on_node: fun(node: Node))
+---@field TableField fun(node: TableField, on_token: fun(token: Token), on_node: fun(node: Node))
+
+---@type PartWalkers
 local PARTS = {
   ---@param node Chunk
   ---@param on_token fun(token: Token)
@@ -1214,14 +1340,17 @@ local PARTS = {
 ---@param node Node
 ---@param on_token fun(token: Token)
 ---@param on_node fun(node: Node)
-function M.each_part(node, on_token, on_node) PARTS[node.kind](node, on_token, on_node) end
+function M.each_part(node, on_token, on_node)
+  local walk = PARTS[node.kind] --[[@as PartWalker]]
+  walk(node, on_token, on_node)
+end
 
 local function ignore() end
 
 ---Call `fn` on each direct child node of `node`, in source order.
 ---@param node Node
 ---@param fn fun(child: Node)
-function M.each_child(node, fn) PARTS[node.kind](node, ignore, fn) end
+function M.each_child(node, fn) M.each_part(node, ignore, fn) end
 
 ---@class NodeField
 ---@field name string

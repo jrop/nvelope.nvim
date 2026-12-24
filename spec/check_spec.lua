@@ -29,22 +29,7 @@ return {}
 --- @param others? table<string, string>
 local function expects(source, others)
   local files = { ['lua/demo/types.lua'] = TYPES, ['lua/demo/init.lua'] = source }
-  local project = h.fixture(vim.tbl_extend('force', files, others or {}))
-  local wanted, got = {}, {}
-  local number = 0
-  for line in (source .. '\n'):gmatch '(.-)\n' do
-    number = number + 1
-    local codes = line:match '%-%- expect: ([%a%-, ]+)$' or ''
-    for code in codes:gmatch '[%a%-]+' do
-      wanted[#wanted + 1] = number .. ': ' .. code
-    end
-  end
-  for _, finding in ipairs((check.check(project))) do
-    got[#got + 1] = finding.line .. ': ' .. finding.code
-  end
-  table.sort(wanted)
-  table.sort(got)
-  assert.deep_equal(got, wanted)
+  h.expect_findings(vim.tbl_extend('force', files, others or {}), 'lua/demo/init.lua')
 end
 
 describe('check: library values', function()
@@ -63,14 +48,47 @@ ring:push(1)
 vim.no_such_thing() -- expect: undefined-field
 ]==] end)
 
-  it(
-    'knows the functions of vim.fn, and which names can be a user function',
-    function() expects [==[
-print(vim.fn.expand '%', vim.fn.MyFunction(), vim.fn['my#auto#load']())
-print(vim.fn.nvim_get_current_buf())
+  it('knows the functions of vim.fn, and those that the project declares', function() expects [==[
+--- @class vim.fn
+--- @field Declared fun(name: string): integer
+--- @field ['my#auto#load'] fun(): string
+
+print(vim.fn.expand '%', vim.fn.nvim_get_current_buf() + 1)
+print(vim.fn.Declared 'a' + 1, vim.fn['my#auto#load']():upper())
+print(vim.fn.Declared(1)) -- expect: param-type-mismatch
+print(vim.fn.NotDeclared()) -- expect: undefined-field
 print(vim.fn.expnad '%') -- expect: undefined-field
-]==] end
-  )
+]==] end)
+
+  it('knows the variables whose type Neovim says, and takes any other', function() expects [==[
+--- @type integer
+vim.g.my_count = 1
+vim.b[0].my_name = 'a'
+print(vim.g.my_count, vim.b.my_name, vim.w['a#b'], vim.t[1].x)
+local settings = vim.g or {}
+print(settings.my_font)
+]==] end)
+
+  it('takes any name as a command of vim.cmd', function() expects [==[
+vim.cmd 'edit a.lua'
+vim.cmd.MyCommand 'a.lua'
+vim.cmd.edit { 'a.lua', bang = true }
+vim.cmd { cmd = 'edit', args = { 'a.lua' }, bang = true }
+vim.cmd(1) -- expect: param-type-mismatch
+]==] end)
+
+  it('knows the modules that have no source', function() expects [==[
+local ffi = require 'ffi' -- expect: implicit-any
+print(ffi.C, require('luv').hrtime() + 1, require('bit').band(1, 2) + 1, require('string').rep('a', 2))
+print(require('string').nope) -- expect: undefined-field
+print(require 'ffi2') -- expect: unresolved-require
+]==] end)
+
+  it('reads a global from the definition that has an annotation', function() expects [==[
+print(vim.empty_dict().name)
+local size = vim.empty_dict() + 1 -- expect: operand-type-mismatch
+print(size)
+]==] end)
 
   it('knows the functions of Lua under another name', function() expects [==[
 local type, assert, pairs, kind_of = type, assert, pairs, type
@@ -303,7 +321,7 @@ end
   it('checks the arguments of a constant format', function() expects [==[
 --- @param name string
 --- @param count integer?
---- @param ... any
+--- @param ... any -- expect: explicit-any
 return function(name, count, ...)
   print(('%s has %5.2f%%'):format(name, 1), string.format('%q %c', name, 65))
   print(('%s'):format(nil), ('%-5s %p'):format({}, {}), ('%d %d'):format(...))
@@ -361,7 +379,7 @@ end
 --- @param node demo.Node
 --- @param same fun(list: string[], node: demo.Node)
 --- @param either fun(list: string[]|(string|integer)[])
---- @param anything fun(list: any[])
+--- @param anything fun(list: any[]) -- expect: explicit-any
 --- @param generic fun<T>(list: T[]): T
 return function(names, node, same, either, anything, generic)
   same(names, node)
@@ -466,8 +484,8 @@ local function pass_on(list) clear(list) end
 --- @param list string[]
 --- @param visit fun(list: string[])
 local function give_away(list, visit) visit(list) end
---- @param list any[]
---- @param value any
+--- @param list any[] -- expect: explicit-any
+--- @param value any -- expect: explicit-any
 local function add(list, value) list[#list + 1] = value end
 --- @param names Readonly<string[]>
 --- @param visit fun(list: string[])
@@ -662,13 +680,13 @@ describe('check: casts', function()
     function() expects [==[
 --- @param value string|integer
 --- @param name string?
---- @param given any
+--- @param given any -- expect: explicit-any
 return function(value, name, given)
   local text = value --[[@as string]]
   local other = value --[[@as string|boolean]] -- expect: cast-type-mismatch
   local sure = name --[[@as string]]
   local items = {} --[[@as string[] ]]
-  local anything = value --[[@as any]]
+  local anything = value --[[@as any]] -- expect: explicit-any
   return text, other, sure, items, anything, given --[[@as integer]]
 end
 ]==] end
@@ -844,6 +862,20 @@ function M.remove(list)
   end
 end
 return M
+]==] end)
+
+  it('keeps what it knew after an overload whose body changes nothing', function() expects [==[
+--- @param ... any -- expect: explicit-any
+--- @return integer
+--- @overload fun(low: integer, high: integer): integer
+local function count(...) return select('#', ...) end
+
+--- @param node demo.Node
+return function(node)
+  if not node.next then return end
+  print(count(1, 2), node.next.name)
+  count('low', 2) -- expect: param-type-mismatch
+end
 ]==] end)
 
   it('checks the fallback for a function that an older Neovim lacks', function() expects [==[
@@ -1489,6 +1521,110 @@ return function(_value)
 end
 ]==] end)
 
+  it('keeps the item type of a list that is written in the `ipairs` call', function() expects [==[
+    --- @param names? string[]
+    return function(names)
+      for _, name in ipairs(names or {}) do
+        print(name.nope) -- expect: undefined-field
+      end
+      for _, name in ipairs { 'a', 'b' } do
+        print(name.nope) -- expect: undefined-field
+      end
+    end
+  ]==] end)
+
+  it(
+    'keeps the item type of a list that falls back to a shared empty table',
+    function() expects [==[
+    local EMPTY = {}
+    --- @param names? string[]
+    return function(names)
+      for _, name in ipairs(names or EMPTY) do
+        print(name.nope) -- expect: undefined-field
+      end
+    end
+  ]==] end
+  )
+
+  it('knows which names a list in the `ipairs` call holds', function() expects [==[
+    local limits = { low = 1, high = 2 }
+    for _, name in ipairs { 'low', 'high' } do
+      print(limits[name] + 1)
+    end
+    for _, name in ipairs { 'low', 'top' } do
+      print(limits[name] + 1) -- expect: need-check-nil
+    end
+  ]==] end)
+
+  it('solves a generic class from the fields of a table literal', function() expects [==[
+    --- @class View<T, P>
+    --- @field title string
+    --- @field filter fun(item: T): boolean
+    --- @field keys? fun(item: T, props: P): string
+
+    --- @generic T, P
+    --- @param view View<T, P>
+    --- @return fun(items: T[], props: P)
+    local function show(view)
+      return function(_items, _props) print(view.title) end
+    end
+
+    local pods = show {
+      title = 'Pods',
+      --- @param item { name: string }
+      filter = function(item) return item.name ~= '' end,
+      --- @param item { name: string }
+      --- @param props { region: string }
+      keys = function(item, props) return item.name .. props.region end,
+    }
+    pods({ { name = 'a' } }, { region = 'b' })
+    pods({ { name = 1 } }, { region = 'b' }) -- expect: assign-type-mismatch
+    pods({ { name = 'a' } }, { region = 1 }) -- expect: assign-type-mismatch
+  ]==] end)
+
+  it('leaves the nil of an optional field out of a type parameter', function() expects [==[
+    --- @alias Ctx<S> { state?: S, update: fun(state: S) }
+
+    --- @generic S
+    --- @param _ctx Ctx<S>
+    local function redraw(_ctx) end
+
+    --- @generic S
+    --- @param ctx Ctx<S>
+    return function(ctx) redraw(ctx) end
+  ]==] end)
+
+  it('reads a generic alias that names itself', function() expects [==[
+    --- @alias Ctx<S> { state?: S, update: fun(self: Ctx<S>, state: S) }
+
+    --- @generic S
+    --- @param ctx Ctx<S>
+    --- @param state S
+    local function set(ctx, state) ctx:update(state) end
+
+    --- @param ctx Ctx<string>
+    return function(ctx)
+      set(ctx, 'x')
+      ctx:update('x')
+      ctx:update(1) -- expect: param-type-mismatch
+    end
+  ]==] end)
+
+  it('reads a generic alias whose arguments grow', function() expects [==[
+    --- @alias Nest<S> { value: S, next?: Nest<S[]> }
+
+    --- @param nest Nest<string>
+    return function(nest)
+      print(nest.value:upper())
+      print(nest.next.value) -- expect: need-check-nil
+      --- @type Nest<integer>
+      local other = nest -- expect: assign-type-mismatch
+      --- @type Nest<string|integer>
+      local wider = nest
+      print(other, wider)
+    end
+  ]==] end)
+
   it('fills in generic classes and aliases', function() expects [==[
 --- @class demo.Box<T>
 --- @field value T
@@ -1504,7 +1640,7 @@ end
 
   it('names a class by a string argument', function() expects [==[
 --- @generic T
---- @param value any
+--- @param value any -- expect: explicit-any
 --- @param _name `T`
 --- @return T
 local function check(value, _name) return value end
@@ -1516,7 +1652,7 @@ return check
 
   it('solves a mapped type field by field', function() expects [==[
 --- @class demo.Guard<T>
---- @field parse fun(value: any): T
+--- @field parse fun(value: any): T -- expect: explicit-any
 --- @generic S
 --- @param _shape { [K in keyof S]: demo.Guard<S[K]> }
 --- @return demo.Guard<S>
@@ -1675,6 +1811,7 @@ end
     local out = {}
     --- @param data string[]
     local function collect(_, data) vim.list_extend(out, data) end
+    --- @type integer
     local job = vim.fn.jobstart(
       { 'nvim', '--clean', '-l', 'lua/nvelope.lua', '-C', project, 'check' },
       { pty = true, on_stdout = collect }
@@ -1686,4 +1823,334 @@ end
     assert.contains(report, "\27[36m`'a'`\27[0m")
     assert.contains(report, '\27[31m1 error, 0 warnings in 1 file\27[0m')
   end)
+end)
+
+describe('check: a name that nobody typed', function()
+  it('follows `dofile` into a file of the project', function()
+    expects(
+      [==[
+        local util = dofile 'spec/util.lua'
+        print(util.name:upper())
+        print(util.nope) -- expect: undefined-field
+      ]==],
+      { ['spec/util.lua'] = "return { name = 'a' }" }
+    )
+  end)
+
+  it('keeps the type that a comment gives a field of a module', function()
+    expects(
+      [==[
+        local menu = require 'demo.menu'
+        local function replace()
+          menu.pick = function(items, on_choice) on_choice(items[2]) end
+          menu.pick = 3 -- expect: assign-type-mismatch
+          --- @param items string[]
+          menu.pick = function(items, _on_choice) print(items) end
+        end
+        menu.pick({ 'a' }, function(choice)
+          print(assert(choice).nope) -- expect: undefined-field
+        end)
+        return replace
+      ]==],
+      {
+        ['lua/demo/menu.lua'] = [==[
+          local M = {}
+          --- @param items string[]
+          --- @param on_choice fun(item?: string)
+          function M.pick(items, on_choice) on_choice(items[1]) end
+          return M
+        ]==],
+      }
+    )
+  end)
+
+  it(
+    'keeps the type that a comment gives a variable whose value holds `any`',
+    function() expects [==[
+      --- @type string[]
+      local lines = vim.iter({ 'a' }):map(function(line) return line end):totable()
+      for _, line in ipairs(lines) do
+        print(line.nope) -- expect: undefined-field
+      end
+      --- @type string[]?
+      local words
+      words = vim.iter({ 'a' }):map(function(word) return word end):totable()
+      print(#words)
+    ]==] end
+  )
+
+  it('knows what a function of Lua does wherever the value is', function() expects [==[
+    local lua = { check = assert, kind_of = type }
+    --- @param first string?
+    --- @param second string?
+    --- @param third string|integer
+    --- @param fourth string|integer
+    local function f(first, second, third, fourth)
+      _G.assert(first)
+      lua.check(second)
+      print(#first, #second)
+      if _G.type(third) == 'string' then print(third:upper()) end
+      if lua.kind_of(fourth) == 'string' then print(fourth:upper()) end
+      for _, name in _G.ipairs { 'a' } do
+        print(name.nope) -- expect: undefined-field
+      end
+      print(_G.setmetatable({}, { __index = { size = 1 } }).size)
+      local ok, size = _G.pcall(string.len, 'a')
+      if ok then print(size.nope) end -- expect: undefined-field
+    end
+    return f
+  ]==] end)
+
+  it('reports a missing table whose function a call uses', function() expects [==[
+    --- @class (exact) demo.Tool
+    --- @field run fun()
+
+    --- @param tools { first?: demo.Tool, second?: demo.Tool }
+    local function f(tools)
+      tools.first.run() -- expect: need-check-nil
+      local kind = type(tools.second.run()) -- expect: need-check-nil
+      return kind
+    end
+    return f
+  ]==] end)
+
+  it('knows which argument a library function writes', function() expects [==[
+    --- @param names string[]
+    --- @param fixed Readonly<string[]>
+    local function f(names, fixed)
+      table.move(fixed, 1, 2, 1, names)
+      table.move(names, 1, 2, 1, fixed) -- expect: param-type-mismatch
+      table.move(names, 1, 2, 3)
+      table.move(fixed, 1, 2, 3) -- expect: param-type-mismatch
+      vim.list_extend(names, fixed)
+      vim.list_extend(fixed, names) -- expect: param-type-mismatch
+    end
+    return f
+  ]==] end)
+
+  it('lets code write to every copy that Neovim makes', function() expects [==[
+    --- @param fixed Readonly<string[]>
+    local function f(fixed)
+      --- @type string[], string[]
+      local first, second = vim.fn.copy(fixed), vim.fn.deepcopy(fixed)
+      first[1] = 'a'
+      second[1] = 'b'
+      fixed[1] = 'c' -- expect: readonly
+    end
+    return f
+  ]==] end)
+
+  it('forgets a field after a library function that runs other code', function() expects [==[
+    --- @param box { name?: string }
+    local function f(box)
+      if not box.name then return end
+      vim.api.nvim_get_current_buf()
+      print(#box.name)
+      vim.api.nvim_exec_autocmds('User', {})
+      print(#box.name) -- expect: need-check-nil
+      vim.uv.run()
+      print(#box.name) -- expect: need-check-nil
+      local job = vim.system { 'true' }
+      print(#box.name)
+      print(job:wait().code + 1)
+      print(#box.name) -- expect: need-check-nil
+    end
+    return f
+  ]==] end)
+
+  it('reads what a function does from its tags', function() expects [==[
+    local M = {}
+
+    --- @runs_code
+    function M.redraw() end
+
+    --- @param box { name?: string }
+    function M.f(box)
+      if not box.name then return end
+      M.redraw()
+      print(#box.name) -- expect: need-check-nil
+    end
+
+    return M
+  ]==] end)
+
+  it('gives a function of the project the behavior of a library function', function() expects [==[
+    local M = {}
+
+    --- @generic T
+    --- @param value T?
+    --- @return T
+    --- @intrinsic assert
+    function M.must(value) return assert(value, 'missing') end
+
+    --- @param list unknown[]
+    --- @return boolean
+    --- @intrinsic is_empty
+    function M.is_empty(list) return #list == 0 end
+
+    --- @generic T: table
+    --- @param value T
+    --- @return T
+    --- @intrinsic deep_copy
+    function M.copy(value) return vim.deepcopy(value) end
+
+    --- @param name string?
+    --- @param list string[]
+    --- @param fixed Readonly<string[]>
+    function M.f(name, list, fixed)
+      print(#name) -- expect: need-check-nil
+      print(#list[1]) -- expect: need-check-nil
+      if not M.is_empty(list) then print(#list[1]) end
+      local copy = M.copy(fixed)
+      copy[1] = 'a'
+    end
+
+    --- @param name string?
+    function M.g(name)
+      M.must(name)
+      print(#name)
+    end
+
+    return M
+  ]==] end)
+
+  it('reports an intrinsic that does not exist', function() expects [==[
+    --- @intrinsic asert -- expect: unknown-intrinsic
+    --- @param value unknown
+    local function must(value) assert(value) end
+    return must
+  ]==] end)
+
+  it('knows a library function through any alias', function() expects [==[
+    local api, libs = vim.api, { uv = vim.uv, lsp = vim.lsp }
+    local exec, globals, cmd = api.nvim_exec_autocmds, _G, vim.cmd
+    --- @param box { name?: string }
+    --- @param first string?
+    local function f(box, first)
+      if not box.name then return end
+      libs.uv.run()
+      print(#box.name) -- expect: need-check-nil
+      cmd 'edit'
+      print(#box.name) -- expect: need-check-nil
+      cmd.edit 'a.lua'
+      print(#box.name) -- expect: need-check-nil
+      exec('User', {})
+      print(#box.name) -- expect: need-check-nil
+      libs.lsp.buf_request_sync(0, 'shutdown')
+      print(#box.name) -- expect: need-check-nil
+      globals.assert(first)
+      print(#first, globals.tostring(1).nope) -- expect: undefined-field
+      print(_G['tostring'](1).nope) -- expect: undefined-field
+    end
+    return f
+  ]==] end)
+
+  it('lets an older Neovim lack a field of an aliased library', function() expects [==[
+    local api, vim_ = vim.api, vim
+    --- @param bytes string
+    local function send(bytes) return bytes end
+    local M = {}
+    function M.first()
+      if api.nvim_buf_set_lines then return end
+      send(1) -- expect: param-type-mismatch
+    end
+    function M.second()
+      if vim_.treesitter then return end
+      send(2) -- expect: param-type-mismatch
+    end
+    return M
+  ]==] end)
+
+  it('takes any callback where nothing says what it gets', function() expects [==[
+    --- @param fn fun(...): string
+    --- @param typed fun(...: integer)
+    local function run(fn, typed) return fn(1), typed(1) end
+
+    --- @param name string
+    local function named(name) return name end
+    --- @param name string
+    local function quiet(name) print(name) end
+    run(named, quiet) -- expect: param-type-mismatch
+    run(named, function() end)
+    return run
+  ]==] end)
+
+  it('reads the comment above a line for the first function on it', function() expects [==[
+    --- @param fn function
+    --- @param ... unknown
+    local function run(fn, ...) fn(...) end
+
+    --- @param name string
+    run(function(name) print(name.nope) end, 'a') -- expect: undefined-field
+
+    --- @param name string
+    run(function(name)
+      print(name.nope) -- expect: undefined-field
+    end, 'a')
+
+    --- @param name string
+    local later = vim.schedule_wrap(function(name) print(name.nope) end) -- expect: undefined-field
+
+    --- @param nam string -- expect: undefined-doc-param
+    run(function() end)
+
+    --- @param name string
+    local function outer(name) run(function(other) print(other, name) end) end -- expect: missing-param-type
+    return { later, outer }
+  ]==] end)
+
+  it('reports a tag that names no parameter of the function', function() expects [==[
+    --- @writes lits -- expect: undefined-doc-param
+    --- @param list string[]
+    local function fill(list) list[1] = 'a' end
+    return fill
+  ]==] end)
+
+  it('reads a function of Lua through `_G`', function() expects [==[
+    local text = _G.tostring(1)
+    print(text.nope) -- expect: undefined-field
+  ]==] end)
+
+  it('is reported where the `any` comes in, and not at each later name', function() expects [==[
+    local lib = dofile 'lib.lua' -- expect: implicit-any
+    local size = lib.size
+    local text = tostring(lib.text)
+    for _, item in ipairs(lib.items) do print(item, size, text) end
+    for _, line in ipairs(dofile 'lines.lua') do print(line) end -- expect: implicit-any
+    local later
+    later = dofile 'later.lua' -- expect: implicit-any
+    print(later)
+  ]==] end)
+
+  it('is not reported when a comment gives the type', function() expects [==[
+    local size = dofile 'size.lua' --- @type integer
+    local value = dofile('value.lua') --[[@as unknown]]
+    --- @param item any -- expect: explicit-any
+    return function(item)
+      local name = item.name
+      print(size, value, name)
+    end
+  ]==] end)
+
+  it('is not reported when nothing reads it', function() expects [==[
+    local _unused = dofile 'lib.lua'
+  ]==] end)
+
+  it('is reported once when the call of a callback uses it', function() expects [==[
+    local lib = dofile 'lib.lua' -- expect: implicit-any
+    lib.each(function(item) print(item) end)
+    dofile 'each.lua'(function(item) print(item) end) -- expect: implicit-any
+  ]==] end)
+
+  it('is not reported when its value already has a finding', function() expects [==[
+    local count = 'a' + 1 -- expect: operand-type-mismatch
+    --- @diagnostic disable-next-line: unresolved-require
+    local made = require 'made.later'
+    print(count, made)
+  ]==] end)
+
+  it('is reported in a function type', function() expects [==[
+    --- @param each fun(item, index: integer) -- expect: implicit-any
+    return function(each) each(1, 2) end
+  ]==] end)
 end)

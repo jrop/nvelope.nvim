@@ -118,7 +118,9 @@ end
 --- @param release nvelope.nvim.Release
 --- @return nvelope.nvim.Asset archive, table<string, nvelope.nvim.Asset> by_name
 local function pick_archive(release)
+  --- @type { sysname: string, machine: string }
   local uname = assert(vim.uv.os_uname())
+  --- @type string[]?
   local names = (ARCHIVES[uname.sysname] or {})[uname.machine]
   if not names then
     die(('Neovim builds no release for %s %s'):format(uname.sysname, uname.machine))
@@ -209,6 +211,7 @@ local function download(version, release)
       die(('cannot extract %s: %s'):format(archive.name, vim.trim(tar.stderr or '')))
     end
     os.remove(file)
+    --- @type string?
     local root = vim.fn.readdir(tmp)[1]
     if not root then die(archive.name .. ' is empty') end
     --- @type nvelope.nvim.Install
@@ -327,6 +330,7 @@ end
 --- @param root string
 --- @return table<string, string>
 local function environment_of(root)
+  --- @type table<string, string>
   local environment = vim.fn.environ()
   environment.PATH = root .. '/bin:' .. (environment.PATH or '')
   environment.VIMRUNTIME = root .. '/share/nvim/runtime'

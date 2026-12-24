@@ -8,10 +8,10 @@ local code = require 'nvelope.types.code'
 local MODULE = 'my.vendor.nvl.types'
 
 --- @class spec.luacats.Types
---- @field check fun(value: any, name: string, what?: string): any
---- @field check_list fun(value: any, name: string, what?: string): any[]
---- @field check_json fun(text: string?, name: string, what?: string): any
---- @field check_json_list fun(text: string?, name: string, what?: string): any[]
+--- @field check fun(value: unknown, name: string, what?: string): unknown
+--- @field check_list fun(value: unknown, name: string, what?: string): unknown[]
+--- @field check_json fun(text: string?, name: string, what?: string): unknown
+--- @field check_json_list fun(text: string?, name: string, what?: string): unknown[]
 --- @field refine fun(name: string, predicate: nvelope.types.Predicate, expects: string)
 --- @field problems table<string, string> why each class or alias that is not in the module cannot be checked
 
@@ -32,6 +32,7 @@ local function types(files, refined)
     refined_set[name] = true
   end
   local src, problems = code.source(index, names, refined_set)
+  --- @type table
   local module = assert(loadstring(src, '=' .. MODULE))()
   module.problems = problems
   return module
@@ -564,7 +565,11 @@ describe('LuaCATS checks', function()
         '---@class (exact) my.Opts',
         '---@field opacity? my.Opacity',
       }, { 'my.Opacity' })
-      t.refine('my.Opacity', function(v) return v >= 0 and v <= 1 end, 'a number in 0..1')
+      t.refine(
+        'my.Opacity',
+        function(v) return type(v) == 'number' and v >= 0 and v <= 1 end,
+        'a number in 0..1'
+      )
       assert.ok(t.check({ opacity = 0.5 }, 'my.Opts'))
       assert.contains(
         failure(function() t.check({ opacity = 'x' }, 'my.Opts') end),

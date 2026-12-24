@@ -75,14 +75,14 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- not the line of nvelope that checks it: a check through `pcall` reports no
 --- location.
 --- @param ok boolean
---- @param err any
+--- @param err unknown
 local function rethrow(ok, err)
   if not ok then die(tostring(err)) end
 end
 
 --- A manifest, with each section it leaves out empty, so no reader handles a
 --- nil that parsing already ruled out.
---- @param value any the decoded file
+--- @param value unknown the decoded file
 --- @param what string
 --- @return nvelope.deps.Manifest
 local function check_manifest(value, what)
@@ -536,8 +536,8 @@ local function save_project(project)
   project.lock.lock_version = LOCK_VERSION
   -- Most projects have no dev dependencies, so their manifest keeps no empty
   -- section for them.
-  local manifest = vim.deepcopy(project.manifest) --[[@as table<string, any>]]
-  if not next(manifest.dev_dependencies) then manifest.dev_dependencies = nil end
+  local manifest = vim.deepcopy(project.manifest) --[[@as table<string, unknown>]]
+  if not next(project.manifest.dev_dependencies) then manifest.dev_dependencies = nil end
   files.write_json(MANIFEST, manifest)
   files.write_json(LOCK, project.lock)
   files.write(gitignore_of(project_name(project)), gitignore(project))

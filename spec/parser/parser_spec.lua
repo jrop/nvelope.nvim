@@ -9,13 +9,30 @@ local TokenKind = M.TokenKind
 ---@return ParseResult
 local function parse(source) return M.parse(source) end
 
----@param source string
----@return any
-local function first_statement(source) return parse(source).ast.body.body[1] end
+---`node`, once it has the kind that the spec reads.
+---@generic T
+---@param node unknown
+---@param kind `T`
+---@return T
+local function as(node, kind)
+  local found = node --[[@as T]]
+  assert.equal((node --[[@as Node]]).kind, kind)
+  return found
+end
 
+---@generic T
 ---@param source string
----@return any
-local function return_expression(source) return first_statement('return ' .. source).values[1] end
+---@param kind `T`
+---@return T
+local function first_statement(source, kind) return as(parse(source).ast.body.body[1], kind) end
+
+---@generic T
+---@param source string
+---@param kind `T`
+---@return T
+local function return_expression(source, kind)
+  return as(first_statement('return ' .. source, 'ReturnStmt').values[1], kind)
+end
 
 ---@param source string
 ---@return ParseResult
@@ -31,75 +48,68 @@ local function first_error(errors) return assert(errors[1]) end
 
 describe('Parser statements', function()
   it('parses a local declaration', function()
-    local statement = first_statement 'local x, y = 1, 2'
-    assert.equal(statement.kind, 'LocalStmt')
+    local statement = first_statement('local x, y = 1, 2', 'LocalStmt')
     assert.equal(#statement.names, 2)
-    assert.equal(statement.names[1].name.text, 'x')
+    assert.equal(assert(statement.names[1]).name.text, 'x')
     assert.equal(#statement.values, 2)
   end)
 
   it('parses const declarations and const functions', function()
-    local declaration = first_statement 'const x, y = 1, 2'
-    assert.equal(declaration.kind, 'LocalStmt')
+    local declaration = first_statement('const x, y = 1, 2', 'LocalStmt')
     assert.equal(declaration.keyword.text, 'const')
 
-    local function_declaration = first_statement 'const function f(a) return a end'
-    assert.equal(function_declaration.kind, 'LocalFunctionStmt')
+    local function_declaration =
+      first_statement('const function f(a) return a end', 'LocalFunctionStmt')
     assert.equal(function_declaration.keyword.text, 'const')
   end)
 
   it('parses local functions and function declarations', function()
-    local local_function = first_statement 'local function f(a, ...) return a end'
-    assert.equal(local_function.kind, 'LocalFunctionStmt')
+    local local_function =
+      first_statement('local function f(a, ...) return a end', 'LocalFunctionStmt')
     assert.equal(local_function.name.name.text, 'f')
     assert.ok(local_function.body.vararg_token)
     assert.equal(#local_function.body.params, 1)
 
-    local method = first_statement 'function t:m(a) return self end'
-    assert.equal(method.kind, 'FunctionStmt')
+    local method = first_statement('function t:m(a) return self end', 'FunctionStmt')
     assert.ok(method.is_method)
     assert.equal(method.target.kind, 'OperatorExpr')
-    assert.equal(method.target.right.name.text, 'm')
+    assert.equal(assert(method.target.right).name.text, 'm')
   end)
 
   it('parses assignments and call statements', function()
-    local assignment = first_statement 'a, b.c, (d).e = 1, 2, 3'
-    assert.equal(assignment.kind, 'AssignStmt')
+    local assignment = first_statement('a, b.c, (d).e = 1, 2, 3', 'AssignStmt')
     assert.equal(#assignment.targets, 3)
     assert.equal(#assignment.values, 3)
 
-    assert.equal(first_statement('print(1)').kind, 'CallStmt')
-    assert.equal(first_statement('obj:method(1)').kind, 'CallStmt')
+    first_statement('print(1)', 'CallStmt')
+    first_statement('obj:method(1)', 'CallStmt')
   end)
 
   it('parses control flow', function()
-    assert.equal(first_statement('do local x = 1 end').kind, 'DoStmt')
-    assert.equal(first_statement('while x do break end').kind, 'WhileStmt')
-    assert.equal(first_statement('repeat x = x - 1 until x == 0').kind, 'RepeatStmt')
+    first_statement('do local x = 1 end', 'DoStmt')
+    first_statement('while x do break end', 'WhileStmt')
+    first_statement('repeat x = x - 1 until x == 0', 'RepeatStmt')
 
-    local if_statement = first_statement 'if a then x() elseif b then y() else z() end'
-    assert.equal(if_statement.kind, 'IfStmt')
+    local if_statement = first_statement('if a then x() elseif b then y() else z() end', 'IfStmt')
     assert.equal(#if_statement.clauses, 2)
-    assert.equal(if_statement.else_body.body[1].kind, 'CallStmt')
+    assert.equal(assert(assert(if_statement.else_body).body[1]).kind, 'CallStmt')
   end)
 
   it('parses numeric and generic for loops', function()
-    local numeric = first_statement 'for i = 1, 10, 2 do print(i) end'
-    assert.equal(numeric.kind, 'NumericForStmt')
+    local numeric = first_statement('for i = 1, 10, 2 do print(i) end', 'NumericForStmt')
     assert.equal(numeric.name.name.text, 'i')
-    assert.equal(numeric.step.kind, 'NumberExpr')
+    assert.equal(assert(numeric.step).kind, 'NumberExpr')
 
-    local generic = first_statement 'for k, v in pairs(t) do print(k, v) end'
-    assert.equal(generic.kind, 'GenericForStmt')
+    local generic = first_statement('for k, v in pairs(t) do print(k, v) end', 'GenericForStmt')
     assert.equal(#generic.names, 2)
     assert.equal(#generic.values, 1)
   end)
 
   it('parses return, break, labels, and LuaJIT goto', function()
-    assert.equal(first_statement('return 1, 2').kind, 'ReturnStmt')
-    assert.equal(first_statement('break').kind, 'BreakStmt')
-    assert.equal(first_statement('::label::').kind, 'LabelStmt')
-    assert.equal(first_statement('goto label\n::label::').kind, 'GotoStmt')
+    first_statement('return 1, 2', 'ReturnStmt')
+    first_statement('break', 'BreakStmt')
+    first_statement('::label::', 'LabelStmt')
+    first_statement('goto label\n::label::', 'GotoStmt')
   end)
 
   it('allows redundant semicolons after a last statement', function()
@@ -121,114 +131,111 @@ describe('Parser statements', function()
   end)
 
   it('stores the separators of every separated list', function()
-    local declaration = first_statement 'local a, b, c = 1, 2'
+    local declaration = first_statement('local a, b, c = 1, 2', 'LocalStmt')
     assert.equal(#declaration.names_separators, 2)
     assert.equal(#declaration.values_separators, 1)
-    assert.equal(declaration.values_separators[1].kind, TokenKind.Comma)
+    assert.equal(assert(declaration.values_separators[1]).kind, TokenKind.Comma)
 
-    local table_expression = return_expression '{ 1; 2, }'
+    local table_expression = return_expression('{ 1; 2, }', 'TableExpr')
     assert.equal(#table_expression.fields, 2)
-    assert.equal(table_expression.fields_separators[1].kind, TokenKind.Semicolon)
-    assert.equal(table_expression.fields_separators[2].kind, TokenKind.Comma)
+    assert.equal(assert(table_expression.fields_separators[1]).kind, TokenKind.Semicolon)
+    assert.equal(assert(table_expression.fields_separators[2]).kind, TokenKind.Comma)
 
-    local trailing_semicolon = return_expression '{ 1; }'
+    local trailing_semicolon = return_expression('{ 1; }', 'TableExpr')
     assert.equal(#trailing_semicolon.fields_separators, 1)
-    assert.equal(trailing_semicolon.fields_separators[1].kind, TokenKind.Semicolon)
+    assert.equal(assert(trailing_semicolon.fields_separators[1]).kind, TokenKind.Semicolon)
 
-    local params = return_expression('function(a, b, ...) end').body
+    local params = return_expression('function(a, b, ...) end', 'FunctionExpr').body
     assert.equal(#params.params, 2)
     assert.equal(#params.params_separators, 2)
 
-    local loop = first_statement 'for i = 1, 2, 3 do end'
+    local loop = first_statement('for i = 1, 2, 3 do end', 'NumericForStmt')
     assert.equal(loop.comma.kind, TokenKind.Comma)
-    assert.equal(loop.step_comma.kind, TokenKind.Comma)
-    assert.is_nil(first_statement('for i = 1, 2 do end').step_comma)
+    assert.equal(assert(loop.step_comma).kind, TokenKind.Comma)
+    assert.is_nil(first_statement('for i = 1, 2 do end', 'NumericForStmt').step_comma)
 
-    assert.equal(#return_expression('f(a, b)').arguments_separators, 1)
-    assert.equal(#first_statement('a, b = 1, 2').targets_separators, 1)
+    assert.equal(#assert(return_expression('f(a, b)', 'OperatorExpr').arguments_separators), 1)
+    assert.equal(#first_statement('a, b = 1, 2', 'AssignStmt').targets_separators, 1)
   end)
 
   it('keeps goto contextual', function()
-    local declaration = first_statement 'local goto = 1'
-    assert.equal(declaration.kind, 'LocalStmt')
-    assert.equal(declaration.names[1].name.text, 'goto')
-    assert.equal(first_statement('goto = 1').kind, 'AssignStmt')
-    assert.equal(first_statement('goto()').kind, 'CallStmt')
+    local declaration = first_statement('local goto = 1', 'LocalStmt')
+    assert.equal(assert(declaration.names[1]).name.text, 'goto')
+    first_statement('goto = 1', 'AssignStmt')
+    first_statement('goto()', 'CallStmt')
   end)
 
   it('parses continue and keeps it contextual', function()
-    assert.equal(first_statement('while true do continue end').body.body[1].kind, 'ContinueStmt')
-    assert.equal(first_statement('repeat continue until true').body.body[1].kind, 'ContinueStmt')
-    assert.equal(first_statement('local continue = 1').names[1].name.text, 'continue')
-    assert.equal(first_statement('continue = 1').kind, 'AssignStmt')
-    assert.equal(first_statement('continue()').kind, 'CallStmt')
+    assert.equal(
+      assert(first_statement('while true do continue end', 'WhileStmt').body.body[1]).kind,
+      'ContinueStmt'
+    )
+    assert.equal(
+      assert(first_statement('repeat continue until true', 'RepeatStmt').body.body[1]).kind,
+      'ContinueStmt'
+    )
+    assert.equal(
+      assert(first_statement('local continue = 1', 'LocalStmt').names[1]).name.text,
+      'continue'
+    )
+    first_statement('continue = 1', 'AssignStmt')
+    first_statement('continue()', 'CallStmt')
   end)
 
   it('parses compound assignments', function()
-    local sum = first_statement 'x += 1'
-    assert.equal(sum.kind, 'CompoundAssignStmt')
+    local sum = first_statement('x += 1', 'CompoundAssignStmt')
     assert.equal(sum.op, '+')
-    assert.equal(sum.op_tokens[1].kind, TokenKind.PlusEqual)
+    assert.equal(assert(sum.op_tokens[1]).kind, TokenKind.PlusEqual)
     assert.equal(sum.value.kind, 'NumberExpr')
 
-    local xor = first_statement 'x ~= 1'
-    assert.equal(xor.kind, 'CompoundAssignStmt')
+    local xor = first_statement('x ~= 1', 'CompoundAssignStmt')
     assert.equal(xor.op, '~')
-    assert.equal(xor.op_tokens[1].kind, TokenKind.NotEqual)
+    assert.equal(assert(xor.op_tokens[1]).kind, TokenKind.NotEqual)
 
-    assert.equal(first_statement('x ..= "s"').op, '..')
-    assert.equal(first_statement('x ~>>= 1').op, '~>>')
+    assert.equal(first_statement('x ..= "s"', 'CompoundAssignStmt').op, '..')
+    assert.equal(first_statement('x ~>>= 1', 'CompoundAssignStmt').op, '~>>')
   end)
 end)
 
 describe('Parser expressions', function()
   it('honors operator precedence', function()
-    local plus = return_expression '1 + 2 * 3'
-    assert.equal(plus.kind, 'OperatorExpr')
+    local plus = return_expression('1 + 2 * 3', 'OperatorExpr')
     assert.equal(plus.op, '+')
-    assert.equal(plus.op_tokens[1].kind, TokenKind.Plus)
-    assert.equal(plus.right.kind, 'OperatorExpr')
-    assert.equal(plus.right.op, '*')
+    assert.equal(assert(plus.op_tokens[1]).kind, TokenKind.Plus)
+    assert.equal(as(plus.right, 'OperatorExpr').op, '*')
 
-    local and_or = return_expression 'a or b and c'
+    local and_or = return_expression('a or b and c', 'OperatorExpr')
     assert.equal(and_or.op, 'or')
-    assert.equal(and_or.right.op, 'and')
+    assert.equal(as(and_or.right, 'OperatorExpr').op, 'and')
   end)
 
   it('makes exponentiation and concatenation right associative', function()
-    local power = return_expression '2 ^ 3 ^ 2'
-    assert.equal(power.kind, 'OperatorExpr')
-    assert.equal(power.right.kind, 'OperatorExpr')
-    assert.equal(power.right.op, '^')
+    local power = return_expression('2 ^ 3 ^ 2', 'OperatorExpr')
+    assert.equal(as(power.right, 'OperatorExpr').op, '^')
 
-    local concat = return_expression '1 .. 2 .. 3'
-    assert.equal(concat.kind, 'OperatorExpr')
-    assert.equal(concat.right.kind, 'OperatorExpr')
-    assert.equal(concat.right.op, '..')
+    local concat = return_expression('1 .. 2 .. 3', 'OperatorExpr')
+    assert.equal(as(concat.right, 'OperatorExpr').op, '..')
   end)
 
   it('binds unary operators between multiplication and exponentiation', function()
-    local negation = return_expression '-2 ^ 2'
-    assert.equal(negation.kind, 'OperatorExpr')
-    assert.equal(negation.right.kind, 'OperatorExpr')
+    local negation = return_expression('-2 ^ 2', 'OperatorExpr')
+    assert.equal(assert(negation.right).kind, 'OperatorExpr')
 
-    local not_equal = return_expression 'not a == b'
-    assert.equal(not_equal.kind, 'OperatorExpr')
+    local not_equal = return_expression('not a == b', 'OperatorExpr')
     assert.equal(not_equal.op, '==')
-    assert.equal(not_equal.left.kind, 'OperatorExpr')
+    assert.equal(assert(not_equal.left).kind, 'OperatorExpr')
   end)
 
   it('parses bitwise, shift, and alias operators', function()
-    local bitwise = return_expression '1 | 2 & 3'
-    assert.equal(bitwise.kind, 'OperatorExpr')
+    local bitwise = return_expression('1 | 2 & 3', 'OperatorExpr')
     assert.equal(bitwise.op, '|')
-    assert.equal(bitwise.right.op, '&')
+    assert.equal(as(bitwise.right, 'OperatorExpr').op, '&')
 
-    local shift = return_expression '1 << 2 + 3'
+    local shift = return_expression('1 << 2 + 3', 'OperatorExpr')
     assert.equal(shift.op, '<<')
-    assert.equal(shift.right.kind, 'OperatorExpr')
+    assert.equal(assert(shift.right).kind, 'OperatorExpr')
 
-    assert.equal(return_expression('~a').op, '~')
+    assert.equal(return_expression('~a', 'OperatorExpr').op, '~')
   end)
 
   it('gives aliases their canonical operator and keeps the written token', function()
@@ -239,32 +246,29 @@ describe('Parser expressions', function()
       { '!a', 'not', TokenKind.Bang },
     }
     for _, case in ipairs(cases) do
-      local expression = return_expression(case[1])
+      local expression = return_expression(case[1], 'OperatorExpr')
       assert.equal(expression.op, case[2], case[1])
-      assert.equal(expression.op_tokens[1].kind, case[3], case[1])
+      assert.equal(assert(expression.op_tokens[1]).kind, case[3], case[1])
     end
   end)
 
   it('gives coalesce the same precedence as or', function()
-    local chain = return_expression 'a ?? b ?? c'
-    assert.equal(chain.kind, 'OperatorExpr')
+    local chain = return_expression('a ?? b ?? c', 'OperatorExpr')
     assert.equal(chain.op, '??')
-    assert.equal(chain.left.kind, 'OperatorExpr')
+    assert.equal(assert(chain.left).kind, 'OperatorExpr')
 
-    local mixed = return_expression 'a or b ?? c'
+    local mixed = return_expression('a or b ?? c', 'OperatorExpr')
     assert.equal(mixed.op, '??')
-    assert.equal(mixed.left.op, 'or')
+    assert.equal(as(mixed.left, 'OperatorExpr').op, 'or')
   end)
 
   it('parses right-associative ternaries', function()
-    local ternary = return_expression 'a ? b : c ? d : e'
-    assert.equal(ternary.kind, 'ConditionalExpr')
+    local ternary = return_expression('a ? b : c ? d : e', 'ConditionalExpr')
     assert.equal(ternary.alternate.kind, 'ConditionalExpr')
 
-    local nested = return_expression 'a ? (b ? c : d) : e'
-    assert.equal(nested.kind, 'ConditionalExpr')
+    local nested = return_expression('a ? (b ? c : d) : e', 'ConditionalExpr')
     assert.equal(nested.consequent.kind, 'ParenExpr')
-    assert.equal(nested.consequent.expression.kind, 'ConditionalExpr')
+    assert.equal(assert(nested.consequent.expression).kind, 'ConditionalExpr')
 
     assert.ok(#parse('return a ? b:c() : d').errors > 0)
     assert.equal(#parse('return a ? (b:c()) : d').errors, 0)
@@ -287,54 +291,53 @@ describe('Parser expressions', function()
       { 'f(1)', 'OperatorExpr', '(', 'LParen' },
     }
     for _, case in ipairs(cases) do
-      local expression = return_expression(case[1])
+      local expression = return_expression(case[1], 'OperatorExpr')
       assert.equal(expression.kind, case[2], case[1])
       assert.equal(expression.op, case[3], case[1])
       assert.equal(kinds(expression.op_tokens), case[4], case[1])
     end
 
-    local sugar = return_expression 'f "x"'
+    local sugar = return_expression('f "x"', 'OperatorExpr')
     assert.is_nil(sugar.op)
     assert.equal(#sugar.op_tokens, 0)
   end)
 
   it('allows comments and whitespace inside a combined operator, as LuaJIT does', function()
-    local spaced = return_expression 'a?. [1]'
+    local spaced = return_expression('a?. [1]', 'OperatorExpr')
     assert.equal(spaced.op, '?.[')
-    local commented = return_expression 'a?.--[[x]](1)'
+    local commented = return_expression('a?.--[[x]](1)', 'OperatorExpr')
     assert.equal(commented.op, '?.(')
-    assert.equal(commented.op_tokens[1].trailing[1].kind, TokenKind.LongComment)
+    assert.equal(assert(assert(commented.op_tokens[1]).trailing[1]).kind, TokenKind.LongComment)
   end)
 
   it('stores each ?. once, on the access it is written in', function()
-    local field = return_expression 'a?.b.c'
+    local field = return_expression('a?.b.c', 'OperatorExpr')
     assert.equal(field.op, '.')
-    assert.equal(field.left.op, '?.')
+    assert.equal(as(field.left, 'OperatorExpr').op, '?.')
 
-    local index = return_expression 'a?.[1]?.[2]'
+    local index = return_expression('a?.[1]?.[2]', 'OperatorExpr')
     assert.equal(index.op, '?.[')
-    assert.equal(index.left.op, '?.[')
-    assert.ok(index.op_tokens[1] ~= index.left.op_tokens[1])
+    assert.equal(as(index.left, 'OperatorExpr').op, '?.[')
+    assert.ok(index.op_tokens[1] ~= as(index.left, 'OperatorExpr').op_tokens[1])
     assert.ok(#parse('return a?..b').errors > 0)
   end)
 
   it('parses arrow functions', function()
-    local single = return_expression 'x -> x + 1'
-    assert.equal(single.kind, 'ArrowFunctionExpr')
+    local single = return_expression('x -> x + 1', 'ArrowFunctionExpr')
     assert.equal(#single.params, 1)
     assert.is_nil(single.do_token)
     assert.equal(single.body.kind, 'OperatorExpr')
 
-    local params = return_expression '|x, ...| -> x'
+    local params = return_expression('|x, ...| -> x', 'ArrowFunctionExpr')
     assert.equal(#params.params, 1)
     assert.ok(params.vararg_token)
 
-    assert.equal(#return_expression('|| -> 1').params, 0)
+    assert.equal(#return_expression('|| -> 1', 'ArrowFunctionExpr').params, 0)
 
-    local block = return_expression 'x -> do return x end'
+    local block = return_expression('x -> do return x end', 'ArrowFunctionExpr')
     assert.ok(block.do_token)
     assert.equal(block.body.kind, 'Block')
-    assert.equal(block.end_token.kind, TokenKind.End)
+    assert.equal(assert(block.end_token).kind, TokenKind.End)
   end)
 
   it("enforces Lua 5.1's call newline rule", function()
@@ -349,65 +352,56 @@ describe('Parser expressions', function()
   end)
 
   it('represents every operator application with one node kind', function()
-    local unary = return_expression '-a'
-    assert.equal(unary.kind, 'OperatorExpr')
+    local unary = return_expression('-a', 'OperatorExpr')
     assert.is_nil(unary.left)
-    assert.equal(unary.right.kind, 'NameExpr')
+    assert.equal(assert(unary.right).kind, 'NameExpr')
 
-    local binary = return_expression 'a + b'
-    assert.equal(binary.kind, 'OperatorExpr')
-    assert.equal(binary.left.kind, 'NameExpr')
-    assert.equal(binary.right.kind, 'NameExpr')
+    local binary = return_expression('a + b', 'OperatorExpr')
+    assert.equal(assert(binary.left).kind, 'NameExpr')
+    assert.equal(assert(binary.right).kind, 'NameExpr')
 
-    local index = return_expression 'a[b]'
-    assert.equal(index.kind, 'OperatorExpr')
+    local index = return_expression('a[b]', 'OperatorExpr')
     assert.is_nil(index.arguments)
-    assert.equal(index.right.kind, 'NameExpr')
-    assert.equal(index.close.kind, TokenKind.RBracket)
+    assert.equal(assert(index.right).kind, 'NameExpr')
+    assert.equal(assert(index.close).kind, TokenKind.RBracket)
 
-    local call = return_expression 'f(x)'
-    assert.equal(call.kind, 'OperatorExpr')
+    local call = return_expression('f(x)', 'OperatorExpr')
     assert.is_nil(call.right)
-    assert.equal(call.arguments[1].kind, 'NameExpr')
-    assert.equal(call.close.kind, TokenKind.RParen)
+    assert.equal(assert(assert(call.arguments)[1]).kind, 'NameExpr')
+    assert.equal(assert(call.close).kind, TokenKind.RParen)
   end)
 
   it('parses calls, indexes, and call sugar', function()
-    local index = return_expression 'f(1)(2).x'
-    assert.equal(index.kind, 'OperatorExpr')
-    assert.equal(index.left.kind, 'OperatorExpr')
+    local index = return_expression('f(1)(2).x', 'OperatorExpr')
+    assert.equal(assert(index.left).kind, 'OperatorExpr')
 
-    local string_call = return_expression 'f "x"'
-    assert.equal(string_call.kind, 'OperatorExpr')
-    assert.equal(string_call.arguments[1].kind, 'StringExpr')
+    local string_call = return_expression('f "x"', 'OperatorExpr')
+    assert.equal(assert(assert(string_call.arguments)[1]).kind, 'StringExpr')
 
-    local table_call = return_expression 'f {}'
-    assert.equal(table_call.kind, 'OperatorExpr')
+    local table_call = return_expression('f {}', 'OperatorExpr')
     assert.is_nil(table_call.close)
-    assert.equal(table_call.arguments[1].kind, 'TableExpr')
+    assert.equal(assert(assert(table_call.arguments)[1]).kind, 'TableExpr')
 
-    local method_string = return_expression 'obj:method "x"'
+    local method_string = return_expression('obj:method "x"', 'OperatorExpr')
     assert.is_nil(method_string.op)
-    assert.equal(method_string.left.op, ':')
-    assert.equal(method_string.arguments[1].kind, 'StringExpr')
+    assert.equal(as(method_string.left, 'OperatorExpr').op, ':')
+    assert.equal(assert(assert(method_string.arguments)[1]).kind, 'StringExpr')
 
-    local method_table = return_expression 'obj:method {}'
-    assert.equal(method_table.left.op, ':')
-    assert.equal(method_table.arguments[1].kind, 'TableExpr')
+    local method_table = return_expression('obj:method {}', 'OperatorExpr')
+    assert.equal(as(method_table.left, 'OperatorExpr').op, ':')
+    assert.equal(assert(assert(method_table.arguments)[1]).kind, 'TableExpr')
 
-    local method_long = return_expression 'io.stderr:write[[x]]'
-    assert.equal(method_long.left.op, ':')
-    assert.equal(method_long.arguments[1].kind, 'StringExpr')
+    local method_long = return_expression('io.stderr:write[[x]]', 'OperatorExpr')
+    assert.equal(as(method_long.left, 'OperatorExpr').op, ':')
+    assert.equal(assert(assert(method_long.arguments)[1]).kind, 'StringExpr')
   end)
 
   it('parses a method call as a call whose callee is a : access', function()
-    local method = return_expression 'obj:method(1)'
-    assert.equal(method.kind, 'OperatorExpr')
+    local method = return_expression('obj:method(1)', 'OperatorExpr')
     assert.equal(method.op, '(')
-    assert.equal(method.left.kind, 'OperatorExpr')
-    assert.equal(method.left.op, ':')
-    assert.equal(method.left.right.name.text, 'method')
-    assert.equal(method.left.left.name.text, 'obj')
+    assert.equal(as(method.left, 'OperatorExpr').op, ':')
+    assert.equal(assert(assert(as(method.left, 'OperatorExpr').right).name).text, 'method')
+    assert.equal(assert(assert(as(method.left, 'OperatorExpr').left).name).text, 'obj')
   end)
 
   it('accepts ?. on either side of a method name, as LuaJIT does', function()
@@ -420,9 +414,9 @@ describe('Parser expressions', function()
     }
     for _, case in ipairs(cases) do
       assert.equal(#parse('return ' .. case[1]).errors, 0, case[1])
-      local call = return_expression(case[1])
+      local call = return_expression(case[1], 'OperatorExpr')
       assert.equal(call.kind, 'OperatorExpr', case[1])
-      assert.equal(call.left.op, case[2], case[1])
+      assert.equal(as(call.left, 'OperatorExpr').op, case[2], case[1])
       assert.equal(call.op, case[3], case[1])
     end
     assert.ok(#parse('return a:m?.b').errors > 0)
@@ -434,42 +428,47 @@ describe('Parser expressions', function()
   end)
 
   it('parses table fields in all three styles', function()
-    local table_expression = return_expression '{ a = 1, [2] = 3, 4, }'
-    assert.equal(table_expression.kind, 'TableExpr')
+    local table_expression = return_expression('{ a = 1, [2] = 3, 4, }', 'TableExpr')
     assert.equal(#table_expression.fields, 3)
-    assert.equal(table_expression.fields[1].style, 'named')
-    assert.equal(table_expression.fields[1].key.kind, 'NameExpr')
-    assert.equal(table_expression.fields[2].style, 'indexed')
-    assert.equal(table_expression.fields[2].key.kind, 'NumberExpr')
-    assert.equal(table_expression.fields[3].style, 'positional')
+    assert.equal(assert(table_expression.fields[1]).style, 'named')
+    assert.equal(assert(assert(table_expression.fields[1]).key).kind, 'NameExpr')
+    assert.equal(assert(table_expression.fields[2]).style, 'indexed')
+    assert.equal(assert(assert(table_expression.fields[2]).key).kind, 'NumberExpr')
+    assert.equal(assert(table_expression.fields[3]).style, 'positional')
 
-    local positional_name = return_expression '{ a }'
-    assert.equal(positional_name.fields[1].style, 'positional')
-    assert.equal(positional_name.fields[1].value.kind, 'NameExpr')
+    local positional_name = return_expression('{ a }', 'TableExpr')
+    assert.equal(assert(positional_name.fields[1]).style, 'positional')
+    assert.equal(assert(positional_name.fields[1]).value.kind, 'NameExpr')
   end)
 
   it('parses function expressions', function()
-    local function_expression = return_expression 'function(a, b, ...) return a end'
-    assert.equal(function_expression.kind, 'FunctionExpr')
+    local function_expression =
+      return_expression('function(a, b, ...) return a end', 'FunctionExpr')
     assert.equal(#function_expression.body.params, 2)
-    assert.equal(function_expression.body.vararg_token.kind, TokenKind.Ellipsis)
+    assert.equal(assert(function_expression.body.vararg_token).kind, TokenKind.Ellipsis)
   end)
 end)
 
 describe('Parser LuaJIT literals', function()
   it('keeps raw numeric text in the AST', function()
-    local value = first_statement('local x = 0x1p4').values[1]
+    local value = assert(first_statement('local x = 0x1p4', 'LocalStmt').values[1])
     assert.equal(value.kind, 'NumberExpr')
-    assert.equal(value.token.text, '0x1p4')
+    assert.equal(assert(value.token).text, '0x1p4')
 
-    assert.equal(first_statement('local x = 1ULL').values[1].kind, 'NumberExpr')
-    assert.equal(first_statement('local x = 0b101').values[1].kind, 'NumberExpr')
+    assert.equal(
+      assert(first_statement('local x = 1ULL', 'LocalStmt').values[1]).kind,
+      'NumberExpr'
+    )
+    assert.equal(
+      assert(first_statement('local x = 0b101', 'LocalStmt').values[1]).kind,
+      'NumberExpr'
+    )
   end)
 
   it('keeps string escapes raw in the AST', function()
-    local value = first_statement('local x = "\\u{1F600}"').values[1]
+    local value = assert(first_statement('local x = "\\u{1F600}"', 'LocalStmt').values[1])
     assert.equal(value.kind, 'StringExpr')
-    assert.equal(value.token.text, '"\\u{1F600}"')
+    assert.equal(assert(value.token).text, '"\\u{1F600}"')
   end)
 end)
 
@@ -544,8 +543,8 @@ describe('Parser spans and tokens', function()
   end)
 
   it('gives empty blocks a zero-width span', function()
-    local if_statement = first_statement 'if a then end'
-    local body = if_statement.clauses[1].body
+    local if_statement = first_statement('if a then end', 'IfStmt')
+    local body = assert(if_statement.clauses[1]).body
     assert.equal(body.kind, 'Block')
     assert.equal(body.stop, body.start - 1)
   end)
@@ -559,21 +558,24 @@ describe('Parser spans and tokens', function()
   end)
 
   it('stores the key tokens on nodes', function()
-    local statement = first_statement 'local x = 1 + 2'
+    local statement = first_statement('local x = 1 + 2', 'LocalStmt')
     assert.equal(statement.keyword.kind, TokenKind.Local)
-    assert.equal(statement.names[1].name.kind, TokenKind.Name)
-    assert.equal(statement.values[1].op_tokens[1].kind, TokenKind.Plus)
+    assert.equal(assert(statement.names[1]).name.kind, TokenKind.Name)
+    assert.equal(assert(assert(assert(statement.values[1]).op_tokens)[1]).kind, TokenKind.Plus)
 
-    assert.equal(first_statement('return 1').keyword.kind, TokenKind.Return)
-    assert.equal(first_statement('do end').keyword.kind, TokenKind.Do)
-    assert.equal(first_statement('if a then end').clauses[1].keyword.kind, TokenKind.If)
+    assert.equal(first_statement('return 1', 'ReturnStmt').keyword.kind, TokenKind.Return)
+    assert.equal(first_statement('do end', 'DoStmt').keyword.kind, TokenKind.Do)
+    assert.equal(
+      assert(first_statement('if a then end', 'IfStmt').clauses[1]).keyword.kind,
+      TokenKind.If
+    )
   end)
 
   it('attaches leading comments to the first token', function()
-    local statement = first_statement '-- lead\nlocal x = 1'
+    local statement = first_statement('-- lead\nlocal x = 1', 'LocalStmt')
     assert.equal(statement.keyword.line, 2)
     assert.equal(#statement.keyword.leading, 2)
-    assert.equal(statement.keyword.leading[1].kind, TokenKind.Comment)
+    assert.equal(assert(statement.keyword.leading[1]).kind, TokenKind.Comment)
   end)
 
   it('rejects a trailing separator outside table constructors', function()
@@ -594,13 +596,13 @@ describe('Parser spans and tokens', function()
 
   it('ends a declaration without values at its last name', function()
     local source = 'local x, y'
-    local declaration = first_statement(source)
+    local declaration = first_statement(source, 'LocalStmt')
     assert.is_nil(declaration.equal_token)
     assert.equal(declaration.stop, #source)
   end)
 
   it('records start and end positions', function()
-    local name = first_statement('local x = 1').names[1]
+    local name = assert(first_statement('local x = 1', 'LocalStmt').names[1])
     assert.equal(name.line, 1)
     assert.equal(name.column, 7)
     assert.equal(name.end_line, 1)

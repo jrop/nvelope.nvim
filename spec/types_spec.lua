@@ -335,6 +335,7 @@ describe('the types build output', function()
 
       local myplug = load_bundle(out)()
       assert.equal(myplug.setup { name = 'a' }, 'a')
+      --- @type boolean, unknown
       local ok, err = pcall(myplug.setup, { name = 1, color = 'red' })
       assert.ok(not ok)
       assert.equal(tostring(err):gsub('^[^:]*:%d+: ', ''), (dev_error:gsub('^[^:]*:%d+: ', '')))
@@ -354,6 +355,7 @@ describe('the types build output', function()
       assert.contains(run_in(project, CALL_SETUP:format '{ name = 1 }'), want)
       local out = project .. '-out/myplug.lua'
       run_ok { '-C', project, 'bundle', '--out', out, 'myplug' }
+      --- @type boolean, unknown
       local ok, err = pcall(load_bundle(out)().setup, { name = 1 })
       assert.ok(not ok)
       assert.contains(tostring(err), want)
@@ -375,6 +377,7 @@ describe('the types build output', function()
       run_ok { '-C', project, 'bundle', '--out', out, 'myplug' }
       vim.fn.delete(project .. '/lua', 'rf')
       local myplug = load_bundle(out)()
+      --- @type boolean, unknown
       local ok, err = pcall(function() return myplug.setup { { name = 'a' }, { name = 1 } } end)
       assert.ok(not ok)
       assert.contains(tostring(err), want)
@@ -428,7 +431,8 @@ io.stdout:write(select(2, pcall(myplug.all, '[{"x": 1}, {"x": "b"}]')))
       install(project, {})
       local out = project .. '-out/myplug.lua'
       run_ok { '-C', project, 'bundle', '--out', out, 'myplug' }
-      local check = load_bundle(out)() --[[@as fun(value: any): boolean, string]]
+      local check = load_bundle(out)() --[[@as unknown]]
+      --- @cast check fun(value: unknown): boolean, string
       assert.equal(check { x = 1 }, true)
       local ok, err = check { x = 'a' }
       assert.equal(ok, false)
@@ -481,7 +485,8 @@ io.stdout:write(select(2, pcall(myplug.all, '[{"x": 1}, {"x": "b"}]')))
       local out = project .. '-out/myplug.lua'
       run_ok { '-C', project, 'bundle', '--out', out, 'myplug' }
       vim.fn.delete(project .. '/lua', 'rf')
-      local check = load_bundle(out)() --[[@as fun(value: table): table]]
+      local check = load_bundle(out)() --[[@as unknown]]
+      --- @cast check fun(value: table): table
       assert.equal(check({ id = 1, name = 'a' }).id, 1)
       local ok, err = pcall(check, { id = 'x', name = 'a' })
       assert.ok(not ok)

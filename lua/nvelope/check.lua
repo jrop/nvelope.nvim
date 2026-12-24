@@ -11,12 +11,59 @@ local reach = require 'nvelope.check.reach'
 --- the code is written.
 local M = {}
 
+--- The edit that puts `@async` above the first tag of a function's comment, or
+--- right above a function without a tag.
+--- @param definition nvelope.check.Reachable
+--- @return Edit
+local function add_async(definition)
+  local file, statement = definition.file, definition.statement
+  local block = file.docs.before[statement.line]
+  for _, comment in ipairs(block and block.comments or {}) do
+    if comment.tag then
+      return { start = comment.start, stop = comment.start - 1, text = '--- @async\n' }
+    end
+  end
+  return { start = statement.start, stop = statement.start - 1, text = '--- @async\n' }
+end
+
+--- The functions that may suspend, although nothing tells the project's users.
+--- @param program nvelope.check.Program
+--- @param flow nvelope.check.Flow
+--- @param exported nvelope.check.Reachable[]
+--- @return nvelope.Finding[]
+local function missing_async(program, flow, exported)
+  local out, seen = {}, {}
+  for _, definition in ipairs(exported) do
+    local file, class = definition.file, definition.class
+    local node = definition.node or definition.statement
+    local doc = program:doc_at(file, definition.statement.line)
+    local is_stated = doc and doc.is_async or class and class.decl.declared[definition.name]
+    local is_missing = definition.body and not is_stated and flow:body_suspends(definition.body)
+    if
+      is_missing
+      and not seen[node]
+      and not disable.hides(program:disables(file), node.line, 'missing-async')
+    then
+      seen[node] = true
+      local message = ('`%s` may suspend its coroutine, so it needs `--- @async`'):format(
+        file.src:sub(node.start, node.stop)
+      )
+      table.insert(
+        out,
+        new_finding(file.path, node, 'missing-async', message, { add_async(definition) })
+      )
+    end
+  end
+  return out
+end
+
 --- @param root string
+--- @param buffers? table<string, string> the text to check in place of a file on disk, by path below `root`
 --- @return nvelope.Finding[]
 --- @return integer files how many sources were checked
-function M.check(root)
+function M.check(root, buffers)
   root = vim.fs.normalize(vim.fn.fnamemodify(root, ':p')):gsub('/$', '')
-  local program = open(root)
+  local program = open(root, nil, buffers)
   local flow, own = Flow.check(program, files.own_lua(root))
   for _, file in ipairs(own) do
     if #file.errors == 0 then
@@ -31,7 +78,9 @@ function M.check(root)
       table.insert(flow.findings, new_finding(file.path, err, 'syntax', err.message))
     end
   end
-  for _, definition in ipairs(reach.unreached(program, own, flow)) do
+  local unreached, exported = reach.unreached(program, own, flow)
+  vim.list_extend(flow.findings, missing_async(program, flow, exported))
+  for _, definition in ipairs(unreached) do
     local file, node = definition.file, definition.node
     local is_function = definition.body and flow.followed[node]
     if is_function and not disable.hides(program:disables(file), node.line, 'unused-function') then
@@ -68,7 +117,10 @@ local function styled(code, text) return ('\27[%dm%s\27[0m'):format(code, text) 
 --- error: the program may do the wrong thing, or the checker cannot tell.
 local WARNINGS = {
   ['else-after-return'] = true,
+  ['explicit-any'] = true,
   ['if-wraps-function-body'] = true,
+  ['implicit-any'] = true,
+  ['missing-async'] = true,
   ['nesting-depth'] = true,
   ['no-goto'] = true,
   ['redundant-cast'] = true,
@@ -76,6 +128,10 @@ local WARNINGS = {
   ['unused-function'] = true,
   ['unused-local'] = true,
 }
+
+--- @param finding nvelope.Finding
+--- @return boolean
+function M.is_warning(finding) return WARNINGS[finding.code] == true end
 
 --- @param count integer
 --- @param noun string
@@ -109,7 +165,7 @@ function M.run(root, color, should_fix)
   if fixed > 0 then lines[1] = ('fixed %d findings'):format(fixed) end
   local errors, warnings = 0, 0
   for _, f in ipairs(findings) do
-    local is_warning = WARNINGS[f.code] == true
+    local is_warning = M.is_warning(f)
     if is_warning then
       warnings = warnings + 1
     else

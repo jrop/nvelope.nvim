@@ -75,6 +75,7 @@ local M = {}
 
 --- @class nvelope.types.Function: nvelope.types.Node
 --- @field kind 'function'
+--- @field async? boolean whether it may suspend the coroutine that calls it
 --- @field type_params nvelope.types.TypeParam[]
 --- @field params nvelope.types.Param[]
 --- @field returns nvelope.types.Return[]
@@ -237,16 +238,20 @@ function Reader:returns()
 end
 
 --- @param start integer
+--- @param is_async boolean
 --- @return nvelope.types.Type
-function Reader:function_type(start)
+function Reader:function_type(start, is_async)
   local type_params = self:accept '<' and self:list('>', self.type_param) or {}
   self:expect '('
   local params = self:list(')', self.param)
   local returns = self:accept ':' and self:returns() or {}
-  return self:node(
-    start,
-    { kind = 'function', type_params = type_params, params = params, returns = returns }
-  )
+  return self:node(start, {
+    kind = 'function',
+    type_params = type_params,
+    params = params,
+    returns = returns,
+    async = is_async or nil,
+  })
 end
 
 --- @return nvelope.types.TableField
@@ -319,9 +324,8 @@ function Reader:primary()
   if template then return self:node(start, { kind = 'template', name = template:sub(2, -2) }) end
   local number = self:take '^%-?%d+%.?%d*'
   if number then return self:node(start, { kind = 'literal', value = tonumber(number) }) end
-  if self:take '^async[ \t]+%f[%a]fun%f[(<]' or self:take '^fun%f[(<]' then
-    return self:function_type(start)
-  end
+  local is_async = self:take '^async[ \t]+%f[%a]fun%f[(<]' ~= nil
+  if is_async or self:take '^fun%f[(<]' then return self:function_type(start, is_async) end
   if self:take '^keyof[ \t]+' then
     return self:node(start, { kind = 'keyof', inner = self:postfix() })
   end
@@ -426,7 +430,7 @@ function M.each(part, visit)
   if part.kind then
     visit(part --[[@as nvelope.types.Type]])
   end
-  for _, child in pairs(part) do
+  for _, child in pairs(part --[[@as table<unknown, unknown>]]) do
     if type(child) == 'table' then M.each(child, visit) end
   end
 end

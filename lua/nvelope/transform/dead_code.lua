@@ -4,7 +4,7 @@ local parser = require 'nvelope.parser'
 local REMOVED_STATEMENT = 'do end'
 
 --- @param node Node?
---- @return boolean known, any value
+--- @return boolean known, string|number|boolean|nil value
 local function static_value(node)
   if not node then return false, nil end
   local kind = node.kind

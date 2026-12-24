@@ -1,4 +1,5 @@
 local assert = require('nvelope.vendor.test').assert
+local check = require 'nvelope.check'
 
 --- What every spec file shares: fixture trees, the CLI run in a child Neovim,
 --- and local git remotes. Each case writes a small source tree to a temporary
@@ -10,7 +11,7 @@ local assert = require('nvelope.vendor.test').assert
 --- @field modules number
 
 --- Temporary paths created by the current test, removed in after_each.
-local created = {}
+local created = {} --- @type string[]
 
 --- @param path string
 local function track(path) created[#created + 1] = path end
@@ -33,6 +34,28 @@ local function fixture(files)
     f:close()
   end
   return root
+end
+
+--- Checks a project, in which the lines of `path` name in `-- expect: <code>`
+--- everything that the check must report.
+--- @param files table<string, string>
+--- @param path string
+local function expect_findings(files, path)
+  local wanted, got = {}, {}
+  local number = 0
+  for line in (assert(files[path]) .. '\n'):gmatch '(.-)\n' do
+    number = number + 1
+    local codes = line:match '%-%- expect: ([%a%-, ]+)$' or ''
+    for code in codes:gmatch '[%a%-]+' do
+      wanted[#wanted + 1] = number .. ': ' .. code
+    end
+  end
+  for _, finding in ipairs((check.check(fixture(files)))) do
+    got[#got + 1] = finding.line .. ': ' .. finding.code
+  end
+  table.sort(wanted)
+  table.sort(got)
+  assert.deep_equal(got, wanted)
 end
 
 --- @param path string
@@ -177,7 +200,7 @@ local function load_module()
 end
 
 --- @param path string
---- @return function
+--- @return fun(...: unknown): table
 local function load_bundle(path)
   local chunk, err = loadstring(slurp(path), '@' .. path)
   assert.ok(chunk, err)
@@ -191,7 +214,7 @@ end
 --- @param root string
 --- @param entry string?
 --- @param opts { bin?: boolean, exclude?: string[], define?: table<string, string> }?
---- @return function chunk, spec.helpers.CliResult result
+--- @return fun(...: unknown): table chunk, spec.helpers.CliResult result
 local function compile_bundle(root, entry, opts)
   opts = opts or {}
   local out = root .. '-out/' .. (entry or 'registry') .. '.lua'
@@ -235,8 +258,20 @@ local function main_guarded(...)
 end
 
 --- @param path string
---- @return any
+--- @return unknown
 local function read_json(path) return vim.json.decode(slurp(path)) end
+
+--- @param project string
+--- @return nvelope.deps.Manifest
+local function read_manifest(project)
+  return read_json(project .. '/nvelope.json') --[[@as nvelope.deps.Manifest]]
+end
+
+--- @param project string
+--- @return nvelope.deps.Lock
+local function read_lock(project)
+  return read_json(project .. '/nvelope.lock.json') --[[@as nvelope.deps.Lock]]
+end
 
 --- @param path string
 --- @param value table
@@ -302,7 +337,7 @@ end
 --- @generic T
 --- @param project string
 --- @param alias string
---- @param use fun(value: any): T
+--- @param use fun(value: unknown): T
 --- @return T
 local function load_vendored(project, alias, use)
   for name in pairs(package.loaded) do
@@ -321,7 +356,10 @@ end
 --- @param project string
 --- @param alias string
 local function require_vendored(project, alias)
-  return load_vendored(project, alias, function(registry) return registry[alias]() end)
+  return load_vendored(project, alias, function(registry)
+    local loaders = registry --[[@as table<string, fun(): unknown>]]
+    return assert(loaders[alias])()
+  end)
 end
 
 --- Run `install` in `project` and require it to succeed.
@@ -339,7 +377,7 @@ end
 --- cannot link. `rawset` keeps emmylua from inferring `package.loaded`'s value
 --- type from these strings, which would flag every real module assigned there.
 --- @param name string
---- @param value any
+--- @param value unknown
 local function stub_host_module(name, value) rawset(package.loaded, name, value) end
 
 --- Bundle `src` as the entry module `entry`, with `files` beside it, and run
@@ -350,17 +388,19 @@ local function stub_host_module(name, value) rawset(package.loaded, name, value)
 --- @param src string
 --- @param define table<string, string>?
 --- @param files table<string, string>? other fixture files
---- @return any value, string module, number? error_line
+--- @return unknown value, string module, number? error_line
 local function run_entry(src, define, files)
   local root = fixture(vim.tbl_extend('error', { ['entry.lua'] = src }, files or {}))
   local chunk, result = compile_bundle(root, 'entry', { define = define })
   local lines = vim.split(slurp(result.out), '\n', { plain = true })
+  --- @type integer
   local header = vim.fn.index(lines, 'local function __entry(arg, ...)') + 1
   assert(header > 0, 'no entry module in ' .. result.out)
   -- The body's closing `end` is the line before the wrapper. `match` counts
   -- from 0 and `header` from 1, so this search starts on the line after the
   -- header, and the 0-based wrapper index is the 1-based `end` line. The
   -- field name ends with the module's hash.
+  --- @type integer
   local footer = vim.fn.match(
     lines,
     [[^__mods\._\x\+ = function(...) return __load(.*, __entry, arg, ...) end$]],
@@ -368,6 +408,7 @@ local function run_entry(src, define, files)
   )
   local module = table.concat(lines, '\n', header + 1, footer - 1)
 
+  --- @type boolean, unknown
   local ok, value = pcall(chunk)
   if ok then return value, module, nil end
   local bundle_line = assert(tonumber(tostring(value):match ':(%d+):'), tostring(value))
@@ -410,7 +451,7 @@ end
 local function sha256_file(path)
   local cmd = vim.fn.executable 'sha256sum' == 1 and { 'sha256sum', path }
     or { 'shasum', '-a', '256', path }
-  return (assert(vim.system(cmd, { text = true }):wait().stdout):match '^%x+')
+  return assert(assert(vim.system(cmd, { text = true }):wait().stdout):match '^%x+')
 end
 
 --- A folder of fake Neovim releases, for `NVL_NEOVIM_RELEASES`. Each release's archive holds a `bin/nvim`
@@ -496,6 +537,8 @@ return {
   compile_bundle = compile_bundle,
   main_guarded = main_guarded,
   read_json = read_json,
+  read_lock = read_lock,
+  read_manifest = read_manifest,
   write_json = write_json,
   git = git,
   remote = remote,
@@ -506,4 +549,5 @@ return {
   stub_host_module = stub_host_module,
   run_entry = run_entry,
   remove_created = remove_created,
+  expect_findings = expect_findings,
 }

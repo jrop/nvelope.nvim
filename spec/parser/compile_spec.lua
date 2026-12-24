@@ -81,10 +81,11 @@ local function run_in_lua51(code)
   return result.stdout --[[@as string]]
 end
 
+---@type function
 local describe_results = assert(loadstring(DESCRIBE_RESULTS .. 'return describe'))()
 
 ---@param source string
----@return any[]
+---@return unknown[]
 local function run(source)
   local compiled = compile(source)
   local chunk = assert(loadstring(compiled))

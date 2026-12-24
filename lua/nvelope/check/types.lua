@@ -15,10 +15,12 @@ local M = {}
 --- @class nvelope.check.ShapeField
 --- @field type nvelope.check.Type
 --- @field optional? boolean
+--- @field stated? boolean whether a comment gives the type
 
 --- What every type has. Equal types have the same `id`.
 --- @class nvelope.check.Common
 --- @field id integer
+--- @field coroutine? nvelope.check.Fn the body that a thread, or a function from `coroutine.wrap`, runs
 --- @field writable? nvelope.check.Type what `Readonly` is around, on a type with that mark
 
 --- `Readonly<T>`, before `T` is known.
@@ -59,15 +61,54 @@ local M = {}
 --- @field k 'pack'
 --- @field items nvelope.check.Pack
 
+--- What names a field of a table, or an item.
+--- @alias nvelope.check.Key string|number|boolean
+
+--- What the comments declare under one name.
+--- @class nvelope.check.Decl
+--- @field id integer
+--- @field name string
+--- @field params nvelope.check.Var[]
+
+--- What an index field, such as `@field [string] T`, declares.
+--- @class nvelope.check.Entry
+--- @field key nvelope.check.Type
+--- @field val nvelope.check.Type
+--- @field optional? boolean
+
+--- @class nvelope.check.Operator
+--- @field operand? nvelope.check.Type
+--- @field result nvelope.check.Type
+
+--- @class nvelope.check.ClassDecl: nvelope.check.Decl
+--- @field vars table<string, nvelope.check.Type> the type parameters in scope
+--- @field declared table<nvelope.check.Key, nvelope.types.DocField> what `@field` declares
+--- @field docs nvelope.types.DocClass[] every comment that declares a part of the class
+--- @field sources { file: nvelope.check.File, line: integer }[] the sources whose code can add fields
+--- @field members table<nvelope.check.Key, nvelope.check.ShapeField> what the code assigns
+--- @field is_library? boolean whether Lua or Neovim declares it
+--- @field provided table<nvelope.check.Key, true> the declared fields that the code assigns
+--- @field cache table<nvelope.check.Key, nvelope.check.ShapeField> the declared fields that were read
+--- @field called? nvelope.check.Fn what calling the class calls, from the `__call` of its metatable
+--- @field field fun(name: nvelope.check.Key): nvelope.check.ShapeField?
+--- @field parents fun(): nvelope.check.Type[]
+--- @field index fun(): nvelope.check.Entry[]
+--- @field call fun(): nvelope.check.Fn?
+--- @field operators fun(name: string): nvelope.check.Operator[]
+
+--- @class nvelope.check.AliasDecl: nvelope.check.Decl
+--- @field pending? boolean whether it is still being read, so it cannot be opened
+--- @field expand fun(args: nvelope.check.Type[]): nvelope.check.Type
+
 --- @class nvelope.check.Class: nvelope.check.Common
 --- @field k 'class'
---- @field decl any
+--- @field decl nvelope.check.ClassDecl
 --- @field args nvelope.check.Type[]
 
 --- An alias that names itself.
 --- @class nvelope.check.Ref: nvelope.check.Common
 --- @field k 'ref'
---- @field decl any
+--- @field decl nvelope.check.AliasDecl
 --- @field args nvelope.check.Type[]
 
 --- A global path that has members, such as `vim.api`.
@@ -107,7 +148,7 @@ local M = {}
 --- A table whose fields a source or a comment lists.
 --- @class nvelope.check.Shape: nvelope.check.Common
 --- @field k 'shape'
---- @field fields table<any, nvelope.check.ShapeField>
+--- @field fields table<nvelope.check.Key, nvelope.check.ShapeField>
 --- @field index { key: nvelope.check.Type, val: nvelope.check.Type }[]
 --- @field open? boolean whether assignments may add fields
 --- @field meta? nvelope.check.Type where missing fields are looked up
@@ -117,19 +158,29 @@ local M = {}
 --- @field made_in? nvelope.check.Frame
 --- @field made_at? integer
 
+--- What a function does, which its type does not say.
+--- @class nvelope.check.Facts
+--- @field operation? string what the checker computes for a call, such as `append`
+--- @field shares_name? integer the position of the argument that names something for the whole session
+--- @field runs_code? boolean whether it runs other code, which it does not name, before it returns
+--- @field writes? integer[] the positions of the arguments whose table it may change: it changes the first one that a call gives
+
 --- @class nvelope.check.Fn: nvelope.check.Common
 --- @field k 'fn'
 --- @field params nvelope.check.Param[]
 --- @field vararg? nvelope.check.Type
+--- @field after_vararg? integer how many of the last parameters come after `...`, as in `fun(...: T..., callback: fun())`
 --- @field rets? nvelope.check.Pack[] the alternatives that it returns, or nil until its body is read
 --- @field tparams? nvelope.check.Var[]
 --- @field overloads? nvelope.check.Fn[]
---- @field qual? string a global function's path, such as `vim.schedule`
---- @field node any the body of a function that a source defines
+--- @field facts? nvelope.check.Facts
+--- @field is_library? boolean whether it is a function of Lua or Neovim
+--- @field node? Body the body of a function that a source defines
 --- @field file? nvelope.check.File
---- @field env? any
+--- @field env? nvelope.check.State
 --- @field outer_params? table<nvelope.check.Place, { given: table<integer, table<nvelope.check.Step, nvelope.check.Given>>, index: integer }> the parameters of the functions around it
 --- @field method? boolean
+--- @field async? boolean whether an annotation says that it may suspend the coroutine that calls it
 --- @field state? string
 --- @field stated? boolean whether a comment gives the function its type
 --- @field contextual? nvelope.check.Fn the type that the place it is passed to gives it
@@ -201,9 +252,10 @@ M.failure = M.new { k = 'any' }
 M['true'], M['false'] = M.literal(true), M.literal(false)
 M.self = M.new { k = 'var', name = 'self' }
 
+--- What tells one list of types from another.
 --- @param list nvelope.check.Type[]
 --- @return string
-local function ids(list)
+function M.ids(list)
   local out = {}
   for i, t in ipairs(list) do
     out[i] = t.id
@@ -225,30 +277,32 @@ end
 --- @param items nvelope.check.Pack
 function M.tuple(items)
   local rest = items.rest and ':' .. items.rest.id or ''
-  return intern('tup:' .. ids(items) .. rest, { k = 'tuple', items = items })
+  return intern('tup:' .. M.ids(items) .. rest, { k = 'tuple', items = items })
 end
 
 --- Several types in the place of one, for a variadic type parameter.
 --- @param items nvelope.check.Pack
 function M.pack(items)
   local rest = items.rest and ':' .. items.rest.id or ''
-  return intern('pack:' .. ids(items) .. rest, { k = 'pack', items = items })
+  return intern('pack:' .. M.ids(items) .. rest, { k = 'pack', items = items })
 end
 
---- @param decl table
+--- @param decl nvelope.check.ClassDecl
 --- @param args nvelope.check.Type[]
 --- @return nvelope.check.Class
 function M.class(decl, args)
+  local only = #args == 1 and args[1].k == 'pack' and args[1].items
+  if only and #only == 1 and not only.rest then args = { only[1] } end
   local class =
-    intern('cls:' .. decl.id .. ':' .. ids(args), { k = 'class', decl = decl, args = args })
+    intern('cls:' .. decl.id .. ':' .. M.ids(args), { k = 'class', decl = decl, args = args })
   return class --[[@as nvelope.check.Class]]
 end
 
 --- An alias that names itself, read only when something looks inside it.
---- @param decl table
+--- @param decl nvelope.check.AliasDecl
 --- @param args nvelope.check.Type[]
 function M.ref(decl, args)
-  return intern('ref:' .. decl.id .. ':' .. ids(args), { k = 'ref', decl = decl, args = args })
+  return intern('ref:' .. decl.id .. ':' .. M.ids(args), { k = 'ref', decl = decl, args = args })
 end
 
 --- @param path string
@@ -270,7 +324,7 @@ end
 --- @return boolean
 local function is_pending(t)
   if t.k == 'readonly' then t = t.writable end
-  return t.k == 'ref' and t.decl.pending
+  return t.k == 'ref' and t.decl.pending == true
 end
 
 local TABLES = { array = true, map = true, tuple = true, class = true, shape = true, table = true }
@@ -296,7 +350,7 @@ function M.readonly(t, keep_vars)
   if OPEN[t.k] then return intern('ro:' .. t.id, { k = 'readonly', writable = t }) end
   if not TABLES[t.k] then return t end
   local marked = {}
-  for name, value in pairs(t) do
+  for name, value in pairs(t --[[@as table<string, unknown>]]) do
     marked[name] = value
   end
   marked.writable = t
@@ -396,14 +450,14 @@ function M.union(list)
   if #out == 0 then return M.never end
   if #out == 1 then return out[1] end
   table.sort(out, function(a, b) return a.id < b.id end)
-  return intern('uni:' .. ids(out), { k = 'union', members = out })
+  return intern('uni:' .. M.ids(out), { k = 'union', members = out })
 end
 
 --- @param list nvelope.check.Type[]
 --- @return nvelope.check.Type
 function M.intersection(list)
   if #list == 1 then return list[1] end
-  return intern('int:' .. ids(list), { k = 'intersection', members = list })
+  return intern('int:' .. M.ids(list), { k = 'intersection', members = list })
 end
 
 --- @param t nvelope.check.Type
@@ -578,9 +632,13 @@ function M.show(t, depth)
       local text = param.type and ': ' .. M.show(param.type, depth) or ''
       params[i] = param.name .. (param.optional and '?' or '') .. text
     end
-    if t.vararg then params[#params + 1] = '...' end
+    if t.vararg then table.insert(params, #params + 1 - (t.after_vararg or 0), '...') end
     local rets = t.rets and t.rets[1] and show_pack(t.rets[1], depth) or ''
-    return ('fun(%s)%s'):format(table.concat(params, ', '), rets ~= '' and ': ' .. rets or '')
+    return ('%sfun(%s)%s'):format(
+      t.async and 'async ' or '',
+      table.concat(params, ', '),
+      rets ~= '' and ': ' .. rets or ''
+    )
   elseif k == 'shape' then
     local out = {} --- @type string[]
     for name, field in pairs(t.fields) do

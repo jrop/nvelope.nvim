@@ -3,21 +3,18 @@
 --- `nvelope.types.code`, which writes the Lua code that makes them.
 local M = {}
 
---- A checker, or the code that makes one, by the combinators of `t`.
---- @alias nvelope.types.Built any
-
 --- The class or alias `name`, built, or nil when the index has none of that
 --- name. It raises `{ invalid = message }` when the type cannot be checked.
---- @alias nvelope.types.Resolve fun(name: string): nvelope.types.Built?
+--- @alias nvelope.types.Resolve fun(name: string): string?
 
 --- A type that cannot be checked raises `{ invalid = message }`, where the
 --- message starts with the `<path>:<line>` at fault.
---- @param t table the combinators
+--- @param t nvelope.types.Combinators
 --- @param index nvelope.types.Index
 --- @param refined table<string, true> the refined classes and aliases: a refined class is checked by its predicate alone
---- @return nvelope.types.Resolve resolve, table<string, nvelope.types.Built> built each class and alias resolved so far
+--- @return nvelope.types.Resolve resolve, table<string, string> built each class and alias resolved so far
 function M.new(t, index, refined)
-  local built, building = {}, {}
+  local built, building = {}, {} --- @type table<string, string>, table<string, true>
   --- @type nvelope.types.Resolve
   local resolve
 
@@ -29,7 +26,7 @@ function M.new(t, index, refined)
   --- A class or alias that a type names, which is built first so that its
   --- problems surface where it is named, or nil when the index has none.
   --- @param name string
-  --- @return nvelope.types.Built?
+  --- @return string?
   local function reference(name)
     if not building[name] and not resolve(name) then return nil end
     return t.ref(name)
@@ -38,13 +35,13 @@ function M.new(t, index, refined)
   --- @param read nvelope.types.Type
   --- @param where string
   --- @param context string such as `field 'mode' of my.Opts: `
-  --- @return nvelope.types.Built
+  --- @return string
   local function type_of(read, where, context)
     --- @param message string
     --- @return never
     local function fail_here(message) return fail(where, context .. message) end
     --- @param part nvelope.types.Type
-    --- @return nvelope.types.Built
+    --- @return string
     local function build(part) return type_of(part, where, context) end
 
     if read.kind == 'invalid' then fail_here(read.message) end
@@ -69,7 +66,7 @@ function M.new(t, index, refined)
       return t.record(read.text, fields, index_field)
     end
     -- Only calling a function shows what it takes and returns.
-    if read.kind == 'function' then return t.builtin 'function' end
+    if read.kind == 'function' then return assert(t.builtin 'function') end
     if read.kind ~= 'name' then
       fail_here(("cannot check '%s': %s types are not supported"):format(read.text, read.kind))
     end
@@ -82,6 +79,7 @@ function M.new(t, index, refined)
       if named.name ~= 'table' or #named.args ~= 2 then
         fail_here(("cannot check '%s': generic types are not supported"):format(read.text))
       end
+      --- @type string?, string?
       local key, value = unpack(vim.tbl_map(build, named.args))
       return t.record(read.text, {}, { key = key, value = value })
     end
@@ -94,9 +92,9 @@ function M.new(t, index, refined)
   --- the class declares hides a parent's field of that name.
   --- @param name string
   --- @param class nvelope.types.Class
-  --- @param fields table<any, nvelope.types.Built>
+  --- @param fields table<string|number|boolean, string>
   --- @param seen table<string, true>
-  --- @return { key: nvelope.types.Built, value: nvelope.types.Built }? index the `[K]: V` field
+  --- @return { key: string, value: string }? index the `[K]: V` field
   local function collect(name, class, fields, seen)
     seen[name] = true
     local index_field
@@ -167,15 +165,14 @@ function M.new(t, index, refined)
       return built[name]
     end
     building[name] = true
-    local ok, checker
-    if class then
-      ok, checker = pcall(class_checker, name, class)
-    elseif alias then
-      ok, checker = pcall(alias_checker, name, alias)
-    end
+    local ok, checker = pcall(
+      function()
+        return class and class_checker(name, class) or alias_checker(name, assert(alias))
+      end
+    )
     building[name] = nil
-    if ok and refined[name] then checker = t.refined(name, checker) end
     if not ok then error(checker, 0) end
+    if refined[name] then checker = t.refined(name, checker) end
     built[name] = checker
     return checker
   end

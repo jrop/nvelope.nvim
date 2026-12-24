@@ -30,6 +30,7 @@ local function installed_and_release(version, latest)
   local nvl, release = dir .. '/bin/nvl', dir .. '/release'
   build_nvl(nvl, version)
   build_nvl(release .. '/nvl', latest)
+  --- @type string
   local sum = vim.fn.sha256(h.slurp(release .. '/nvl'))
   local f = assert(io.open(release .. '/nvl.sha256', 'wb'))
   f:write(sum .. '  nvl\n')

@@ -77,7 +77,7 @@ end
 --- and as the working directory, so it reads and requires the project's files.
 --- @param dir string the project
 --- @param script string relative to `dir`
---- @return string|table
+--- @return nvelope.literal.Value
 local function run_script(dir, script)
   local runner = vim.fn.tempname()
   local out = runner .. '.out'
@@ -90,13 +90,14 @@ local function run_script(dir, script)
     :wait()
   os.remove(runner)
   if proc.code ~= 0 then die(('%s failed: %s'):format(script, vim.trim(proc.stderr or ''))) end
+  --- @type nvelope.literal.Value
   local result = vim.mpack.decode(assert(files.read(out)))[1]
   os.remove(out)
   return result
 end
 
 --- @param script string
---- @param result string|table
+--- @param result nvelope.literal.Value
 --- @return string
 local function render(script, result)
   local source = type(result) == 'string' and result or 'return ' .. literal.write(result)

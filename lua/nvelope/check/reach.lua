@@ -1,6 +1,7 @@
 local Lexer = require 'nvelope.parser.lexer'
 local T = require 'nvelope.check.types'
 local TokenKind = require('nvelope.parser.token').TokenKind
+local conventions = require 'nvelope.check.conventions'
 local definitions = require 'nvelope.check.definitions'
 local docs = require 'nvelope.types.docs'
 local nodes = require 'nvelope.parser.nodes'
@@ -25,6 +26,7 @@ local M = {}
 --- @field bodies table<Node, true> the functions, by their bodies
 --- @field loose boolean whether the type leaves open which function it is
 --- @field blind? boolean whether neither the table nor the field is known
+--- @field open? table<string, true> for a computed key, the fields it can name whose type leaves open which function they hold
 
 --- A definition, with what the walk needs to know about it.
 --- @class nvelope.check.Reachable: nvelope.check.Definition
@@ -61,7 +63,7 @@ end
 
 --- Every field of `t` that code gave it or a comment declares.
 --- @param t nvelope.check.Type
---- @return table<any, nvelope.check.ShapeField>
+--- @return table<nvelope.check.Key, nvelope.check.ShapeField>
 local function all_fields(t)
   local out = vim.tbl_extend('force', {}, relate.fields(t) or {})
   if t.k == 'shape' and t.meta then
@@ -86,8 +88,14 @@ function M.record_all(read, t)
   for _, member in ipairs(T.members(T.force(t))) do
     member = T.writable(T.force(member))
     read.blind = read.blind or OPAQUE[member.k] ~= nil
-    for _, field in pairs(all_fields(member)) do
-      M.record(read, field.type)
+    for name, field in pairs(all_fields(member)) do
+      local one = { bodies = read.bodies, loose = false } --- @type nvelope.check.FieldRead
+      M.record(one, field.type)
+      if one.loose and type(name) == 'string' then
+        read.open = read.open or {}
+        read.open[name] = true
+      end
+      read.loose = read.loose or one.loose
     end
   end
 end
@@ -130,10 +138,13 @@ local function public(exports, definitions, by_name)
     end
   end
   while #pending > 0 do
-    local t = T.writable(T.force(assert(table.remove(pending)))) --[[@as any]]
-    local key = t.k == 'class' and t.decl or t
+    local given = T.writable(assert(table.remove(pending)))
+    local t = T.writable(T.force(given))
+    -- The arguments of a generic type that names itself can grow without end.
+    local key = given.k == 'ref' and given.decl or t.k == 'class' and t.decl or t
     if not seen[key] then
       seen[key] = true
+      if given.k == 'ref' then vim.list_extend(pending, given.args) end
       if t.k == 'fn' then
         found[#found + 1] = definitions[t.node]
         for _, param in ipairs(t.params) do
@@ -154,7 +165,7 @@ local function public(exports, definitions, by_name)
 end
 
 --- @param class nvelope.check.Class
---- @param ancestor any a class's declaration
+--- @param ancestor nvelope.check.ClassDecl a class's declaration
 --- @return boolean
 local function extends(class, ancestor)
   for _, parent in ipairs(relate.parents(class)) do
@@ -173,7 +184,7 @@ end
 --- @field held_by table<Node|Binding, Binding> the table that a variable, or a `require` call, always gives, by the variable that its own module declares
 --- @field use table<Binding, nvelope.check.TableUse>
 
---- @param node any
+--- @param node Node
 --- @return Node? base the `M` of `M.name` and `M['name']`
 local function base_of_field(node)
   if node.arguments or not node.left then return nil end
@@ -183,10 +194,10 @@ local function base_of_field(node)
 end
 
 --- The nodes of `file` that use a table without letting go of it, by how.
---- @param chunk any
---- @param loaded nvelope.transform.Requires
+--- @param chunk Chunk
+--- @param operations table<Node, string> `Flow.operations`
 --- @return table<Node, nvelope.check.TableUse>
-local function followed_uses(chunk, loaded)
+local function followed_uses(chunk, operations)
   local out = {} --- @type table<Node, nvelope.check.TableUse>
   local last = chunk.body.body[#chunk.body.body]
   if last and last.kind == 'ReturnStmt' and #last.values == 1 then out[last.values[1]] = 'exact' end
@@ -195,19 +206,22 @@ local function followed_uses(chunk, loaded)
       local base = base_of_field(node)
       if base then out[base] = 'exact' end
       if node.op == ':' or node.op == '?.:' then out[assert(node.left)] = 'typed' end
-      local arguments = node.arguments
-      local is_meta = arguments and loaded:holds_global(node.left) == 'setmetatable'
-      local meta = is_meta and arguments[2]
+      local arguments = operations[node] == 'setmetatable' and node.arguments
+      local meta = arguments and arguments[2]
       if meta then out[meta] = 'typed' end
     end,
     AssignStmt = function(node)
-      local target = node.targets[1] --[[@as any]]
-      local name = #node.targets == 1 and base_of_field(target) and target.right.name
+      local target = node.targets[1]
       local value = node.values[1]
-      if value and name and name.text == '__index' then out[value] = 'typed' end
+      local is_index = #node.targets == 1
+        and target
+        and target.kind == 'OperatorExpr'
+        and target.op == '.'
+        and target.right.name.text == '__index'
+      if value and is_index then out[value] = 'typed' end
     end,
     TableField = function(node)
-      local key = node.style == 'named' and node.key --[[@as any]]
+      local key = node.style == 'named' and node.key
       if key and key.name.text == '__index' then out[node.value] = 'typed' end
     end,
   })
@@ -218,8 +232,9 @@ end
 --- @param own nvelope.check.File[]
 --- @param made table<Binding, true> the variables that always hold a table made where they are declared
 --- @param is_entry fun(file: nvelope.check.File): boolean
+--- @param operations table<Node, string> `Flow.operations`
 --- @return nvelope.check.Tables
-local function find_tables(program, own, made, is_entry)
+local function find_tables(program, own, made, is_entry, operations)
   local held_by, use = {}, {} --- @type table<Node|Binding, Binding>, table<Binding, nvelope.check.TableUse>
   local returned = {} --- @type table<string, Binding> by path
   local imported = {} --- @type table<Binding, true>
@@ -246,7 +261,7 @@ local function find_tables(program, own, made, is_entry)
   for _, file in ipairs(own) do
     local chunk = program:chunk(file)
     local loaded = requires(chunk)
-    local uses = followed_uses(chunk, loaded)
+    local uses = followed_uses(chunk, operations)
     local loads = {} --- @type table<Node, Binding>
     for node, load in pairs(loaded.calls) do
       local path = load.module and program:find_module(load.module)
@@ -293,7 +308,7 @@ end
 --- The definitions of a project, by each way that code can name one.
 --- @class nvelope.check.Index
 --- @field list nvelope.check.Reachable[]
---- @field by_statement table<any, nvelope.check.Reachable>
+--- @field by_statement table<Statement, nvelope.check.Reachable>
 --- @field by_body table<Node, nvelope.check.Reachable> those of functions in a field
 --- @field by_name table<string, nvelope.check.Reachable[]> those of fields
 --- @field by_binding table<Binding, nvelope.check.Reachable[]> those of variables
@@ -329,8 +344,8 @@ local function given_by(read, name, index)
 end
 
 --- The fields that code in a string reads. Neovim runs such code later, as in
---- `<cmd>lua require('demo').run()<cr>` or `v:lua.require'demo'.run`. A string
---- holds code when it calls `require` with a string or reads `v:lua`.
+--- `<cmd>lua require('demo').run()<cr>`. A string holds code when it calls
+--- `require` with a string.
 --- @param text string
 --- @return string[]
 local function names_in_code(text)
@@ -354,8 +369,6 @@ local function names_in_code(text)
       local argument = kind_at(i + 1) == TokenKind.LParen and kind_at(i + 2) or kind_at(i + 1)
       is_code = is_code or argument == TokenKind.String or argument == TokenKind.LongString
     end
-    is_code = is_code
-      or name_at(i) == 'v' and kind_at(i + 1) == TokenKind.Colon and name_at(i + 2) == 'lua'
     local reads_field = kind_at(i - 1) == TokenKind.Dot or kind_at(i - 1) == TokenKind.Colon
     if reads_field then names[#names + 1] = name_at(i) end
   end
@@ -363,7 +376,7 @@ local function names_in_code(text)
 end
 
 --- What one top-level statement can reach.
---- @param statement any
+--- @param statement Statement
 --- @param file nvelope.check.File
 --- @param index nvelope.check.Index
 --- @param reads table<Node, nvelope.check.FieldRead>
@@ -390,6 +403,9 @@ local function reached_by(statement, file, index, reads)
         local computed = not node.arguments and (node.op == '[' or node.op == '?.[')
         blind = blind or (read and read.blind or computed and not read) == true
         vim.list_extend(out, given_by(read, nil, index))
+        for open in pairs(read and read.open or {}) do
+          vim.list_extend(out, given_by(read, open, index))
+        end
         return
       end
       local held_by = index.tables.held_by
@@ -430,10 +446,8 @@ end
 --- @param definition nvelope.check.Reachable
 --- @return boolean
 local function is_called_by_name(definition)
-  local path = definition.file.path
-  local is_health = path:match '/health%.lua$' or path:match '/health/init%.lua$'
   return (definition.name or ''):sub(1, 2) == '__'
-    or definition.name == 'check' and is_health ~= nil
+    or conventions.is_called(definition.file.path, definition.name)
 end
 
 --- The definitions in `own` that nothing reaches.
@@ -441,18 +455,24 @@ end
 --- @param own nvelope.check.File[]
 --- @param flow nvelope.check.Flow after it checked `own`
 --- @param removes? boolean whether the caller removes what is not reached, so that a table that nothing follows keeps every field
---- @return nvelope.check.Reachable[]
+--- @return nvelope.check.Reachable[] unreached
+--- @return nvelope.check.Reachable[] exported what users of the project can reach
 function M.unreached(program, own, flow, removes)
   --- @param file nvelope.check.File
   --- @return boolean
-  local function is_entry(file)
-    local rel = file.path:sub(#program.root + 2)
-    return (rel:match '^lua/[^/]+%.lua$' or rel:match '^lua/[^/]+/init%.lua$') ~= nil
-  end
+  local function is_entry(file) return conventions.is_entry(file.path:sub(#program.root + 2)) end
   own = vim.tbl_filter(function(file) return #file.errors == 0 end, own)
 
   local made = {} --- @type table<Binding, true>
-  local index = { list = {}, by_statement = {}, by_body = {}, by_name = {}, by_binding = {} }
+  --- @type nvelope.check.Index
+  local index = {
+    list = {},
+    by_statement = {},
+    by_body = {},
+    by_name = {},
+    by_binding = {},
+    tables = { held_by = {}, use = {} },
+  }
   for _, file in ipairs(own) do
     local found, tables = definitions.find(program, file)
     made = vim.tbl_extend('force', made, tables)
@@ -460,7 +480,7 @@ function M.unreached(program, own, flow, removes)
       table.insert(index.list, reachable(file, definition))
     end
   end
-  index.tables = find_tables(program, own, made, is_entry)
+  index.tables = find_tables(program, own, made, is_entry, flow.operations)
 
   --- Whether a walk that does not reach the definition proves that it is unused.
   --- @param definition nvelope.check.Reachable
@@ -474,8 +494,9 @@ function M.unreached(program, own, flow, removes)
     return not removes or use == 'typed' and not blind
   end
 
-  --- @param map table<any, nvelope.check.Reachable[]>
-  --- @param key any
+  --- @generic K
+  --- @param map table<K, nvelope.check.Reachable[]>
+  --- @param key K
   --- @param definition nvelope.check.Reachable
   local function add(map, key, definition)
     map[key] = map[key] or {}
@@ -515,7 +536,8 @@ function M.unreached(program, own, flow, removes)
     local exported = is_entry(file) and file.exports and file.exports[1]
     if exported then exports[#exports + 1] = exported end
   end
-  vim.list_extend(pending, public(exports, index.by_body, index.by_name))
+  local exported = public(exports, index.by_body, index.by_name)
+  vim.list_extend(pending, exported)
 
   local used = {} --- @type table<nvelope.check.Reachable, true>
   while #pending > 0 do
@@ -525,7 +547,8 @@ function M.unreached(program, own, flow, removes)
       vim.list_extend(pending, inside[definition] or {})
     end
   end
-  return vim.tbl_filter(function(definition) return not used[definition] end, index.list)
+  local unreached = vim.tbl_filter(function(definition) return not used[definition] end, index.list)
+  return unreached, exported
 end
 
 return M

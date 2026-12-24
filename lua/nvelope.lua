@@ -37,6 +37,8 @@ local check = require 'nvelope.check'
 local deps = require 'nvelope.deps'
 local embed = require 'nvelope.vendor.nvl.embed'
 local fmt = require 'nvelope.fmt'
+local lsp = require 'nvelope.lsp'
+local lsp_worker = require 'nvelope.lsp.worker'
 local nvim = require 'nvelope.nvim'
 local scaffold = require 'nvelope.scaffold'
 local scripts = require 'nvelope.scripts'
@@ -64,6 +66,7 @@ Commands:
   fmt                Format the project's own Lua
   check              Check the types and the style of the project's own Lua
                      (experimental)
+  lsp                Show what check finds in an editor (experimental)
   nvim <command>     Install and run Neovim releases
   run [<script>]       Run a script from nvelope.json, or list the scripts
   skill              Print a SKILL.md that teaches coding agents to use nvl
@@ -105,13 +108,37 @@ local function report(lines)
   return table.concat(lines, '\n')
 end
 
+--- What args.nvim reads an option as. A list is an option that can repeat, and
+--- another option's name is an alias of it.
+--- @alias nvelope.OptionKind string|string[]
+
+--- The arguments after a command, as args.nvim gives them: each command gets
+--- only the options that it owns.
+--- @class nvelope.Parsed
+--- @field _ string[] the ones that are not options
+--- @field ['--help']? boolean
+--- @field ['--check']? boolean
+--- @field ['--root']? string
+--- @field ['--out']? string
+--- @field ['--exclude']? string[]
+--- @field ['--bin']? boolean
+--- @field ['--define']? string[]
+--- @field ['--force']? boolean
+--- @field ['--as']? string
+--- @field ['--frozen']? boolean
+--- @field ['--dev']? boolean
+--- @field ['--fix']? boolean
+--- @field ['--fail-on-warnings']? boolean
+--- @field ['--worker']? boolean
+--- @field ['--neovim']? string
+
 --- Each command owns its options, its usage text, and a `run` that turns the
 --- parsed options into stdout lines, so `main` owns every process-level concern.
 --- Every command also accepts `-h`/`--help`, added when the spec is built.
 --- @class nvelope.Command
---- @field options table<string, any> an args.nvim spec for this command
+--- @field options table<string, nvelope.OptionKind>
 --- @field usage string
---- @field run fun(parsed: table): string?, integer? the output, if any, then the exit status when it is not 0
+--- @field run fun(parsed: nvelope.Parsed): string?, integer? the output, if any, then the exit status when it is not 0
 
 --- @type table<string, nvelope.Command>
 local COMMANDS = {
@@ -344,7 +371,9 @@ Options:
 ]],
     run = function(parsed)
       local alias, spec = parsed._[1], parsed._[2]
-      if not spec then die 'missing alias or spec (for example: nvl link guard ../guard.nvim)' end
+      if not alias or not spec then
+        die 'missing alias or spec (for example: nvl link guard ../guard.nvim)'
+      end
       if parsed._[3] then die('unexpected argument ' .. parsed._[3]) end
       return report(deps.link(alias, spec))
     end,
@@ -522,7 +551,7 @@ Options:
 ]],
     run = function(parsed)
       local command = parsed._[1]
-      local versions = vim.list_slice(parsed._, 2) --[[@as string[] ]]
+      local versions = vim.list_slice(parsed._, 2)
       if command == 'install' then
         if #versions == 0 then die 'missing version (for example: nvl nvim install 0.11.7)' end
         return table.concat(nvim.install(versions), '\n')
@@ -555,6 +584,25 @@ Options:
       end
       if not command then die 'missing command (for example: nvl nvim install 0.11.7)' end
       die('unknown nvim command ' .. command)
+    end,
+  },
+  lsp = {
+    options = { ['--worker'] = 'boolean' },
+    usage = [[
+Usage: nvl lsp
+
+Runs a language server on stdin and stdout. It shows what `nvl check` finds when
+it starts and when a file is saved. It is experimental.
+
+Options:
+  --worker           Do one check for a running `nvl lsp`, which starts this
+                     itself
+  -h, --help         Show this help
+]],
+    run = function(parsed)
+      if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
+      if parsed['--worker'] then return lsp_worker.run() end
+      return lsp.run(assert(script))
     end,
   },
   run = {
@@ -616,7 +664,7 @@ Options:
   },
 }
 
---- @type table<string, any>
+--- @type table<string, nvelope.OptionKind|table<string, nvelope.OptionKind>>
 local ARGS_SPEC = {
   ['--help'] = 'boolean',
   ['-h'] = '--help',
@@ -661,13 +709,15 @@ local function main(argv)
     io.stdout:write(('nvelope %s (Neovim %s)\n'):format(version, neovim))
     return
   end
+  --- @type string?
   local dir = parsed['-C']
   if dir then
+    --- @type 0?, string?
     local ok, err = vim.uv.chdir(dir)
     if not ok then exit_error(('nvl: cannot change to %s: %s'):format(dir, err)) end
   end
 
-  local command, opts --- @type nvelope.Command?, table?
+  local command, opts --- @type nvelope.Command?, nvelope.Parsed?
   for name, candidate in pairs(COMMANDS) do
     if parsed[name] then
       command, opts = candidate, parsed[name]

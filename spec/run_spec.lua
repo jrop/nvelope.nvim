@@ -5,7 +5,7 @@ local assert = Test.assert
 
 after_each(h.remove_created)
 
---- @param scripts any
+--- @param scripts unknown
 --- @param files table<string, string>?
 --- @return string dir
 local function project(scripts, files)

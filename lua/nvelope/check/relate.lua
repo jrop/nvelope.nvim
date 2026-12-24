@@ -41,7 +41,7 @@ function M.subst_pack(pack, map)
 end
 
 --- The type variables that `t` holds, or false.
-local closed = setmetatable({}, { __mode = 'k' }) --- @type table<table, boolean>
+local closed = setmetatable({}, { __mode = 'k' }) --- @type table<nvelope.check.Type, boolean>
 
 --- @param t nvelope.check.Type
 --- @return boolean
@@ -50,6 +50,7 @@ local function has_vars(t)
   if known ~= nil then return not known end
   closed[t] = true
   local found = t.k == 'var' or t.k == 'mapped' or t.k == 'access' or t.k == 'keyof'
+  --- @param list? nvelope.check.Pack
   local function look(list)
     for _, inner in ipairs(list or {}) do
       found = found or has_vars(inner)
@@ -60,7 +61,8 @@ local function has_vars(t)
   look(t.members)
   look(t.args)
   look(t.items)
-  look { t.item, t.key, t.val, t.inner, t.vararg }
+  look { t.item }
+  look { t.vararg }
   if t.key then look { t.key, t.val } end
   if t.k == 'fn' then
     for _, param in ipairs(t.params) do
@@ -119,8 +121,9 @@ function M.subst(t, map)
     if t.vararg then
       new.vararg = M.subst(t.vararg, map)
       if new.vararg.k == 'pack' then
+        local before = #params - (t.after_vararg or 0)
         for i, inner in ipairs(new.vararg.items) do
-          params[#params + 1] = { name = '_' .. i, type = inner }
+          table.insert(params, before + i, { name = '_' .. i, type = inner })
         end
         new.vararg = new.vararg.items.rest
       end
@@ -186,7 +189,7 @@ end
 --- @param t nvelope.check.Class
 --- @return nvelope.check.Subst
 local function class_map(t)
-  local map = { [T.self] = t }
+  local map = { [T.self] = t } --- @type nvelope.check.Subst
   for i, param in ipairs(t.decl.params) do
     if param.variadic then
       local rest = {}
@@ -222,8 +225,8 @@ end
 --- Every field that a class or a shape declares by name, or nil for a type
 --- that is neither.
 --- @param t nvelope.check.Type
---- @param out? table<any, nvelope.check.ShapeField>
---- @return table<any, nvelope.check.ShapeField>?
+--- @param out? table<nvelope.check.Key, nvelope.check.ShapeField>
+--- @return table<nvelope.check.Key, nvelope.check.ShapeField>?
 function M.fields(t, out)
   t = T.force(t)
   out = out or {}
@@ -256,7 +259,7 @@ function M.fields(t, out)
   local map = class_map(t)
   for name in pairs(t.decl.declared) do
     if not out[name] then
-      local field = t.decl.field(name)
+      local field = assert(t.decl.field(name))
       out[name] = { type = M.subst(field.type, map), optional = field.optional }
     end
   end
@@ -266,7 +269,7 @@ function M.fields(t, out)
   return out
 end
 
---- @param entries { key: nvelope.check.Type, val: nvelope.check.Type, optional?: boolean }[]
+--- @param entries nvelope.check.Entry[]
 --- @param key nvelope.check.Type
 --- @return nvelope.check.Type?
 --- @return boolean? optional
@@ -284,7 +287,7 @@ end
 --- Set by the checker: the type of a namespace's or an open shape's member.
 --- What relating types needs from the rest of the checker, which sets it.
 --- @class nvelope.check.Hooks
---- @field namespace fun(path: string, key: any): nvelope.check.Type?, boolean?
+--- @field namespace fun(path: string, key: nvelope.check.Key|nvelope.check.Type): nvelope.check.Type?, boolean?
 --- @field rets fun(fn: nvelope.check.Fn): nvelope.check.Pack[]
 M.hooks = {} --[[@as nvelope.check.Hooks]]
 
@@ -320,7 +323,7 @@ end
 --- The type that reading `t[key]` gives, or nil when `t` has no such key. The
 --- second result says that the key may be missing at runtime.
 --- @param t nvelope.check.Type
---- @param key any a field's name, or the type of a computed key
+--- @param key nvelope.check.Key|nvelope.check.Type a field's name, or the type of a computed key
 --- @return nvelope.check.Type?
 --- @return boolean? indexed
 function M.member(t, key)
@@ -330,11 +333,9 @@ function M.member(t, key)
     return got and T.readonly(got), indexed
   end
   local k = t.k
+  if type(key) == 'table' and key.k == 'literal' then key = key.value end
   local computed = type(key) == 'table'
-  if computed and key.k == 'literal' then
-    key, computed = key.value, false
-  end
-  if computed and key.k == 'union' and (k == 'shape' or k == 'class') then
+  if type(key) == 'table' and key.k == 'union' and (k == 'shape' or k == 'class') then
     local out, indexed, found = {}, false, false
     for _, part in ipairs(key.members) do
       local got, maybe = M.member(t, part)
@@ -344,7 +345,7 @@ function M.member(t, key)
     end
     return found and T.union(out) or nil, indexed
   end
-  local key_type = computed and key or T.literal(key)
+  local key_type = type(key) == 'table' and key or T.literal(key)
   if k == 'any' or k == 'table' or k == 'userdata' then return T.any end
   if k == 'union' then
     local out, indexed, found = {}, false, false
@@ -405,7 +406,7 @@ function M.member(t, key)
     return nil
   end
   if k == 'shape' then
-    if not computed and t.fields[key] then
+    if type(key) ~= 'table' and t.fields[key] then
       local field = t.fields[key]
       return field.optional and T.optional(field.type) or field.type
     end
@@ -429,7 +430,7 @@ function M.member(t, key)
   end
   if k == 'class' then
     local map = class_map(t)
-    if not computed then
+    if type(key) ~= 'table' then
       local field = t.decl.field(key)
       if field then
         local got = M.subst(field.type, map)
@@ -455,7 +456,9 @@ function M.member(t, key)
     if computed and M.is_sub(key_type, T.number) then
       local items = {}
       for name in pairs(t.decl.declared) do
-        if type(name) == 'number' then items[#items + 1] = M.subst(t.decl.field(name).type, map) end
+        if type(name) == 'number' then
+          items[#items + 1] = M.subst(assert(t.decl.field(name)).type, map)
+        end
       end
       if #items > 0 then return T.union(items), true end
     end
@@ -522,18 +525,32 @@ local function entries_fit(a, key, val)
   return true
 end
 
+--- Which parameter of `wanted` says what a function with `count` parameters
+--- gets as number `i`, or nil when `...` does.
+--- @param wanted nvelope.check.Fn
+--- @param count integer
+--- @param i integer
+--- @return integer?
+local function param_at(wanted, count, i)
+  local after = wanted.after_vararg or 0
+  if after == 0 or i <= #wanted.params - after then return i end
+  return i > count - after and i - count + #wanted.params or nil
+end
+
 --- @param a nvelope.check.Fn
 --- @param b nvelope.check.Fn
 --- @return boolean
 local function functions_fit(a, b)
   for i, param in ipairs(a.params) do
-    local given = b.params[i]
+    local at = param_at(b, #a.params, i)
+    local given = at and b.params[at]
     local got = T['nil']
     if given then
       got = given.type or T.any
       if given.optional then got = T.optional(got) end
     elseif b.vararg then
-      got = b.vararg.k == 'unknown' and T.any or T.optional(b.vararg)
+      local is_open = b.vararg.k == 'unknown' or b.vararg.k == 'any'
+      got = is_open and T.any or T.optional(b.vararg)
     end
     local want = param.type or T.any
     if param.optional then want = T.optional(want) end
@@ -626,6 +643,7 @@ local function compute(a, b)
   end
   if a.k == 'integer' then return b.k == 'number' end
   if a.k == 'lightuserdata' then return b.k == 'userdata' end
+  if a.k == 'thread' then return b == T.thread end
 
   if b.k == 'function' then
     if a.k == 'fn' then return true end
@@ -715,6 +733,11 @@ local function compute(a, b)
   return false
 end
 
+--- How many pairs deep a comparison goes. The arguments of a generic type that
+--- names itself can grow at each step, so its pairs never repeat.
+local MOST_PAIRS = 60
+local pairs_open = 0
+
 --- Whether every value of `a` is a value of `b`. A pair being compared counts
 --- as fitting, so types that name themselves come to an end.
 --- @param a nvelope.check.Type
@@ -730,8 +753,11 @@ function M.is_sub(a, b)
     known[a.id] = row
   end
   if row[b.id] ~= nil then return row[b.id] end
+  if pairs_open >= MOST_PAIRS then return true end
   row[b.id] = true
+  pairs_open = pairs_open + 1
   local result = compute(a, b)
+  pairs_open = pairs_open - 1
   -- An open shape can still gain fields, so an answer about it may go stale.
   local changes = a.open or b.open or a.k == 'union' or b.k == 'union' or not result
   row[b.id] = result
@@ -772,12 +798,13 @@ function M.call_of(t)
     for _, member in ipairs(t.members) do
       found[#found + 1] = M.call_of(member)
     end
-    if #found < 2 then return found[1] end
+    local main = found[1]
+    if not main or #found < 2 then return main end
     local first = {}
-    for key, value in pairs(found[1]) do
+    for key, value in pairs(main --[[@as table<string, unknown>]]) do
       first[key] = value
     end
-    first.overloads = vim.list_extend(vim.list_slice(found, 2), found[1].overloads or {})
+    first.overloads = vim.list_extend(vim.list_slice(found, 2), main.overloads or {})
     return T.new(first) --[[@as nvelope.check.Fn]]
   end
   if t.k == 'class' then
@@ -809,34 +836,58 @@ local function candidate(solver, var, t)
   table.insert(solver.found[var], t)
 end
 
+--- The types from the one at `start` on, as one type.
+--- @param got nvelope.check.Pack
+--- @param start integer
+--- @return nvelope.check.Type
+local function pack_from(got, start)
+  if got[start] and got[start].k == 'pack' then return got[start] end
+  local rest = vim.list_slice(got, start) --[[@as nvelope.check.Pack]]
+  rest.rest = got.rest
+  return T.pack(rest)
+end
+
 --- @param solver nvelope.check.Solver
 --- @param want nvelope.check.Pack
 --- @param got nvelope.check.Pack
-function M.infer_pack(solver, want, got)
+--- @param depth? integer
+function M.infer_pack(solver, want, got, depth)
   for i, item in ipairs(want) do
     if item.k == 'var' and item.variadic and solver.vars[item] then
-      local rest = { rest = got.rest }
-      for j = i, #got do
-        rest[#rest + 1] = got[j]
-      end
-      return candidate(solver, item, T.pack(rest))
+      return candidate(solver, item, pack_from(got, i))
     end
     local given = got[i] or got.rest
-    if given then M.infer(solver, item, given) end
+    if given then M.infer(solver, item, given, depth) end
   end
   local others = want.rest
   if not others then return end
   if others.k == 'var' and others.variadic and solver.vars[others] then
-    local rest = { rest = got.rest }
-    for j = #want + 1, #got do
-      rest[#rest + 1] = got[j]
-    end
-    return candidate(solver, others, T.pack(rest))
+    return candidate(solver, others, pack_from(got, #want + 1))
   end
   for j = #want + 1, #got do
-    M.infer(solver, others, got[j])
+    M.infer(solver, others, got[j], depth)
   end
-  if got.rest then M.infer(solver, others, got.rest) end
+  if got.rest then M.infer(solver, others, got.rest, depth) end
+end
+
+--- The way to call `callee` that fits in the place of `want`, whatever the
+--- type parameters turn out to be.
+--- @param callee nvelope.check.Fn
+--- @param want nvelope.check.Type
+--- @param solver nvelope.check.Solver
+--- @return nvelope.check.Fn
+local function call_for(callee, want, solver)
+  local calls = M.calls(callee)
+  if #calls == 1 then return callee end
+  local open = {}
+  for var in pairs(solver.vars) do
+    open[var] = var.variadic and T.pack { rest = T.unknown } or T.any
+  end
+  local wanted = M.subst(want, open) --[[@as nvelope.check.Fn]]
+  for _, call in ipairs(calls) do
+    if functions_fit(call, wanted) then return call end
+  end
+  return callee
 end
 
 --- Records what `got` says about the type parameters that `want` holds.
@@ -912,9 +963,8 @@ function M.infer(solver, want, got, depth)
       end
     end
   elseif want.k == 'tuple' then
-    if got.k == 'tuple' then M.infer_pack(solver, want.items, got.items) end
-  elseif want.k == 'class' then
-    if got.k ~= 'class' then return end
+    if got.k == 'tuple' then M.infer_pack(solver, want.items, got.items, depth) end
+  elseif want.k == 'class' and got.k == 'class' then
     if got.decl == want.decl then
       M.infer_pack(
         solver,
@@ -922,7 +972,8 @@ function M.infer(solver, want, got, depth)
         (
           got.writable and vim.tbl_map(function(arg) return T.readonly(arg) end, got.args)
           or got.args
-        ) --[[@as nvelope.check.Pack]]
+        ) --[[@as nvelope.check.Pack]],
+        depth
       )
       return
     end
@@ -932,26 +983,37 @@ function M.infer(solver, want, got, depth)
   elseif want.k == 'fn' then
     local callee = M.call_of(got)
     if not callee then return end
+    callee = call_for(callee, want, solver)
     local params = { rest = callee.vararg }
     for i, param in ipairs(callee.params) do
       params[i] = param.type or T.any
     end
     for _, call in ipairs(M.required_calls(want)) do
-      local wanted = { rest = call.vararg }
+      local wanted, given = { rest = call.vararg }, { rest = params.rest }
       for i, param in ipairs(call.params) do
         wanted[i] = param.type or T.any
       end
-      M.infer_pack(solver, wanted, params)
+      for i, param in ipairs(params) do
+        local at = param_at(call, #params, i)
+        if at and call.after_vararg and wanted[at] then
+          M.infer(solver, wanted[at], param, depth)
+        else
+          given[#given + 1] = param
+        end
+      end
+      if call.after_vararg then wanted = { rest = call.vararg } end
+      M.infer_pack(solver, wanted, given, depth)
     end
     local wanted_rets = want.rets and want.rets[1]
     if wanted_rets then
       for _, pack in ipairs(M.hooks.rets(callee)) do
-        M.infer_pack(solver, wanted_rets, pack)
+        M.infer_pack(solver, wanted_rets, pack, depth)
       end
     end
-  elseif want.k == 'shape' then
+  elseif want.k == 'shape' or (want.k == 'class' and got.k == 'shape') then
     for name, field in pairs(M.fields(want) or {}) do
       local given = M.member(got, name)
+      if given and field.optional then given = T.non_nil(given) end
       if given then M.infer(solver, field.type, given, depth) end
     end
     for _, entry in ipairs(M.index_of(want)) do
@@ -1009,14 +1071,32 @@ function M.replace_access(t, object, with)
   return t
 end
 
+--- One pack that holds the values of each of `packs`.
+--- @param packs nvelope.check.Type[]
+--- @return nvelope.check.Type
+local function joined(packs)
+  if #packs == 1 then return packs[1] end
+  local alternatives, rests, width = {}, {}, 0
+  for i, pack in ipairs(packs) do
+    local items = pack.k == 'pack' and pack.items or { pack }
+    alternatives[i], width = items, math.max(width, #items)
+    rests[#rests + 1] = items.rest
+  end
+  local out = { rest = #rests > 0 and T.union(rests) or nil }
+  for i = 1, width do
+    out[i] = T.at(alternatives, i)
+  end
+  return T.pack(out)
+end
+
 --- @param solver nvelope.check.Solver
 --- @return nvelope.check.Subst
 function M.solve(solver)
   local map = {}
   for var in pairs(solver.vars) do
     local found = solver.found[var]
-    if found and var.variadic then
-      map[var] = found[1]
+    if found and var.variadic and assert(found[1]).k == 'pack' then
+      map[var] = joined(found)
     elseif found then
       map[var] = T.union(found)
     end

@@ -42,7 +42,7 @@ local TRICKY = {
 --- @return string[]
 local function statements()
   local out = vim.list_slice(TRICKY)
-  for _, path in ipairs(vim.fn.glob('lua/nvelope/parser/*.lua', false, true)) do
+  for _, path in ipairs(vim.fn.glob('lua/nvelope/parser/*.lua', false, true) --[[@as string[] ]]) do
     local source = table.concat(vim.fn.readfile(path, 'b'), '\n')
     parser.visit(parser.parse(source).ast, {
       Node = function(node)

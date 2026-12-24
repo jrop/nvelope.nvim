@@ -75,7 +75,7 @@ local STATEMENT_STARTERS = {
 ---actually comes back.
 ---@param token Token
 ---@param message string
----@return any
+---@return never
 local function fail(token, message)
   error(setmetatable({ token = token, message = message }, ParseError), 0)
 end
@@ -417,7 +417,7 @@ end
 function Parser:function_statement()
   local keyword = self:next()
   local name_token = self:expect(TokenKind.Name, 'expected a function name')
-  ---@type NameExpr|OperatorExpr
+  ---@type NameExpr|FieldExpr
   local target = ast.NameExpr { name = name_token }
 
   while self:peek().kind == TokenKind.Dot do
@@ -605,7 +605,7 @@ function Parser:expression_statement()
   -- syntax error during block recovery.
   if is_call(first) then
     return ast.CallStmt {
-      expression = first --[[@as OperatorExpr]],
+      expression = first --[[@as CallExpr]],
     }
   end
 
@@ -954,15 +954,16 @@ end
 ---@param op '.'|'?.'|':'|'?.:'
 ---@param tokens Token[]
 ---@param message string
----@return OperatorExpr
+---@return FieldExpr
 function Parser:field(object, op, tokens, message)
   local name_token = self:expect(TokenKind.Name, message)
-  return ast.OperatorExpr {
+  local field = ast.OperatorExpr {
     left = object,
     op = op,
     op_tokens = tokens,
     right = ast.NameExpr { name = name_token },
   }
+  return field --[[@as FieldExpr]]
 end
 
 ---@param object Expression

@@ -6,7 +6,7 @@ local assert = Test.assert
 local fixture = h.fixture
 local slurp = h.slurp
 local cli = h.cli
-local read_json = h.read_json
+local read_json, read_lock, read_manifest = h.read_json, h.read_lock, h.read_manifest
 local remote = h.remote
 local install = h.install
 local main_guarded = h.main_guarded
@@ -38,7 +38,7 @@ end
 --- @return string[] the registry files, i.e. the files in `vendor/`'s folders, relative to `vendor/`, sorted
 local function registry_files(project)
   local dir = project .. '/lua/myplug/vendor/'
-  local paths = vim.fn.glob(dir .. '*/**/*.lua', false, true)
+  local paths = vim.fn.glob(dir .. '*/**/*.lua', false, true) --[[@as string[] ]]
   local names = {}
   for _, path in ipairs(paths) do
     local name = path:sub(#dir + 1)
@@ -89,9 +89,9 @@ describe('vendored files', function()
 
     install(project, { dep.url .. '@v1.0.0', 'dep' })
 
-    local manifest = read_json(project .. '/nvelope.json')
+    local manifest = read_manifest(project)
     assert.deep_equal(manifest.dependencies.dep, { repo = dep.url, ref = 'v1.0.0', entry = 'dep' })
-    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
+    local locked = assert(read_lock(project).dependencies.dep)
     assert.equal(locked.storage, 'fs')
     assert.is_nil(locked.sha256)
     local paths = { 'lua/myplug/vendor/dep.lua' }
@@ -99,10 +99,10 @@ describe('vendored files', function()
       paths[#paths + 1] = 'lua/myplug/vendor/' .. name
     end
     table.sort(paths)
-    local recorded = vim.tbl_keys(locked.files)
+    local recorded = vim.tbl_keys(assert(locked.files))
     table.sort(recorded)
     assert.deep_equal(recorded, paths)
-    for path, sha256 in pairs(locked.files) do
+    for path, sha256 in pairs(assert(locked.files)) do
       assert.equal(sha256, vim.fn.sha256(slurp(project .. '/' .. path)))
     end
     local shim = slurp(project .. '/lua/myplug/vendor/dep.lua')
@@ -272,9 +272,13 @@ describe('vendored files', function()
 
     assert.equal(proc.code, 0, proc.stderr)
     assert.deep_equal(registry_files(project), only_one)
-    local folders = vim.fn.glob(project .. '/lua/myplug/vendor/**/', false, true)
+    local folders =
+      vim.fn.glob(project .. '/lua/myplug/vendor/**/', false, true) --[[@as string[] ]]
     for _, folder in ipairs(folders) do
-      assert.ok(#vim.fn.glob(folder .. '*', false, true) > 0, folder .. ' is empty')
+      assert.ok(
+        #vim.fn.glob(folder .. '*', false, true) --[[@as string[] ]] > 0,
+        folder .. ' is empty'
+      )
     end
   end)
 
@@ -285,9 +289,9 @@ describe('vendored files', function()
     local path = '../' .. vim.fs.basename(dep.url)
     install(project, { path .. '@v1.0.0', 'dep' })
 
-    local manifest = read_json(project .. '/nvelope.json')
-    assert.equal(manifest.dependencies.dep.repo, path)
-    assert.equal(read_json(project .. '/nvelope.lock.json').dependencies.dep.source, path)
+    local manifest = read_manifest(project)
+    assert.equal(assert(manifest.dependencies.dep).repo, path)
+    assert.equal(assert(read_lock(project).dependencies.dep).source, path)
     assert.equal(run_in(project, 'io.stdout:write(type(require("myplug.vendor.dep")))'), 'table')
 
     dep.commit({ ['lua/dep/util.lua'] = 'return { version = 2 }\n' }, 'v2.0.0')
@@ -363,7 +367,7 @@ describe('vendored files', function()
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
     install(project, { dep.url .. '@v1.0.0', 'dep' })
     local before = registry_files(project)
-    local files = read_json(project .. '/nvelope.lock.json').dependencies.dep.files
+    local files = assert(read_lock(project).dependencies.dep).files
 
     local proc = cli { '-C', project, 'update' }
 
@@ -373,7 +377,7 @@ describe('vendored files', function()
     for _, name in ipairs(before) do
       assert.equal(vim.tbl_contains(after, name), false)
     end
-    local locked = read_json(project .. '/nvelope.lock.json').dependencies.dep
+    local locked = assert(read_lock(project).dependencies.dep)
     assert.equal(locked.ref, 'v2.0.0')
     assert.not_deep_equal(locked.files, files)
     local stdout = run_in(project, 'io.stdout:write(require("myplug.vendor.dep").util.version)')
@@ -484,7 +488,9 @@ describe('vendored files', function()
     install(project, { inner.url .. '@v1.0.0', 'inner' })
 
     local inner_dir = outer_dir .. '/lua/outer/vendor/'
-    for _, path in ipairs(vim.fn.glob(inner_dir .. '*/**/*.lua', false, true)) do
+    for _, path in ipairs(
+      vim.fn.glob(inner_dir .. '*/**/*.lua', false, true) --[[@as string[] ]]
+    ) do
       local rel = path:sub(#inner_dir + 1)
       if not vim.startswith(rel, 'nvl/') then assert.ok(vim.tbl_contains(with_outer, rel), path) end
     end
@@ -558,10 +564,10 @@ describe('git-ignored dev dependencies', function()
   --- @param alias string
   --- @return string[] the files the lock records for `alias`, as vendor/.gitignore lists them, sorted
   local function locked_patterns(project, alias)
-    local entry = read_json(project .. '/nvelope.lock.json').dependencies[alias]
+    local entry = assert(read_lock(project).dependencies[alias])
     local patterns = vim.tbl_map(
       function(path) return path:sub(#'lua/myplug/vendor' + 1) end,
-      vim.tbl_keys(entry.files)
+      vim.tbl_keys(assert(entry.files))
     )
     table.sort(patterns)
     return patterns

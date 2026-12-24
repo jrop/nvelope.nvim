@@ -79,6 +79,7 @@ describe('output', function()
 
   it('falls back to the host require for unknown modules', function()
     stub_host_module('bundle_host_probe', 'from-host')
+    --- @type boolean, unknown
     local ok, value = pcall(function()
       local root = fixture { ['entry.lua'] = "return require 'bundle_host_probe'\n" }
       return compile_bundle(root, 'entry')()
@@ -105,6 +106,7 @@ describe('output', function()
       ['loop.lua'] = "return require 'loop'\n",
     }
     local chunk = compile_bundle(root, 'entry')
+    --- @type boolean, unknown
     local ok, err = pcall(function() return chunk() end)
     assert.equal(ok, false)
     assert.contains(tostring(err), "loop or previous error loading module 'loop'")
@@ -220,6 +222,7 @@ describe('bin bundles', function()
   it('makes the output executable', function()
     local root = fixture { ['entry.lua'] = 'return 1\n' }
     local _, result = compile_bundle(root, 'entry', { bin = true })
+    --- @type { mode: integer }
     local stat = assert(vim.uv.fs_stat(result.out))
 
     assert.ok(bit.band(stat.mode, 64) ~= 0)
@@ -373,6 +376,7 @@ describe('a module in two bundles', function()
       ['other/z.lua'] = 'return {}\n',
     }
 
+    --- @type table, table, table
     local x, y, z = unpack(compile_bundle(root, 'entry')())
     assert.equal(x, y)
     assert.not_equal(x, z)
@@ -389,6 +393,7 @@ describe('a module in two bundles', function()
 
     run_ok { '-C', project, 'bundle', '--out', out, 'entry' }
 
+    --- @type table, table
     local x, y = unpack(load_bundle(out)())
     assert.equal(x, y)
   end)
@@ -497,6 +502,7 @@ describe('excludes', function()
       ['vendor/skip.lua'] = "return 'bundled-skip'\n",
     }
     stub_host_module('dep', 'host-dep')
+    --- @type boolean, unknown
     local ok, value = pcall(function()
       local chunk, result = compile_bundle(root, 'entry', { exclude = { 'dep.lua' } })
       assert.equal(result.modules, 2)
@@ -504,6 +510,7 @@ describe('excludes', function()
     end)
     package.loaded.dep = nil
     assert.equal(ok, true, tostring(value))
+    --- @cast value table
     assert.equal(value.dep, 'host-dep')
     assert.equal(value.skip, 'bundled-skip')
   end)

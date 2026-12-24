@@ -262,7 +262,7 @@ deletes `nvelope.local.json` when it has no other link.
   the calls of `lib`'s combinators. A name in
   a type becomes `t.ref(name)`, so a class can name itself. A type
   that cannot be checked raises `{ invalid = '<path>:<line>: why' }`.
-- **`lua/nvelope/types/code.lua`** - the string backend, and
+- **`lua/nvelope/types/code.lua`** - `nvelope.types.Combinators`, and
   `source(index, names)`, which returns the whole types module
   (`lib.lua` inlined, read beside it in a checkout or through `embed` in the
   self-bundle, then `entries[...] = <calls>`, then
@@ -305,10 +305,28 @@ deletes `nvelope.local.json` when it has no other link.
   `check/place.lua` numbers the variables and fields that this is known about,
   `check/relate.lua` says which types fit where, `check/program.lua` finds
   declarations and loads sources only when something asks for them, and
-  `check/std.lua` holds the types of Lua's standard library. Each own file runs
+  `check/std.lua` holds the types of Lua's standard library, and
+  `check/std_nvim.lua` holds what Neovim's own sources leave out. Tags in both say
+  what a function does that a type cannot say: `@writes list` for `table.sort`,
+  `@runs_code` for `vim.wait`, and `@intrinsic append` for `table.insert`, whose
+  effect `check/flow.lua` computes. Never test for a library function's name, or
+  for how the code spells it, in the checker: add a tag, and read it from the
+  type of the value, so that every alias counts. `package.loaded['ffi'] = nil` there declares a module
+  without a source, and a class with the name of a global table, such as
+  `vim.fn`, says what else the table holds. `check/conventions.lua` holds how
+  Neovim finds and calls a plugin's files. Each own file runs
   twice: the first run reports nothing, and learns the variables and tables
-  that later code fills in. In `spec/check_spec.lua`, a `-- expect: <code>`
-  comment names what its line must report.
+  that later code fills in. The run also records what each body calls, which
+  says whether the function suspends its coroutine. In the `check` specs, a
+  `-- expect: <code>` comment names what its line must report.
+- **`lua/nvelope/lsp.lua`** - `lsp`: the language server. It holds the text of the
+  open files and speaks the protocol, and it never runs the checker itself. The
+  checker keeps every type and file for the life of its process (60 to 130 MB a
+  run), so `lsp/worker.lua` runs one check in a child `nvl lsp --worker` and
+  exits: the whole project for diagnostics, or one file for hover.
+  `check/hover.lua` turns what `Flow:see` recorded about each name into Markdown.
+  Only protocol messages may go to stdout. `.nvim.lua` starts this server in the
+  checkout.
 - **`lua/nvelope/scripts.lua`** - `nvl run`: runs the shell commands under
   `scripts` in the project's manifest, on one or several Neovim versions. It puts
   a script named `nvl` first on `PATH` that runs this same copy.
@@ -353,7 +371,8 @@ deletes `nvelope.local.json` when it has no other link.
   transform pass (`require`, `define`, `dead_code`, `fold`), `virtual` (build metadata,
   embedding, and generated development modules), `virtual_types` (the types
   module in development, builds, and dependencies), `luacats` (annotation
-  reading and checks, in process), `type_syntax`, `annotations`, `types`,
+  reading and checks, in process), `lsp` (Neovim's own client on a child `nvl
+  lsp`), `type_syntax`, `annotations`, `types`,
   `project_files` (manifest and lock validation), `deps`, and `vendored`
   (the vendored files). Each case
   writes a fixture tree to a temporary directory, runs the CLI in a child
@@ -476,6 +495,13 @@ successful `require` must have been statically linked into the bundle.
 - LuaJIT; do **not** use goto.
 - Hand-written types are namespaced by module path, as the generated ones are:
   `nvelope.deps.Dependency` lives in `lua/nvelope/deps.lua`.
+- A type is as exact as the code knows it, and it is never `any`, because `any`
+  turns the checks off. `nvl check` warns about it (`explicit-any`). For example, a value that `vim.json.decode` returns is
+  `unknown`, so code must test or cast it first. `check/std.lua` is the
+  exception: it describes Lua's own functions, such as `print`.
+- A table of handlers by node kind has a class with one field per kind, such as
+  `StatementPrinters` in `parser/pretty.lua`, so each handler gets its own node
+  type.
 - `nvl fmt`: single quotes, no call parentheses for simple statements, 2-space
   indent, 100-column width, sorted requires.
 - Generated bundles are build artifacts and live under `dist/`, which is

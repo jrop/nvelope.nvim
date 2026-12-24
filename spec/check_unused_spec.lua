@@ -116,6 +116,29 @@ return { hooks = hooks }
     }, {})
   end)
 
+  it('keeps a function that a computed key reads through its declared field', function()
+    unused({
+      ['lua/demo/init.lua'] = ENTRY,
+      ['lua/demo/util.lua'] = [[
+--- @class demo.Readers
+--- @field a fun(n: integer): string
+--- @field b fun(n: integer): string
+local readers = {}
+function readers.a(n) return tostring(n) end
+function readers.b(n) return tostring(n + 1) end
+
+--- @param kind 'a'|'b'
+--- @return string
+local function read(kind) return readers[kind](1) end
+
+local M = {}
+function M.used() return read 'a' end
+function M.b() return 2 end
+return M
+]],
+    }, { 'M.b' })
+  end)
+
   it('keeps every function that a computed key or a loop can read', function()
     unused({
       ['lua/demo/init.lua'] = [[
@@ -151,6 +174,7 @@ return { run = run }
   it('keeps a name that is read from a value of an unknown type', function()
     unused({
       ['lua/demo/init.lua'] = [[
+--- @diagnostic disable-next-line: explicit-any
 --- @param value any
 local function run(value) return value.open() end
 return { run = run }

@@ -73,6 +73,7 @@ describe('the condition of an inverted if', function()
       local source = 'local a, b, c = ... return not (%s), not not (%s)'
       local both = assert(loadstring(source:format(condition, inverted)))
       for _ = 1, 9 do
+        --- @type boolean, boolean
         local wanted, got = both(values[rng(3)], values[rng(3)], values[rng(3)])
         assert.equal(got, wanted, condition .. ' became ' .. inverted)
       end
@@ -84,6 +85,7 @@ describe('the condition of an inverted if', function()
       local source = 'local a, b, c = ... return not (%s), not not (%s)'
       local both = assert(loadstring(source:format(condition, negated(condition))))
       for bits = 0, 7 do
+        --- @type boolean, boolean
         local wanted, got = both(bits % 2 == 1, bits % 4 > 1 or nil, bits > 3)
         assert.equal(got, wanted, condition)
       end

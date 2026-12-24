@@ -13,13 +13,30 @@ local M = {
   },
 }
 
---- @param node any
---- @return any node without the parentheses around it
+--- An index: `a.b`, `a:b`, or `a[b]`.
+--- @alias IndexExpr FieldExpr|ItemExpr
+
+--- What holds the parameters and the code of a function.
+--- @alias Body FunctionBody|ArrowFunctionExpr
+
+--- @param node Expression
+--- @return Expression node without the parentheses around it
+--- @overload fun(node: Node): Node
 function M.strip(node)
   while node.kind == 'ParenExpr' do
     node = node.expression
   end
   return node
+end
+
+local INDEX =
+  { ['.'] = true, ['?.'] = true, [':'] = true, ['?.:'] = true, ['['] = true, ['?.['] = true }
+
+--- @param node Node
+--- @return boolean
+--- @return_cast node IndexExpr
+function M.is_index(node)
+  return node.kind == 'OperatorExpr' and not node.arguments and INDEX[node.op] == true
 end
 
 --- @param node Node?
@@ -44,7 +61,7 @@ function M.dotted(node)
 end
 
 --- @param text string a number or a string, as Lua code
---- @return any
+--- @return unknown
 local function evaluate(text)
   local chunk = loadstring('return ' .. text)
   return chunk and chunk()
@@ -59,7 +76,7 @@ function M.constant(node)
   local kind = node.kind
   if kind == 'NilExpr' then return nil, true end
   if kind == 'BooleanExpr' then return node.token.text == 'true', true end
-  local value --- @type any
+  local value --- @type unknown
   if kind == 'StringExpr' then
     local text = node.token.text
     local is_plain = text:sub(1, 1) ~= '[' and not text:find('\\', 1, true)

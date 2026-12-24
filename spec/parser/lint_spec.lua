@@ -98,34 +98,4 @@ describe('lint', function()
       }
     )
   end)
-
-  it('reports each global a module defines through _G under a fixed name', function()
-    local source = table.concat({
-      'function _G.opfunc() end',
-      '_G.state = 1',
-      "_G['other'] = 1",
-      '_G[own_name] = 1',
-      'local seen = _G.state',
-      '_G.state.count = 1',
-    }, '\n')
-    assert.deep_equal(lint(source, { shared = M.rules.shared_name() }), {
-      'shared@1:10 every copy of this module writes this global; give each copy its own name',
-      'shared@2:1 every copy of this module writes this global; give each copy its own name',
-      'shared@3:1 every copy of this module writes this global; give each copy its own name',
-    })
-  end)
-
-  it('reports each augroup and namespace a module creates under a fixed name', function()
-    local source = table.concat({
-      "vim.api.nvim_create_augroup('mine', {})",
-      "local ns = api.nvim_create_namespace 'mine'",
-      "local own = vim.api.nvim_create_namespace ''",
-      "vim.api.nvim_create_augroup('mine.' .. own, {})",
-      'vim.api.nvim_create_augroup(name, {})',
-    }, '\n')
-    assert.deep_equal(lint(source, { shared = M.rules.shared_name() }), {
-      'shared@1:29 every copy of this module shares this name; give each copy its own',
-      'shared@2:38 every copy of this module shares this name; give each copy its own',
-    })
-  end)
 end)

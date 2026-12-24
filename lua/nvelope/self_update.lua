@@ -41,11 +41,13 @@ end
 --- @return string
 function M.run(path, current)
   if not current then die 'a checkout cannot self-update; run `git pull` instead' end
+  --- @type string
   local target = assert(vim.uv.fs_realpath(path))
   if target:find('/mise/installs/', 1, true) then
     die 'mise installed this nvl; change its version in mise.toml, or run `mise upgrade`'
   end
 
+  --- @type string
   local releases = vim.env.NVL_RELEASES_URL or RELEASES
   local expected = fetch(releases .. '/nvl.sha256'):match '^%x+'
   local part = target .. '.part'

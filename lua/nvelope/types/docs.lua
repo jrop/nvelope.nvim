@@ -44,9 +44,15 @@ local M = {}
 --- @field steps { sign: string, type?: nvelope.types.Type }[]
 
 --- One run of comment lines.
+--- @class nvelope.types.DocAlias
+--- @field name string
+--- @field line integer
+--- @field params nvelope.types.TypeParam[]
+--- @field types nvelope.types.Type[] its alternatives
+
 --- @class nvelope.types.Doc
 --- @field classes nvelope.types.DocClass[]
---- @field aliases { name: string, line: integer, params: nvelope.types.TypeParam[], types: nvelope.types.Type[] }[]
+--- @field aliases nvelope.types.DocAlias[]
 --- @field enum? { name: string, keys: boolean }
 --- @field generics nvelope.types.TypeParam[]
 --- @field params table<string, { type: nvelope.types.Type, optional: boolean }>
@@ -63,6 +69,11 @@ local M = {}
 --- @field as? nvelope.types.Type
 --- @field module? string
 --- @field is_private boolean
+--- @field is_async boolean whether the function may suspend the coroutine that calls it
+--- @field intrinsic? { name: string, start: integer } what the checker computes in place of what the annotations say, such as `append`
+--- @field shares_name? string the parameter that names something for the whole session, such as an augroup
+--- @field runs_code? boolean whether the function runs other code, which it does not name, before it returns
+--- @field writes? string[] the parameters whose table the function may change: it changes the first one that a call gives
 --- @field written nvelope.types.Type[] every type in the comments, in source order
 --- @field type_params nvelope.types.TypeParam[] every type parameter that a tag declares
 
@@ -127,7 +138,7 @@ end
 --- @field doc nvelope.types.Doc
 --- @field comment nvelope.types.Comment the one that is being read
 --- @field class? nvelope.types.DocClass
---- @field alias? table
+--- @field alias? nvelope.types.DocAlias
 --- @field consumed integer where the last type that was read stops
 local Reader = {}
 Reader.__index = Reader
@@ -325,6 +336,32 @@ local TAGS = {
   as = function(self, pos) self.doc.as = self:type(pos) end,
   module = function(self, pos) self.doc.module = self.src:match('^[\'"]([^\'"]+)', pos) end,
   private = function(self) self.doc.is_private = true end,
+  intrinsic = function(self, pos)
+    local name = self.src:match('^[%w_%.]+', pos)
+    if name then self.doc.intrinsic = { name = name, start = pos } end
+  end,
+  shares_name = function(self, pos)
+    local name = self.src:match('^[%w_]+', pos)
+    if not name then return end
+    self.doc.shares_name = name
+    table.insert(self.doc.param_names, { name = name, start = pos })
+  end,
+  runs_code = function(self) self.doc.runs_code = true end,
+  writes = function(self, pos)
+    local next_pos = pos --- @type integer?
+    while next_pos do
+      local name = self.src:match('^[%w_]+', next_pos)
+      if not name then return end
+      self.doc.writes = self.doc.writes or {}
+      table.insert(self.doc.writes, name)
+      table.insert(self.doc.param_names, { name = name, start = next_pos })
+      next_pos = after(self.src, '^[%w_]+[ \t]+or[ \t]+', next_pos)
+    end
+  end,
+  async = function(self)
+    self.doc.has_signature = true
+    self.doc.is_async = true
+  end,
   type = function(self, pos)
     for _, read in ipairs(self:list(pos)) do
       table.insert(self.doc.types, read.type)
@@ -350,6 +387,7 @@ local function reader(src, comment)
     param_names = {},
     has_signature = false,
     is_private = false,
+    is_async = false,
     written = {},
     type_params = {},
   }

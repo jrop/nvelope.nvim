@@ -473,7 +473,22 @@ local function print_suffixes(node)
   return choice { inline, hung }
 end
 
----@type table<string, fun(node: any): Doc>
+---@class ExpressionPrinters
+---@field NameExpr fun(node: NameExpr): Doc
+---@field NumberExpr fun(node: NumberExpr): Doc
+---@field StringExpr fun(node: StringExpr): Doc
+---@field NilExpr fun(node: NilExpr): Doc
+---@field BooleanExpr fun(node: BooleanExpr): Doc
+---@field VarargExpr fun(node: VarargExpr): Doc
+---@field TableExpr fun(node: TableExpr): Doc
+---@field ParenExpr fun(node: ParenExpr): Doc
+---@field FunctionExpr fun(node: FunctionExpr): Doc
+---@field ArrowFunctionExpr fun(node: ArrowFunctionExpr): Doc
+---@field ConditionalExpr fun(node: ConditionalExpr): Doc
+---@field OperatorExpr fun(node: OperatorExpr): Doc
+---@field TableField fun(node: TableField): Doc
+
+---@type ExpressionPrinters
 local EXPRESSIONS = {
   NameExpr = function(node) return print_token(node.name) end,
   NumberExpr = print_atom,
@@ -504,13 +519,14 @@ local EXPRESSIONS = {
       print_token(node.arrow_token),
       ' ',
     }
-    if not node.do_token then return { head, print_expression(node.body) } end
-    local content = print_block(node.body, node.end_token)
+    if node.body.kind ~= 'Block' then return { head, print_expression(node.body) } end
+    local end_token = assert(node.end_token)
+    local content = print_block(node.body, end_token)
     return {
       head,
-      print_token(node.do_token),
+      print_token(assert(node.do_token)),
       content and { indent { HARD_LINE, content }, HARD_LINE } or ' ',
-      print_closer(node.end_token),
+      print_closer(end_token),
     }
   end,
 
@@ -530,7 +546,7 @@ local EXPRESSIONS = {
       return must_hang and hung or choice { inline, hung }
     end
     if node.left then return print_suffixes(node) end
-    local operator, operand = node.op_tokens[1], node.right
+    local operator, operand = assert(node.op_tokens[1]), assert(node.right)
     local is_word = operator.kind == TokenKind.Not
     local is_double_minus = operator.text == '-'
       and edge_token(operand, 'first').kind == TokenKind.Minus
@@ -541,17 +557,18 @@ local EXPRESSIONS = {
   TableField = function(node)
     if node.style == 'positional' then return print_expression(node.value) end
     local key = print_expression(node.key)
-    if node.open then
+    if node.style == 'indexed' then
       local is_long_string = edge_token(node.key, 'first').kind == TokenKind.LongString
       local space = is_long_string and ' ' or ''
-      key = { print_token(node.open), space, key, space, print_token(node.close) }
+      key = { print_token(assert(node.open)), space, key, space, print_token(assert(node.close)) }
     end
-    return { key, ' ', print_token(node.equal_token), ' ', print_expression(node.value) }
+    return { key, ' ', print_token(assert(node.equal_token)), ' ', print_expression(node.value) }
   end,
 }
 
 function print_expression(node)
-  local print_kind = assert(EXPRESSIONS[node.kind], node.kind)
+  local print_kind =
+    assert(EXPRESSIONS[node.kind], node.kind) --[[@as fun(node: Expression|TableField): Doc]]
   return print_kind(node)
 end
 
@@ -603,7 +620,26 @@ end
 ---@return Doc
 local function print_list(items, separators) return join(print_items(items, separators), ' ') end
 
----@type table<string, fun(node: any): Doc>
+---@class StatementPrinters
+---@field LocalStmt fun(node: LocalStmt): Doc
+---@field LocalFunctionStmt fun(node: LocalFunctionStmt): Doc
+---@field FunctionStmt fun(node: FunctionStmt): Doc
+---@field AssignStmt fun(node: AssignStmt): Doc
+---@field CompoundAssignStmt fun(node: CompoundAssignStmt): Doc
+---@field CallStmt fun(node: CallStmt): Doc
+---@field DoStmt fun(node: DoStmt): Doc
+---@field WhileStmt fun(node: WhileStmt): Doc
+---@field RepeatStmt fun(node: RepeatStmt): Doc
+---@field IfStmt fun(node: IfStmt): Doc
+---@field NumericForStmt fun(node: NumericForStmt): Doc
+---@field GenericForStmt fun(node: GenericForStmt): Doc
+---@field ReturnStmt fun(node: ReturnStmt): Doc
+---@field BreakStmt fun(node: BreakStmt): Doc
+---@field ContinueStmt fun(node: ContinueStmt): Doc
+---@field GotoStmt fun(node: GotoStmt): Doc
+---@field LabelStmt fun(node: LabelStmt): Doc
+
+---@type StatementPrinters
 local STATEMENTS = {
   LocalStmt = function(node)
     local names = { print_token(node.keyword), ' ', print_list(node.names, node.names_separators) }
@@ -647,7 +683,7 @@ local STATEMENTS = {
     return {
       print_expression(node.target),
       ' ',
-      print_token(node.op_tokens[1]),
+      print_token(assert(node.op_tokens[1])),
       print_assigned({ node.value }, {}),
     }
   end,
@@ -681,7 +717,7 @@ local STATEMENTS = {
   end,
 
   IfStmt = function(node)
-    local first = node.clauses[1]
+    local first = assert(node.clauses[1])
     ---@param clause IfClause
     ---@param keyword Doc
     ---@return Doc
@@ -709,7 +745,7 @@ local STATEMENTS = {
     end
     if node.else_token then
       out[#out + 1] = print_closer(node.else_token)
-      out[#out + 1] = print_body(node.else_body, node.end_token)
+      out[#out + 1] = print_body(assert(node.else_body), node.end_token)
     end
     out[#out + 1] = print_closer(node.end_token)
     return out
@@ -727,7 +763,8 @@ local STATEMENTS = {
       print_token(node.comma),
       ' ',
       print_expression(node.to),
-      node.step and { print_token(node.step_comma), ' ', print_expression(node.step) } or '',
+      node.step and { print_token(assert(node.step_comma)), ' ', print_expression(node.step) }
+        or '',
       ' ',
       print_token(node.do_token),
       print_body(node.body, node.end_token),
@@ -790,7 +827,8 @@ local function print_statement(statement, allow_blank)
   local ignored = is_ignored(first)
   local above = take_comments_above(statement, allow_blank)
   if not ignored then
-    local print_kind = assert(STATEMENTS[statement.kind], statement.kind)
+    local print_kind =
+      assert(STATEMENTS[statement.kind], statement.kind) --[[@as fun(node: Statement): Doc]]
     return { above, print_kind(statement) }
   end
   return {

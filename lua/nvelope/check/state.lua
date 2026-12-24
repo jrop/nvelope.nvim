@@ -10,7 +10,7 @@ local T = require 'nvelope.check.types'
 
 --- @class nvelope.check.State
 --- @field facts table<nvelope.check.Place, nvelope.check.Type>
---- @field conds table<nvelope.check.Place, { node: Node, uses: nvelope.check.Place[] }> what a variable's truth stands for
+--- @field conds table<nvelope.check.Place, { node: Expression, uses: nvelope.check.Place[] }> what a variable's truth stands for
 --- @field groups table<nvelope.check.Place, nvelope.check.Group>
 --- @field dead boolean whether no run reaches this point
 local State = {}
@@ -122,7 +122,7 @@ function State.join(a, b)
   for place, cond in pairs(a.conds) do
     if b.conds[place] == cond then out.conds[place] = cond end
   end
-  local merged = {} --- @type table<table, nvelope.check.Group>
+  local merged = {} --- @type table<nvelope.check.Place[], nvelope.check.Group>
   for place, group in pairs(a.groups) do
     local other = b.groups[place]
     if other and other.places == group.places then

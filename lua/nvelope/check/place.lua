@@ -35,10 +35,10 @@ local function new(base, step, key)
 end
 
 --- The table in `map` under `key`, made when it is missing.
---- @generic K, V
---- @param map table<K, table<any, V>>
+--- @generic K, S, V
+--- @param map table<K, table<S, V>>
 --- @param key K
---- @return table<any, V>
+--- @return table<S, V>
 local function row(map, key)
   local known = map[key]
   if known then return known end

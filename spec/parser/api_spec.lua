@@ -38,8 +38,7 @@ describe('Parser token helpers', function()
     local parser = Parser.new 'name'
     local ok, err = pcall(function() parser:expect(TokenKind.Number) end)
     assert.ok(not ok)
-    ---@type any
-    local parse_error = err
+    local parse_error = err --[[@as { token: Token, message: string }]]
     assert.equal(parse_error.token.kind, TokenKind.Name)
     assert.contains(parse_error.message, 'expected Number')
   end)

@@ -16,7 +16,7 @@ local M = {}
 
 --- A table constructor, on one line unless that line is long. A list, such
 --- as a tuple's items, is written without keys.
---- @param fields table<string|number, string>
+--- @param fields table<string|number|boolean, string>
 --- @return string
 local function table_code(fields)
   local keys = sorted_keys(fields)
@@ -39,10 +39,20 @@ local function call(name, ...) return ('t.%s(%s)'):format(name, table.concat({ .
 
 --- The combinators of `nvelope.types.lib`, each of which returns the code of
 --- its call instead of a checker.
+--- @class nvelope.types.Combinators
+--- @field builtin fun(name: string): string? nil when `name` is not a built-in type
+--- @field literal fun(value: string|number|boolean): string
+--- @field ref fun(name: string): string
+--- @field array fun(item: string): string
+--- @field optional fun(inner: string): string
+--- @field union fun(...: string): string
+--- @field refined fun(name: string, inner?: string): string
+--- @field record fun(text: string, fields: table<string|number|boolean, string>, opts: { exact?: boolean, key?: string, value?: string }): string
 M.combinators = {
   --- @param name string
   --- @return string?
   builtin = function(name)
+    --- @type unknown
     local checker = rawget(lib, name)
     if type(checker) ~= 'table' or checker.text ~= name then return nil end
     return 't' .. (literal.is_name(name) and '.' .. name or literal.key(name))
@@ -66,7 +76,7 @@ M.combinators = {
     return call('refined', literal.scalar(name))
   end,
   --- @param text string
-  --- @param fields table<string|number, string>
+  --- @param fields table<string|number|boolean, string>
   --- @param opts { exact?: boolean, key?: string, value?: string }
   record = function(text, fields, opts)
     local options = { exact = opts.exact and 'true' or nil, key = opts.key, value = opts.value }
@@ -90,7 +100,7 @@ local M = {}
 --- `value`, when it matches the LuaCATS class or alias `name`. Otherwise
 --- raise an error that lists each mismatch.
 ---@generic T
----@param value any
+---@param value unknown
 ---@param name `T`
 ---@param what? string names the value in the error, in place of `name`
 ---@return T
@@ -99,7 +109,7 @@ function M.check(value, name, what) return t.check(value, name, what) end
 --- `value`, when each of its items matches the LuaCATS class or alias
 --- `name`. Otherwise raise an error that lists each mismatch.
 ---@generic T
----@param value any
+---@param value unknown
 ---@param name `T`
 ---@param what? string names the value in the error, in place of `name[]`
 ---@return T[]
@@ -259,7 +269,7 @@ local function uses_of(sources, module)
         if not args then
           local read = types_function(node)
           if not read then return end
-          functions[read], followed[nodes.strip(node.left)] = true, true
+          functions[read], followed[nodes.strip(assert(node.left))] = true, true
           return check_followed(node, read)
         end
         -- `types.check(value, 'name')`, or `pcall(types.check, value, 'name')`.

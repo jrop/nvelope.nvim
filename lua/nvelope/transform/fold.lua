@@ -37,7 +37,7 @@ end
 
 --- The table `src` returns, when its whole body is `return <literal table>`.
 --- @param src string
---- @return table?
+--- @return nvelope.literal.Fields?
 function M.constant(src)
   -- Few modules start with `return`, and one token is faster to read than a module.
   if parser.Lexer.new(src):peek().kind ~= parser.TokenKind.Return then return nil end

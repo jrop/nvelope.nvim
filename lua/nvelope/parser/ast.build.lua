@@ -26,6 +26,12 @@
 ---@field group? 'Expression'|'Statement'
 ---@field doc? string
 ---@field fields [string, string][]
+---@field variants? SchemaVariant[] the forms of a node whose fields depend on each other; the kind is their union
+
+---One form of a node, such as a call. It lists the fields whose types it narrows.
+---@class SchemaVariant
+---@field name string
+---@field fields table<string, string>
 
 local HEADER = [[
 AST definitions for LuaJIT 5.1. Every node carries a `kind` string tag and a
@@ -86,6 +92,34 @@ special case.]],
       { 'arguments', 'Expression[,]?' },
       { 'close', 'Token?' },
       { 'op', 'Operator?' },
+    },
+    variants = {
+      {
+        name = 'UnaryExpr',
+        fields = { left = 'nil', right = 'Expression', arguments = 'nil', op = 'UnaryOp' },
+      },
+      {
+        name = 'BinaryExpr',
+        fields = { left = 'Expression', right = 'Expression', arguments = 'nil', op = 'BinaryOp' },
+      },
+      {
+        name = 'FieldExpr',
+        fields = { left = 'Expression', right = 'NameExpr', arguments = 'nil', op = 'FieldOp' },
+      },
+      {
+        name = 'ItemExpr',
+        fields = { left = 'Expression', right = 'Expression', arguments = 'nil', op = 'ItemOp' },
+      },
+      {
+        name = 'CallExpr',
+        fields = {
+          left = 'Expression',
+          right = 'nil',
+          arguments = 'Expression[]',
+          arguments_separators = 'Token[]',
+          op = 'CallOp?',
+        },
+      },
     },
   },
   {
@@ -191,7 +225,7 @@ though the same token means not-equal inside an expression.]],
   {
     kind = 'CallStmt',
     group = 'Statement',
-    fields = { { 'expression', 'OperatorExpr' } },
+    fields = { { 'expression', 'CallExpr' } },
   },
   {
     kind = 'DoStmt',
@@ -280,7 +314,7 @@ For `function t:m()`, `target` is an `OperatorExpr` with `op` `:` and
 body's params.]],
     fields = {
       { 'keyword', 'Token' },
-      { 'target', 'NameExpr|OperatorExpr' },
+      { 'target', 'NameExpr|FieldExpr' },
       { 'body', 'FunctionBody' },
       { 'is_method', 'boolean' },
     },
@@ -342,6 +376,11 @@ between statements, and those trailing a `return`, are kept as these.]],
       { 'value', 'Expression' },
       { 'style', "'positional'|'named'|'indexed'" },
     },
+    variants = {
+      { name = 'PositionalField', fields = { key = 'nil', style = "'positional'" } },
+      { name = 'NamedField', fields = { key = 'NameExpr', style = "'named'" } },
+      { name = 'IndexedField', fields = { key = 'Expression', style = "'indexed'" } },
+    },
   },
 }
 
@@ -358,7 +397,9 @@ local VALUE_ALIASES = {
   },
   { 'UnaryOp', "'-'|'not'|'#'|'~'" },
   { 'CompoundAssignOp', "'+'|'-'|'*'|'/'|'%'|'&'|'|'|'~'|'<<'|'>>'|'~>>'|'..'" },
-  { 'IndexOp', "'.'|'?.'|'['|'?.['|':'|'?.:'" },
+  { 'FieldOp', "'.'|'?.'|':'|'?.:'" },
+  { 'ItemOp', "'['|'?.['" },
+  { 'IndexOp', 'FieldOp|ItemOp' },
   { 'CallOp', "'('|'?.('|'?.'" },
   { 'Operator', 'BinaryOp|UnaryOp|IndexOp|CallOp' },
 }
@@ -388,6 +429,11 @@ for _, node in ipairs(NODES) do
 end
 for _, group in ipairs(GROUPS) do
   NODE_TYPES[group] = true
+end
+for _, node in ipairs(NODES) do
+  for _, variant in ipairs(node.variants or {}) do
+    NODE_TYPES[variant.name] = true
+  end
 end
 
 ---Capitalized names are type references, so an unknown one is a typo rather
@@ -490,6 +536,28 @@ local function emit_alias(name, members)
   emit ''
 end
 
+---A class for each variant, with every field, and the kind as their union.
+---@param node SchemaNode
+---@param fields SchemaField[]
+local function emit_variants(node, fields)
+  local names = {}
+  for i, variant in ipairs(node.variants or {}) do
+    names[i] = variant.name
+    emit(('---@class %s: BaseNode'):format(variant.name))
+    emit(("---@field kind '%s'"):format(node.kind))
+    for _, field in ipairs(fields) do
+      emit(('---@field %s %s'):format(field.name, variant.fields[field.name] or field.type))
+      if field.separated then
+        local companion = field.name .. '_separators'
+        emit(('---@field %s %s'):format(companion, variant.fields[companion] or 'nil'))
+      end
+    end
+    emit ''
+  end
+  if node.doc then emit_doc(node.doc) end
+  emit_alias(node.kind, names)
+end
+
 ---@param node SchemaNode
 ---@param fields SchemaField[]
 local function emit_classes(node, fields)
@@ -506,6 +574,7 @@ local function emit_classes(node, fields)
     end
   end
   emit ''
+  if node.variants then return emit_variants(node, fields) end
   if node.doc then emit_doc(node.doc) end
   emit(('---@class %s: BaseNode, %sFields'):format(node.kind, node.kind))
   emit(("---@field kind '%s'"):format(node.kind))
@@ -614,6 +683,7 @@ for _, node in ipairs(NODES) do
   )
 end
 
+--- @type string[]
 local kinds = vim.tbl_map(function(node) return node.kind end, NODES)
 
 emit ''
@@ -700,7 +770,7 @@ emit [[
 ---@param kind NodeKind
 ---@param first Token|BaseNode
 ---@param last Token|BaseNode
----@return any
+---@return table
 local function finish(node, kind, first, last)
   node.kind = kind
   node.start = first.start
@@ -717,7 +787,7 @@ end
 ---@param node table
 ---@param kind NodeKind
 ---@param anchor Token?
----@return any
+---@return table
 local function empty(node, kind, anchor)
   assert(anchor, ('an empty %s needs an anchor token'):format(kind))
   node.kind = kind
@@ -740,7 +810,19 @@ emit [[
 -- Parts
 --------------------------------------------------------------------------------
 ]]
-emit '---@type table<NodeKind, fun(node: any, on_token: fun(token: Token), on_node: fun(node: Node))>'
+emit '---@alias PartWalker fun(node: Node, on_token: fun(token: Token), on_node: fun(node: Node))'
+emit ''
+emit '---@class PartWalkers'
+for _, kind in ipairs(kinds) do
+  emit(
+    ('---@field %s fun(node: %s, on_token: fun(token: Token), on_node: fun(node: Node))'):format(
+      kind,
+      kind
+    )
+  )
+end
+emit ''
+emit '---@type PartWalkers'
 emit 'local PARTS = {'
 for _, node in ipairs(NODES) do
   emit_parts(node, assert(fields_of[node.kind]))
@@ -754,14 +836,17 @@ items. Plain values are neither.]]
 emit '---@param node Node'
 emit '---@param on_token fun(token: Token)'
 emit '---@param on_node fun(node: Node)'
-emit 'function M.each_part(node, on_token, on_node) PARTS[node.kind](node, on_token, on_node) end'
+emit [=[function M.each_part(node, on_token, on_node)
+  local walk = PARTS[node.kind] --[[@as PartWalker]]
+  walk(node, on_token, on_node)
+end]=]
 emit ''
 emit 'local function ignore() end'
 emit ''
 emit '---Call `fn` on each direct child node of `node`, in source order.'
 emit '---@param node Node'
 emit '---@param fn fun(child: Node)'
-emit 'function M.each_child(node, fn) PARTS[node.kind](node, ignore, fn) end'
+emit 'function M.each_child(node, fn) M.each_part(node, ignore, fn) end'
 emit ''
 emit '---@class NodeField'
 emit '---@field name string'

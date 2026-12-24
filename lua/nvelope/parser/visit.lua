@@ -22,7 +22,8 @@ local function check_keys(visitor)
   end
 end
 
----@alias VisitCallback fun(node: Node, parent: Node?): string?
+---@alias VisitCallback fun(node: Node, parent: Node?): VisitAction?
+---@alias LeaveCallback fun(node: Node, parent: Node?): LeaveAction?
 
 ---The stack entry that stands for "every child of the innermost open node is
 ---done", so popping it runs that node's leave callbacks.
@@ -40,12 +41,10 @@ local function visit(root, visitor)
   check_keys(visitor)
   local leave = visitor.leave or {}
   -- A callback under a kind takes nodes of that kind only, and `node.kind`
-  -- picks it, which no type here can say.
-  local enter_kind = visitor --[[@as any]] ---@type table<string, VisitCallback>
-  local leave_kind = leave --[[@as any]] ---@type table<string, VisitCallback>
+  -- picks it, which only the casts below can say.
 
   local enter_node = visitor.Node --[[@as VisitCallback?]]
-  local leave_node = leave.Node --[[@as VisitCallback?]]
+  local leave_node = leave.Node --[[@as LeaveCallback?]]
 
   -- `pending` holds nodes still to enter, plus a LEAVE marker above each
   -- entered node's children. `open` holds the entered nodes whose LEAVE has
@@ -70,7 +69,7 @@ local function visit(root, visitor)
       open[depth] = nil
       depth = depth - 1
       local parent = open[depth]
-      local on_kind = leave_kind[node.kind]
+      local on_kind = leave[node.kind] --[[@as LeaveCallback?]]
       if on_kind and on_kind(node, parent) == 'stop' then return end
       if leave_node and leave_node(node, parent) == 'stop' then return end
     else
@@ -78,7 +77,7 @@ local function visit(root, visitor)
       local parent = open[depth]
       local action = enter_node and enter_node(node, parent)
       if action == 'stop' then return end
-      local on_kind = enter_kind[node.kind]
+      local on_kind = visitor[node.kind] --[[@as VisitCallback?]]
       local kind_action = on_kind and on_kind(node, parent)
       if kind_action == 'stop' then return end
 

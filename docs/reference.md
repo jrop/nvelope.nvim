@@ -21,6 +21,7 @@ Commands:
   fmt                Format the project's own Lua
   check              Check the types and the style of the project's own Lua
                      (experimental)
+  lsp                Show what check finds in an editor (experimental)
   nvim <command>     Install and run Neovim releases
   skill              Print a SKILL.md that teaches coding agents to use nvl
   self-update        Replace this nvl with the latest release
@@ -542,7 +543,8 @@ The type rules are stricter than those of `emmylua_check`:
 - A cast has to say more or less about the same value. `--[[@as string]]` on a
   `string|integer` is fine, and `--[[@as string|boolean]]` is an error
   (`cast-type-mismatch`). A cast to the type that the value already has is a
-  warning (`redundant-cast`). A cast to `any` is always allowed.
+  warning (`redundant-cast`). A cast to `any` always fits,
+  but `explicit-any` warns about it.
 - The values of a constant `string.format` format have to fit its conversions,
   such as a number for `%d`. A conversion that Lua does not know is
   `invalid-format`.
@@ -608,6 +610,106 @@ of them.
 A table from an enumeration to a type, such as `table<'left'|'right', string>`,
 has a value for each key, so its values need no test.
 
+A field that has an annotation where it is first assigned keeps that type. This
+applies to a function with `@param` too, and in every file. An example is a spec
+that replaces a function of a module: the replacement must fit the annotation, its
+parameters get their types from it, and other calls keep the annotated type:
+
+```lua
+--- @param items string[]
+--- @param on_choice fun(item?: string)
+function M.pick(items, on_choice) on_choice(items[1]) end
+
+-- In a spec:
+menu.pick = function(items, on_choice) on_choice(items[2]) end
+menu.pick = 3 -- assign-type-mismatch
+```
+
+#### Functions that suspend
+
+A function suspends when it can call `coroutine.yield` before it returns. An
+example is a function that calls `vim.async.sleep`. Other code runs during that
+time, so after the call `nvl check` forgets what it knew about fields, and about
+variables that another function assigns:
+
+```lua
+if not box.name then return end
+vim.async.sleep(10)
+print(#box.name) -- need-check-nil
+```
+
+It also forgets them after a function whose purpose is to run other code, such as
+`coroutine.resume`, `vim.wait`, or `vim.api.nvim_exec_autocmds`. Most other
+functions of Neovim can trigger an autocommand too, and the check assumes that
+they change nothing.
+
+Four tags say what a function does when the check cannot see it:
+
+| Tag               | Meaning                                                             |
+| ----------------- | ------------------------------------------------------------------- |
+| `@runs_code`      | The function runs other code, so a call forgets the same facts.     |
+| `@shares_name <param>` | The argument names something for the whole session (`shared-name`). |
+| `@writes <param>` | The function changes that table, so the table cannot be read-only.  |
+| `@intrinsic <name>` | The function does the same as a function that the check knows.    |
+
+An example is a function that triggers an autocommand with a plain `vim.api` call:
+
+```lua
+--- @runs_code
+function M.close(win) vim.api.nvim_win_close(win, true) end
+```
+
+`@writes target or list` names two parameters: the function changes the first one
+that the call gives. `@intrinsic` is for a function that wraps one of the library's.
+After `M.must(name)` below, `name` is not nil:
+
+```lua
+--- @intrinsic assert
+function M.must(value) return assert(value, 'missing') end
+```
+
+The most useful names are `assert`, `is_empty` (a false result means that the list
+has a first item), `append` (as `table.insert`), `append_all` (as
+`vim.list_extend`), `deep_copy` and `shallow_copy`. Any other name is an error
+(`unknown-intrinsic`).
+
+A class with the same name as a global table adds fields to it. A plugin that
+calls a function that Vim script defines declares it that way:
+
+```lua
+--- @class vim.fn
+--- @field MyFunction fun(name: string): integer
+--- @field ['my#auto#load'] fun(): string
+```
+
+Without that, `vim.fn.MyFunction()` is an `undefined-field` error, the same as a
+misspelled name.
+
+In your own code, the check follows the calls to find which functions suspend. A
+library's function suspends when its annotation has `--- @async` or `async fun()`.
+A callback suspends its caller only when the function that gets it calls it
+directly, as `vim.tbl_map` does.
+
+- `not-yieldable` reports a function that suspends in a place whose type is a
+  plain `fun()`. An example is a callback of `vim.schedule` or `table.sort` that
+  calls `vim.async.sleep`. The place needs the type `async fun()`, or the
+  function has to start a task. A place with the type `function` takes both.
+- `missing-async` reports a function that suspends without `--- @async`, when
+  users of the project can reach it from the entry module. A function with
+  `--- @async` does not have to suspend.
+
+`coroutine.wrap` and `coroutine.resume` give what the body yields and returns:
+
+```lua
+for name, size in coroutine.wrap(function() coroutine.yield('a.txt', 10) end) do
+  print(name:upper(), size + 1)
+end
+```
+
+A call can also reach the end of the body, so outside a `for` loop its result may
+be nil. `coroutine.yield` gives what later calls send, when one local variable
+holds the coroutine and nothing else can resume it. Otherwise it gives `unknown`.
+
 The rules about how the code is written need no types. They report:
 
 - `goto` statements and labels (`no-goto`)
@@ -621,7 +723,11 @@ The rules about how the code is written need no types. They report:
   below
 - type names in LuaCATS annotations that nothing declares (`undefined-type`)
 - types in LuaCATS annotations that cannot be read (`invalid-type`)
-- a `@param` whose name the function does not have (`undefined-doc-param`)
+- each `any` in a LuaCATS annotation (`explicit-any`), see below
+- each variable that is `any` although no annotation says so (`implicit-any`), see
+  below
+- a `@param` or `@writes` whose name the function does not have
+  (`undefined-doc-param`)
 - a `@cast` or `@as` to the type that the value already has (`redundant-cast`)
 - a `@diagnostic` comment that turns off nothing (`unused-disable`), see below
 
@@ -629,6 +735,42 @@ The rules about how the code is written need no types. They report:
 `vendor/`, and of the Neovim that runs `nvl`, and the types that emmylua builds
 in. A type parameter, such as `T` in `@generic T`, counts as declared in its
 whole file.
+
+`explicit-any` reports `any` because nothing checks a value of that type: code
+can read each field of it and pass it to each function. Write the real type. When
+the code cannot know the type, write `unknown`. It takes each value too, but code
+must test or cast the value before it uses it:
+
+```lua
+--- @param value unknown
+--- @return string?
+local function name_of(value)
+  if type(value) == 'string' then return value end
+end
+```
+
+`implicit-any` reports the same type where nobody wrote it. An example is
+`local names = vim.fn.readdir(dir)`, because Neovim declares that function to
+return `any`. The report is at the variable, a loop variable included, that gets
+the value first. Values that come out of that variable give no second report. A
+variable that nothing reads gives none. A parameter without a type in a function
+type, such as `item` in `fun(item)`, is `any` too. Write the type above the
+variable, or cast the value:
+
+```lua
+--- @type string[]
+local names = vim.fn.readdir(dir)
+
+for _, path in ipairs(vim.fn.glob('*.lua', false, true) --[[@as string[] ]]) do
+  print(path)
+end
+```
+
+`dofile 'spec/util.lua'` has the type of what that file returns when the project
+has the file. A path is relative to the root of the project.
+
+The rule reads only what the project's annotations write. It does not report a
+value that is `any` because a library says so.
 
 Each plugin that vendors a library loads its own copy, and all the copies run
 in one Neovim session. So `shared-name` reports a global written through `_G`,
@@ -656,8 +798,8 @@ read from. The rule keeps:
   start with `_` and functions marked `@private`
 - each function that a computed key or a `pairs` loop can read
 - each function whose name is read from a value of an unknown type, such as `any`
-- metamethods, `check` in a `health.lua`, and names in a string that holds
-  `v:lua` or `require`
+- metamethods, `check` in a `health.lua`, and names in a string that calls
+  `require`
 
 A read in a spec counts. Code outside the project does not, so a module other
 than the entry that your users require by name needs a
@@ -681,8 +823,8 @@ comment is there. A comment inside a string or a `--[[ ]]` comment has no effect
 
 The codes are those of `emmylua_check` where both report the same mistake, so
 one `--- @diagnostic disable-next-line: need-check-nil` comment serves both.
-`missing-param-type`, `need-check-unknown`, `operand-type-mismatch`, and the
-codes of the rules above exist only here.
+`explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
+`not-yieldable`, `operand-type-mismatch`, and the codes of the rules above exist only here.
 
 Each finding is one line on stdout, and a summary line follows. An example is a
 project with one unused local:
@@ -700,7 +842,7 @@ but needs a cleanup. These codes are warnings, and all others are errors:
 
 - `else-after-return`, `if-wraps-function-body`, `nesting-depth`, and `no-goto`
 - `unused-local`, `unused-function`, and `unused-disable`
-- `redundant-cast`
+- `explicit-any`, `implicit-any`, `redundant-cast`, and `missing-async`
 
 `check` exits with status 1 when it finds an error, and with status 0 otherwise.
 With `--fail-on-warnings`, it exits with status 1 for a warning too. A project
@@ -719,6 +861,7 @@ and that a fix cannot make behave differently. All of them are warnings:
 | ------------------------ | --------------------------------------------------------- |
 | `redundant-cast`         | Removes the cast.                                         |
 | `unused-disable`         | Removes the codes that hide nothing, or the whole comment. |
+| `missing-async`          | Adds `--- @async` to the function's comment.              |
 | `else-after-return`      | Removes the `else`, and moves its body out of the `if`.   |
 | `if-wraps-function-body` | Inverts the condition, returns early, and unwraps the body. |
 
@@ -739,6 +882,37 @@ lua/myplugin/init.lua:8:3: error: undefined-global: 'undefined_thing' is not a k
 ```
 
 The exit status is about what is left.
+
+### `lsp`
+
+`lsp` is a language server for editors. It talks to the editor over stdin and
+stdout, and it is experimental. The guide
+[Show findings in your editor](how-to.md#show-findings-in-your-editor) sets it
+up.
+
+It gives two things:
+
+- **Diagnostics.** They are the findings of [`check`](#check), with the same
+  codes, and each one is an error or a warning as it is there. The server checks
+  the whole project when it starts and after each save. An example is a save that
+  changes what `a.lua` returns: the server then also reports the call in `b.lua`
+  that no longer fits. While you type, the diagnostics stay those of the last
+  save.
+- **Hover.** It shows the type of the name under the cursor at that place in the
+  code. An example is `box.name`, a `string?` that is a `string` inside
+  `if box.name then`. A table lists up to 20 fields. A function also shows the
+  text of the comment above it. Hover reads the text that you have not saved, also
+  when a line is not complete.
+
+The server reads a file for hover when you open it, and again half a second after
+you stop typing. A hover before that is done waits for it, which can take a few
+seconds in a large file.
+
+Each check runs in a Neovim process of its own, which then exits. A newer save or
+edit stops the process that checks the old text.
+
+The server uses one project folder: the first workspace folder that the editor
+gives, or else the current directory. It ignores files outside that folder.
 
 ### `nvim`
 
@@ -1646,6 +1820,9 @@ do not change.
   `generate()` returns in a build script.
 - `lua/nvelope/check/std.lua` — the declarations of LuaJIT's library. The type
   checker, the `undefined-global` rule, and `definitions.lua` all read them.
+- `lua/nvelope/check/std_nvim.lua` — what Neovim's own sources leave out, such
+  as that `vim.wait` runs other code. A function with only such a tag here gets
+  its type from Neovim, and does not exist when Neovim does not have it.
 - `lua/nvelope/check/definitions.lua` — finds the top-level statements that
   only define a value.
 - `lua/nvelope/check/reach.lua` — finds the definitions that a project's code

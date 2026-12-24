@@ -529,6 +529,37 @@ nvl update args     # one dependency
 lock, so review the diff like any
 other dependency bump. To drop a dependency, run `nvl remove args`.
 
+## Show findings in your editor
+
+`nvl lsp` is a language server that shows what `nvl check` finds, and the type of
+the name under the cursor. It needs `nvl` on your `PATH`. With Neovim 0.11 or
+newer, add this to your `init.lua`:
+
+```lua
+vim.lsp.config('nvl', {
+  cmd = { 'nvl', 'lsp' },
+  filetypes = { 'lua' },
+  root_markers = { 'nvelope.json' },
+  workspace_required = true,
+})
+vim.lsp.enable 'nvl'
+```
+
+The server then starts only in projects that have an `nvelope.json`. Save a file
+to see its findings, and press `K` for the type of a name.
+
+Another Lua language server reports many of the same mistakes. To use only `nvl`
+in one project, turn the other one off in the project's `.nvim.lua`:
+
+```lua
+vim.lsp.config('emmylua_ls', { filetypes = {} })
+```
+
+Neovim reads that file when `vim.o.exrc` is true and you allowed the file with
+`:trust`. The other server also gives completion, which `nvl lsp` does not.
+
+See [`lsp`](reference.md#lsp).
+
 ## Teach a coding agent to use nvelope
 
 Save the skill that `nvl` carries in your agent's skill folder. For Claude
@@ -570,6 +601,11 @@ use the `nvl` you are changing. An example is
 | `test:coverage` | Run the specs with line coverage of `lua/`.                        |
 | `ci`            | Check that the build outputs are current, then run `fmt:check`, `lint:all`, and `test:all`. |
 | `release`       | Publish the current tag. See [Publish a release](#publish-a-release). |
+
+When you open Neovim in the checkout, `.nvim.lua` starts the checkout's `nvl lsp`
+in place of `emmylua_ls` and `lua_ls`. Run `:trust` on the file first. The server
+itself keeps the code that it started with, so restart Neovim after you change
+`lua/nvelope/lsp.lua`. A change to the checker works from the next save.
 
 Run a single spec file, or only the cases whose name contains some text, with
 the vendored test runner:

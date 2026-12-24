@@ -47,7 +47,7 @@ function rules.else_after_return()
     -- Without its `else`, the body shares its locals with the code below it. So
     -- a fix is safe only when no code follows: neither a statement, nor the
     -- condition of an `until`, which can read the locals of its loop.
-    ---@type table<any, boolean>
+    ---@type table<Node, boolean>
     local is_last, until_reads = {}, {}
     visit(context.chunk, {
       RepeatStmt = function(node) until_reads[node.body] = true end,
@@ -156,66 +156,6 @@ function rules.undefined_global(known)
       local text = name.name.text
       if not known[text] then context.report(name, ("'%s' is not a known global"):format(text)) end
     end
-  end
-end
-
----@param node Node
----@return boolean
-local function is_fixed_global(node)
-  if node.kind ~= 'OperatorExpr' then return false end
-  local index = node
-  local left, right = index.left, index.right
-  if not left or not right or left.kind ~= 'NameExpr' then return false end
-  local table_name = left.name.text
-  if table_name ~= '_G' then return false end
-  return index.op == '.' or right.kind == 'StringExpr'
-end
-
----@type table<string, boolean>
-local CREATES_BY_NAME = { nvim_create_augroup = true, nvim_create_namespace = true }
-
----The fixed name that a call gives an augroup or a namespace. An empty name is not one,
----because it makes a new anonymous namespace on every call.
----@param call OperatorExpr
----@return Node?
-local function fixed_name(call)
-  local callee, name = call.left, call.arguments and call.arguments[1]
-  if not callee or not name or name.kind ~= 'StringExpr' then return nil end
-  local literal = name.token.text
-  if #literal == 2 then return nil end
-  if callee.kind ~= 'OperatorExpr' then return nil end
-  local field = callee.right
-  if not field or field.kind ~= 'NameExpr' then return nil end
-  local field_name = field.name.text
-  return CREATES_BY_NAME[field_name] and name or nil
-end
-
----Reports the names that two copies of a module, vendored by two plugins, would
----share in one Neovim session.
----@return LintRule
-function rules.shared_name()
-  return function(context)
-    ---@param target Node
-    local function check_target(target)
-      if not is_fixed_global(target) then return end
-      context.report(
-        target,
-        'every copy of this module writes this global; give each copy its own name'
-      )
-    end
-    visit(context.chunk, {
-      FunctionStmt = function(node) check_target(node.target) end,
-      AssignStmt = function(node)
-        for _, target in ipairs(node.targets) do
-          check_target(target)
-        end
-      end,
-      OperatorExpr = function(node)
-        local name = fixed_name(node)
-        if not name then return end
-        context.report(name, 'every copy of this module shares this name; give each copy its own')
-      end,
-    })
   end
 end
 

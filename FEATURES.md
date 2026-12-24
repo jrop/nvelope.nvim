@@ -61,6 +61,15 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - An author states each call that a callback has to take, such as an error or a
   result, and a test of one value says what the other is (owner: jrop, consumer:
   tuis.nvim).
+- An author learns where other code can run in the middle of a function, and
+  where a function that waits cannot be used (owner: jrop, 2026-12-23. No sibling
+  plugin suspends a coroutine yet).
+- An author sees the findings in the editor after each save, and the type of the
+  name under the cursor while the code is being written (owner: jrop, 2026-12-23,
+  consumer: nvelope's own `.nvim.lua`).
+- An author sees each place where `any` turns the check off, whether an annotation
+  writes it or a value brings it in
+  (owner: jrop, 2026-12-23, consumer: nvelope).
 - The check repairs the findings that need no judgment (consumer: jrop).
 - An author turns off one finding with a comment, and the check reports a
   comment that turns off nothing (consumers: the sibling plugins).

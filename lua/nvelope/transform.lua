@@ -17,7 +17,7 @@ local function die(msg) error('nvl: ' .. msg, 0) end
 --- @field keys_by_id table<string, string> module id -> the key a linked require names
 --- @field define table<string, string> key -> Lua expression
 --- @field virtual_root string directory that virtual module paths are relative to
---- @field constants table<string, table> module id -> the literal table a constant module returns
+--- @field constants table<string, nvelope.literal.Fields> module id -> the literal table a constant module returns
 
 --- @class nvelope.transform.Replacement
 --- @field node { start: integer, stop: integer } a node, a token, or a span of either

@@ -30,8 +30,8 @@ end
 --- `src` without `statements`, and without the comments right above them. Later
 --- lines move up.
 --- @param src string
---- @param body any[] every top-level statement
---- @param statements table<any, true> those to remove
+--- @param body Statement[] every top-level statement
+--- @param statements table<Statement, true> those to remove
 --- @return string
 local function without(src, body, statements)
   local lines = vim.split(src, '\n', { plain = true })
@@ -80,7 +80,7 @@ function M.shake(sources)
   local program = open('<project>', sources)
   local paths = sorted_keys(sources)
   local flow, own = Flow.check(program, paths)
-  local removed = {} --- @type table<nvelope.check.File, table<any, true>>
+  local removed = {} --- @type table<nvelope.check.File, table<Statement, true>>
   for _, definition in ipairs(reach.unreached(program, own, flow, true)) do
     removed[definition.file] = removed[definition.file] or {}
     removed[definition.file][definition.statement] = true

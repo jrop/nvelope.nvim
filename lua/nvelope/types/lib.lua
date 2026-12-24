@@ -11,11 +11,11 @@ local M = {}
 
 --- @class nvelope.types.Checker
 --- @field text string the type as an annotation writes it
---- @field check fun(value: any, path: string, problems: nvelope.types.Problem[])
+--- @field check fun(value: unknown, path: string, problems: nvelope.types.Problem[])
 --- @field members? nvelope.types.Checker[] the alternatives of a union
 --- @field literal? true whether it accepts one literal value
 
---- @param value any
+--- @param value unknown
 --- @return string
 local function describe(value)
   local kind = type(value)
@@ -24,7 +24,7 @@ local function describe(value)
   return kind
 end
 
---- @param key any
+--- @param key unknown
 --- @return string
 local function key_path(key)
   if type(key) == 'string' and key:match '^[%a_][%w_]*$' then return '.' .. key end
@@ -36,17 +36,17 @@ end
 local KEY_ORDER = { boolean = 1, number = 2, string = 3 }
 
 --- @param value table
---- @return any[]
+--- @return unknown[]
 local function sorted_keys(value)
   local keys = {}
-  for key in pairs(value) do
+  for key in pairs(value --[[@as table<unknown, unknown>]]) do
     keys[#keys + 1] = key
   end
   table.sort(keys, function(a, b)
     local ta, tb = KEY_ORDER[type(a)] or 4, KEY_ORDER[type(b)] or 4
     if ta ~= tb then return ta < tb end
     if ta == 4 then return tostring(a) < tostring(b) end
-    return a < b
+    return a --[[@as number]] < b --[[@as number]]
   end)
   return keys
 end
@@ -54,7 +54,7 @@ end
 --- @param problems nvelope.types.Problem[]
 --- @param path string
 --- @param expected string
---- @param value any
+--- @param value unknown
 local function mismatch(problems, path, expected, value)
   problems[#problems + 1] =
     { path = path, message = ('expected %s, got %s'):format(expected, describe(value)) }
@@ -68,7 +68,7 @@ local function wrapped(checker)
 end
 
 --- @param text string
---- @param test fun(value: any): boolean
+--- @param test fun(value: unknown): boolean
 --- @return nvelope.types.Checker
 local function leaf(text, test)
   return {
@@ -120,7 +120,7 @@ end
 --- A class, a table literal type such as `{ x: number }`, a tuple such as
 --- `[string, integer]`, or `table<K, V>`.
 --- @param text string the type as errors name it: a class name, or the type as written
---- @param fields table<any, nvelope.types.Checker> each declared field, a class's parents' included
+--- @param fields table<string|number|boolean, nvelope.types.Checker> each declared field, a class's parents' included
 --- @param opts? nvelope.types.RecordOptions
 --- @return nvelope.types.Checker
 function M.record(text, fields, opts)
@@ -137,7 +137,7 @@ function M.record(text, fields, opts)
         local problem = problems[#problems]
         if field.literal and problem and #problems > before then problem.literal_at = path end
       end
-      for key in pairs(value) do
+      for key in pairs(value --[[@as table<unknown, unknown>]]) do
         if fields[key] == nil then
           local at = path .. key_path(key)
           if key_type and value_type then
@@ -241,7 +241,7 @@ function M.ref(name)
   }
 end
 
---- @alias nvelope.types.Predicate fun(value: any): boolean
+--- @alias nvelope.types.Predicate fun(value: unknown): boolean
 
 --- @class nvelope.types.Refinement
 --- @field predicate nvelope.types.Predicate
@@ -300,7 +300,7 @@ local function resolve(name)
 end
 
 --- @param checker nvelope.types.Checker
---- @param value any
+--- @param value unknown
 --- @param label string
 local function verify(checker, value, label)
   local problems = {}
@@ -310,7 +310,7 @@ end
 
 --- @param text string?
 --- @param label string
---- @return any
+--- @return unknown
 local function parse(text, label)
   if type(text) ~= 'string' then
     error(('%s: expected JSON text, got %s'):format(label, vim.inspect(text)), 3)
@@ -331,30 +331,30 @@ end
 
 --- `value`, or an error that lists each mismatch and starts with `what` or else
 --- `name`.
---- @param value any
+--- @param value unknown
 --- @param name string
 --- @param what? string
---- @return any
+--- @return unknown
 function M.check(value, name, what)
   verify(resolve(name), value, what or name)
   return value
 end
 
 --- `value`, when each item matches `name`.
---- @param value any
+--- @param value unknown
 --- @param name string
 --- @param what? string
---- @return any[]
+--- @return unknown[]
 function M.check_list(value, name, what)
   verify(M.array(resolve(name)), value, what or name .. '[]')
-  return value
+  return value --[[@as unknown[] ]]
 end
 
 --- The JSON `text`, with null as nil, checked as `check` does.
 --- @param text string?
 --- @param name string
 --- @param what? string
---- @return any
+--- @return unknown
 function M.check_json(text, name, what)
   local checker, label = resolve(name), what or name
   local value = parse(text, label)
@@ -366,12 +366,12 @@ end
 --- @param text string?
 --- @param name string
 --- @param what? string
---- @return any[]
+--- @return unknown[]
 function M.check_json_list(text, name, what)
   local checker, label = M.array(resolve(name)), what or name .. '[]'
   local value = parse(text, label)
   verify(checker, value, label)
-  return value
+  return value --[[@as unknown[] ]]
 end
 
 return M

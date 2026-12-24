@@ -8,7 +8,7 @@ local assert = Test.assert
 local fixture = h.fixture
 local slurp = h.slurp
 local cli = h.cli
-local read_json = h.read_json
+local read_lock, read_manifest = h.read_lock, h.read_manifest
 
 after_each(h.remove_created)
 
@@ -30,7 +30,7 @@ end
 --- @return table<string, string> path in the repository -> contents
 local function test_nvim_sources()
   local sources = {}
-  for path in pairs(read_json('nvelope.lock.json').dependencies.test.files) do
+  for path in pairs(assert(assert(read_lock('.').dependencies.test).files)) do
     local rel = path:match '^lua/nvelope/vendor/.-@%x+/(.+)$'
     if rel then
       local code = slurp(path):match '^[^\n]-function%(arg, %.%.%.%) (.*)end, %.%.%.%)\n[^\n]*\n$'
@@ -102,7 +102,7 @@ describe('init', function()
     local proc = init(dir)
 
     assert.equal(proc.code, 0, proc.stderr)
-    local manifest = read_json(dir .. '/nvelope.json')
+    local manifest = read_manifest(dir)
     assert.equal(manifest.name, 'foo')
     assert.deep_equal(manifest.dev_dependencies.test, {
       repo = 'jrop/test.nvim',
@@ -115,14 +115,14 @@ describe('init', function()
   it('strips a leading nvim- from the directory', function()
     local prefixed = project_dir 'nvim-bar'
     assert.equal(init(prefixed).code, 0)
-    assert.equal(read_json(prefixed .. '/nvelope.json').name, 'bar')
+    assert.equal(read_manifest(prefixed).name, 'bar')
   end)
 
   it('takes the name it is given over the directory', function()
     local named = project_dir 'whatever.nvim'
     local proc = init(named, { 'baz' })
     assert.equal(proc.code, 0, proc.stderr)
-    assert.equal(read_json(named .. '/nvelope.json').name, 'baz')
+    assert.equal(read_manifest(named).name, 'baz')
     assert.ok(vim.uv.fs_stat(named .. '/lua/baz.lua'), 'lua/baz.lua is missing')
     assert.ok(vim.uv.fs_stat(named .. '/lua/baz/vendor/test.lua'), 'test.nvim is not vendored')
   end)
@@ -148,7 +148,7 @@ describe('init', function()
     local dir = project_dir 'foo.nvim'
     assert.equal(init(dir).code, 0)
 
-    local luarc = vim.json.decode(slurp(dir .. '/.luarc.json')) --[[@as table<string, any>]]
+    local luarc = vim.json.decode(slurp(dir .. '/.luarc.json')) --[[@as table<string, unknown>]]
 
     assert.equal(luarc['workspace.useGitIgnore'], false)
     assert.deep_equal(luarc['workspace.ignoreDir'], { 'dist', '.git' })
@@ -329,7 +329,9 @@ describe('init', function()
     assert.contains(mise_toml, ('"github:jrop/nvelope.nvim" = "%s"'):format(h.cli_version()))
     assert.ok(not mise_toml:find('[tasks', 1, true), mise_toml)
     assert.ok(not mise_toml:find('emmylua', 1, true), mise_toml)
-    local scripts = read_json(dir .. '/nvelope.json').scripts
+    local manifest =
+      h.read_json(dir .. '/nvelope.json') --[[@as { scripts: table<string, string> }]]
+    local scripts = manifest.scripts
     local names = vim.tbl_keys(scripts)
     table.sort(names)
     assert.deep_equal(

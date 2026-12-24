@@ -13,7 +13,7 @@ local STANDS_ALONE = {
 }
 
 --- Whether a value is certainly not NaN: a length or a written number.
----@param node any
+---@param node Expression
 ---@return boolean
 local function is_ordered(node)
   return node.kind == 'NumberExpr' or node.kind == 'OperatorExpr' and node.op == '#'
@@ -22,18 +22,21 @@ end
 --- The operator that keeps every value of the negated condition the same.
 --- `not (a < b)` is true for NaN, and `a >= b` is false, so `<` has one only
 --- between numbers that are not NaN.
----@param node any
+---@param node Expression
 ---@return string?
 local function opposite_of(node)
   if node.kind ~= 'OperatorExpr' then return nil end
   local opposite = OPPOSITE_LOGIC[node.op] or nodes.OPPOSITE[node.op]
   if not opposite then return nil end
+  local left, right = node.left, node.right
   local is_order = node.op:find '^[<>]' ~= nil
-  if is_order and not (is_ordered(node.left) and is_ordered(node.right)) then return nil end
+  if is_order and not (left and right and is_ordered(left) and is_ordered(right)) then
+    return nil
+  end
   return opposite
 end
 
----@param node any
+---@param node Expression
 ---@return boolean
 local function binds_tightly(node)
   if STANDS_ALONE[node.kind] then return true end
@@ -44,7 +47,7 @@ local function binds_tightly(node)
 end
 
 --- Whether `inner` needs the parentheses around it, as an operand of `outer`.
----@param inner any
+---@param inner Expression
 ---@param outer string?
 ---@return boolean
 local function needs_parens(inner, outer)
@@ -67,7 +70,7 @@ local function negate(condition)
     edits[#edits + 1] = { start = token.start, stop = token.stop, text = text }
   end
 
-  ---@param node any
+  ---@param node Expression
   ---@param before string
   ---@param after string
   local function surround(node, before, after)
@@ -76,7 +79,7 @@ local function negate(condition)
     edits[#edits + 1] = { start = node.stop + 1, stop = node.stop, text = after }
   end
 
-  ---@param node any
+  ---@param node Expression
   ---@param outer string? the operator that joins the result to its neighbor
   local function visit(node, outer)
     if node.kind == 'ParenExpr' and opposite_of(node.expression) then
@@ -84,7 +87,7 @@ local function negate(condition)
       return
     end
     if node.kind == 'OperatorExpr' and node.op == 'not' then
-      replace(node.op_tokens[1], ' ')
+      replace(assert(node.op_tokens[1]), ' ')
       local operand = node.right
       if operand.kind == 'ParenExpr' and not needs_parens(operand.expression, outer) then
         replace(operand.open, ' ')
@@ -103,10 +106,10 @@ local function negate(condition)
     end
     if opposite == 'or' and outer == 'and' then surround(node, '(', ')') end
     if opposite == 'and' or opposite == 'or' then
-      visit(node.left, opposite)
-      visit(node.right, opposite)
+      visit(assert(node.left), opposite)
+      visit(assert(node.right), opposite)
     end
-    replace(node.op_tokens[1], opposite)
+    replace(assert((node --[[@as OperatorExpr]]).op_tokens[1]), opposite)
   end
 
   visit(condition)

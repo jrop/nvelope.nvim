@@ -137,9 +137,10 @@ local TRIVIA = {
 local Token = {}
 
 ---@param key string
----@return any
+---@return unknown
 function Token:__index(key)
   if key ~= 'text' then return rawget(Token, key) end
+  ---@type string
   local text = rawget(self, 'source'):sub(rawget(self, 'start'), rawget(self, 'stop'))
   rawset(self, 'text', text)
   return text

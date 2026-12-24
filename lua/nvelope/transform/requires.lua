@@ -27,7 +27,7 @@ Requires.__index = Requires
 --- @return Node?
 function Requires:value(node)
   while node do
-    node = nodes.strip(node) --[[@as Node]]
+    node = nodes.strip(node)
     local binding = self.scope.binding_of[node --[[@as NameExpr]]]
     if not binding then return node end
     node = #binding.writes == 0 and self.values[binding] or nil
@@ -49,7 +49,7 @@ end
 --- @return string?
 function Requires:global_name(node)
   if not node then return nil end
-  node = nodes.strip(node) --[[@as Node]]
+  node = nodes.strip(node)
   local name = nodes.name_of(node)
   if name then
     return not self.scope.binding_of[node --[[@as NameExpr]]] and name or nil

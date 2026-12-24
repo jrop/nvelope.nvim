@@ -304,7 +304,7 @@ stylua's in places, so when a project's `fmt` script runs stylua, use
 `nvl check` checks the project's own Lua, but not `vendor/`, `dist/`, hidden
 folders, or git submodules. It is experimental. `nvl check --fix` first removes
 redundant casts, `@diagnostic` comments that hide nothing, and needless `else`
-branches, and inverts an `if` that wraps a whole
+branches, adds missing `--- @async` tags, and inverts an `if` that wraps a whole
 function body. It formats the files that it changes.
 
 It checks the types against the LuaCATS annotations, and it is stricter than
@@ -323,6 +323,12 @@ LuaJIT's and `vim`, and types in annotations that nothing declares. In a library
 that vendored copies would share: globals written through `_G`, augroups, and
 namespaces. Build such a name from the id of `nvim_create_namespace ''`.
 
+It finds which functions suspend their coroutine, such as one that calls
+`vim.async.sleep`. After such a call, test fields for nil again. A function that
+suspends cannot go where a plain `fun()` is wanted, such as to `vim.schedule`
+(`not-yieldable`): type the parameter as `async fun()`, or start a task. One that
+the project's users can call needs `--- @async` (`missing-async`).
+
 It reports a function in a table, such as `M.old`, that nothing in the project
 uses (`unused-function`). Delete it. When only users outside the project call it,
 and it is not reachable from the entry module, disable the finding on its line.
@@ -330,8 +336,12 @@ and it is not reachable from the entry module, disable the finding on its line.
 Each finding is `<file>:<line>:<column>: <severity>: <code>: <message>`, and
 `--- @diagnostic disable-next-line: <code>` turns one off. It exits 1 when it
 finds an error, and with `--fail-on-warnings` for a warning too. Clear the
-warnings as well: many go away with `--fix`. The `lint` script of a new project
-runs `nvl check`.
+warnings as well: many go away with `--fix`. For `explicit-any`
+and `implicit-any`, write the real type, or write `unknown` and test the value
+before you use it. The `lint` script of a new project runs `nvl check`.
+
+`nvl lsp` is a language server that shows these findings in an editor after each
+save, and the type of a name on hover. Coding agents use `nvl check` instead.
 
 ## Neovim versions for tests
 

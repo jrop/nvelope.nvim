@@ -15,11 +15,11 @@ local t = (function()
 
   --- @class nvelope.types.Checker
   --- @field text string the type as an annotation writes it
-  --- @field check fun(value: any, path: string, problems: nvelope.types.Problem[])
+  --- @field check fun(value: unknown, path: string, problems: nvelope.types.Problem[])
   --- @field members? nvelope.types.Checker[] the alternatives of a union
   --- @field literal? true whether it accepts one literal value
 
-  --- @param value any
+  --- @param value unknown
   --- @return string
   local function describe(value)
     local kind = type(value)
@@ -28,7 +28,7 @@ local t = (function()
     return kind
   end
 
-  --- @param key any
+  --- @param key unknown
   --- @return string
   local function key_path(key)
     if type(key) == 'string' and key:match '^[%a_][%w_]*$' then return '.' .. key end
@@ -40,17 +40,17 @@ local t = (function()
   local KEY_ORDER = { boolean = 1, number = 2, string = 3 }
 
   --- @param value table
-  --- @return any[]
+  --- @return unknown[]
   local function sorted_keys(value)
     local keys = {}
-    for key in pairs(value) do
+    for key in pairs(value --[[@as table<unknown, unknown>]]) do
       keys[#keys + 1] = key
     end
     table.sort(keys, function(a, b)
       local ta, tb = KEY_ORDER[type(a)] or 4, KEY_ORDER[type(b)] or 4
       if ta ~= tb then return ta < tb end
       if ta == 4 then return tostring(a) < tostring(b) end
-      return a < b
+      return a --[[@as number]] < b --[[@as number]]
     end)
     return keys
   end
@@ -58,7 +58,7 @@ local t = (function()
   --- @param problems nvelope.types.Problem[]
   --- @param path string
   --- @param expected string
-  --- @param value any
+  --- @param value unknown
   local function mismatch(problems, path, expected, value)
     problems[#problems + 1] =
       { path = path, message = ('expected %s, got %s'):format(expected, describe(value)) }
@@ -72,7 +72,7 @@ local t = (function()
   end
 
   --- @param text string
-  --- @param test fun(value: any): boolean
+  --- @param test fun(value: unknown): boolean
   --- @return nvelope.types.Checker
   local function leaf(text, test)
     return {
@@ -89,6 +89,7 @@ local t = (function()
     return leaf(name, function(value) return type(value) == name end)
   end
 
+  M.unknown = leaf('unknown', function() return true end)
   M.integer = leaf('integer', function(value) return type(value) == 'number' and value % 1 == 0 end)
   M.string = basic 'string'
 
@@ -110,7 +111,7 @@ local t = (function()
   --- A class, a table literal type such as `{ x: number }`, a tuple such as
   --- `[string, integer]`, or `table<K, V>`.
   --- @param text string the type as errors name it: a class name, or the type as written
-  --- @param fields table<any, nvelope.types.Checker> each declared field, a class's parents' included
+  --- @param fields table<string|number|boolean, nvelope.types.Checker> each declared field, a class's parents' included
   --- @param opts? nvelope.types.RecordOptions
   --- @return nvelope.types.Checker
   function M.record(text, fields, opts)
@@ -127,7 +128,7 @@ local t = (function()
           local problem = problems[#problems]
           if field.literal and problem and #problems > before then problem.literal_at = path end
         end
-        for key in pairs(value) do
+        for key in pairs(value --[[@as table<unknown, unknown>]]) do
           if fields[key] == nil then
             local at = path .. key_path(key)
             if key_type and value_type then
@@ -231,7 +232,7 @@ local t = (function()
     }
   end
 
-  --- @alias nvelope.types.Predicate fun(value: any): boolean
+  --- @alias nvelope.types.Predicate fun(value: unknown): boolean
 
   --- @class nvelope.types.Refinement
   --- @field predicate nvelope.types.Predicate
@@ -263,7 +264,7 @@ local t = (function()
   end
 
   --- @param checker nvelope.types.Checker
-  --- @param value any
+  --- @param value unknown
   --- @param label string
   local function verify(checker, value, label)
     local problems = {}
@@ -273,7 +274,7 @@ local t = (function()
 
   --- @param text string?
   --- @param label string
-  --- @return any
+  --- @return unknown
   local function parse(text, label)
     if type(text) ~= 'string' then
       error(('%s: expected JSON text, got %s'):format(label, vim.inspect(text)), 3)
@@ -285,10 +286,10 @@ local t = (function()
 
   --- `value`, or an error that lists each mismatch and starts with `what` or else
   --- `name`.
-  --- @param value any
+  --- @param value unknown
   --- @param name string
   --- @param what? string
-  --- @return any
+  --- @return unknown
   function M.check(value, name, what)
     verify(resolve(name), value, what or name)
     return value
@@ -298,7 +299,7 @@ local t = (function()
   --- @param text string?
   --- @param name string
   --- @param what? string
-  --- @return any
+  --- @return unknown
   function M.check_json(text, name, what)
     local checker, label = resolve(name), what or name
     local value = parse(text, label)
@@ -310,12 +311,12 @@ local t = (function()
   --- @param text string?
   --- @param name string
   --- @param what? string
-  --- @return any[]
+  --- @return unknown[]
   function M.check_json_list(text, name, what)
     local checker, label = M.array(resolve(name)), what or name .. '[]'
     local value = parse(text, label)
     verify(checker, value, label)
-    return value
+    return value --[[@as unknown[] ]]
   end
 
   return M
@@ -379,6 +380,25 @@ entries['nvelope.deps.Manifest'] = t.record('nvelope.deps.Manifest', {
 entries['nvelope.deps.ManifestDependency'] =
   t.union(t.string, t.ref 'nvelope.deps.DependencyObject')
 entries['nvelope.git.RefKind'] = t.union(t.literal 'tag', t.literal 'branch', t.literal 'rev')
+entries['nvelope.lsp.Document'] =
+  t.record('nvelope.lsp.Document', { text = t.optional(t.string), uri = t.string })
+entries['nvelope.lsp.DocumentParams'] = t.record('nvelope.lsp.DocumentParams', {
+  contentChanges = t.optional(t.array(t.record('{ text: string }', { text = t.string }))),
+  position = t.optional(t.ref 'nvelope.lsp.Position'),
+  textDocument = t.ref 'nvelope.lsp.Document',
+})
+entries['nvelope.lsp.Folder'] = t.record('nvelope.lsp.Folder', { uri = t.string })
+entries['nvelope.lsp.InitializeParams'] = t.record('nvelope.lsp.InitializeParams', {
+  rootUri = t.optional(t.string),
+  workspaceFolders = t.optional(t.array(t.ref 'nvelope.lsp.Folder')),
+})
+entries['nvelope.lsp.Message'] = t.record('nvelope.lsp.Message', {
+  id = t.optional(t.union(t.string, t.integer)),
+  method = t.optional(t.string),
+  params = t.optional(t.unknown),
+})
+entries['nvelope.lsp.Position'] =
+  t.record('nvelope.lsp.Position', { character = t.integer, line = t.integer })
 entries['nvelope.nvim.Asset'] = t.record('nvelope.nvim.Asset', {
   browser_download_url = t.string,
   digest = t.optional(t.string),
@@ -405,7 +425,7 @@ local M = {}
 --- `value`, when it matches the LuaCATS class or alias `name`. Otherwise
 --- raise an error that lists each mismatch.
 ---@generic T
----@param value any
+---@param value unknown
 ---@param name `T`
 ---@param what? string names the value in the error, in place of `name`
 ---@return T
