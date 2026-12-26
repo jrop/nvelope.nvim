@@ -341,7 +341,7 @@ and `implicit-any`, write the real type, or write `unknown` and test the value
 before you use it. The `lint` script of a new project runs `nvl check`.
 
 `nvl lsp` is a language server that shows these findings in an editor after each
-save, and the type of a name on hover. Coding agents use `nvl check` instead.
+save, and that has hover, completion, signature help, go to definition, and highlights. Coding agents use `nvl check` instead.
 
 ## Neovim versions for tests
 

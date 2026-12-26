@@ -485,7 +485,7 @@ describe('Parser diagnostics', function()
   it('recovers and reports several errors from one chunk', function()
     local result = parse 'local = 1\nif then\nend\nlocal y = )\nprint(y)\n'
     local lines = vim.tbl_map(function(problem) return problem.line end, result.errors)
-    assert.deep_equal(lines, { 1, 2, 3, 4 })
+    assert.deep_equal(lines, { 1, 2, 4 })
   end)
 
   it('rejects invalid assignment targets', function()
@@ -523,6 +523,105 @@ describe('Parser diagnostics', function()
     local errors = parse('return { 1 2 }').errors
     assert.ok(#errors > 0)
     assert.contains(first_error(errors).message, "expected ',' or '}' in a table constructor")
+  end)
+
+  it('keeps what it read of a statement that is not complete', function()
+    --- @param source string with a `|` where a name is still to come
+    --- @return string? left the source of what comes before the last `.` or `:`
+    --- @return integer errors
+    local function left_of_missing(source)
+      local at = assert((source:find('|', 1, true)))
+      source = source:gsub('|', '', 1)
+      local result = M.parse(source)
+      local left --- @type string?
+      M.visit(result.ast, {
+        OperatorExpr = function(node)
+          local name = node.right
+          if not node.left or not name or name.kind ~= 'NameExpr' or name.name.text ~= '' then
+            return
+          end
+          assert.equal(name.start, at)
+          left = source:sub(node.left.start, node.left.stop)
+        end,
+      })
+      return left, #result.errors
+    end
+    local cases = {
+      { 'foo.|', 'foo' },
+      { 'foo:|', 'foo' },
+      { 'foo?.|', 'foo' },
+      { 'foo.sub.|', 'foo.sub' },
+      { 'foo().|', 'foo()' },
+      { 'local x = foo.|', 'foo' },
+      { 'local x = foo.|\nlocal y = 1', 'foo' },
+      { 'return foo.|', 'foo' },
+      { 'print(foo.|', 'foo' },
+      { 'print(foo.|)', 'foo' },
+      { 'print(1, { a = foo.|', 'foo' },
+      { 'if foo.| then end', 'foo' },
+      { 'if foo.|\nlocal y = 1', 'foo' },
+      { 'if foo.| == 1 then end', 'foo' },
+      { 'for _, x in ipairs(foo.|) do end', 'foo' },
+      { 'foo.| = 1', 'foo' },
+      { 'function foo.|() end', 'foo' },
+      { 'local t = {\n  [foo.|\n  [bar.b] = 1,\n}', 'foo' },
+      { 'local t = { a = , b = foo.b, c }\nfoo.|', 'foo', 2 },
+      { 'on(, function() foo.| end)', 'foo', 2 },
+    }
+    for _, case in ipairs(cases) do
+      local left, errors = left_of_missing(case[1])
+      assert.equal(left, case[2], case[1])
+      assert.equal(errors, case[3] or 1, case[1])
+    end
+    -- What is around the statement is not closed yet either.
+    for _, source in ipairs {
+      'local function f()\n  foo.|',
+      'if x then\n  foo.|',
+      'repeat\n  foo.|',
+      'on(function()\n  foo.|',
+      'return {\n  a = function()\n    foo.|',
+    } do
+      assert.equal(left_of_missing(source), 'foo', source)
+    end
+  end)
+
+  it('comes to an end on any part of a source', function()
+    local source = 'local t = { [a.b] = 1, c = f(x, function(y) return y.z end), 3 }\n'
+      .. 'if t.a and not t:b() then repeat t.c = -1 until x ? y : z else goto done end ::done::\n'
+      .. 'for i = 1, 2 do local s = "a" .. (i + 1) end for _, v in pairs(t) do v.x += 1 end\n'
+    for start = 1, #source do
+      for stop = start, #source, 7 do
+        M.parse(source:sub(1, start - 1) .. source:sub(stop))
+      end
+    end
+  end)
+
+  it('goes on right after a statement that is not complete', function()
+    for _, broken in ipairs {
+      'foo.',
+      'foo.bar',
+      'foo:bar',
+      'print(foo.',
+      'if foo.',
+      'while foo',
+      'return foo.',
+      'local x = foo.',
+      'if x = 1 then y() end',
+      'local x =',
+      'x =',
+      'if',
+      'f(1,',
+    } do
+      local source = ('local function f()\n  %s\n  local y = 2\nend\nlocal z = 3\n'):format(broken)
+      local result = M.parse(source)
+      assert.equal(#result.errors, 1, broken)
+      local body = result.ast.body.body
+      assert.equal(#body, 2, broken)
+      local f = assert(body[1])
+      assert.equal(f.kind, 'LocalFunctionStmt', broken)
+      --- @cast f LocalFunctionStmt
+      assert.equal(assert(f.body.body.body[#f.body.body.body]).kind, 'LocalStmt', broken)
+    end
   end)
 
   it('reports stray block terminators at the top level', function()

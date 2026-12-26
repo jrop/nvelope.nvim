@@ -141,7 +141,8 @@ function M.subst(t, map)
   if k == 'shape' then
     local fields, index = {}, {}
     for name, field in pairs(t.fields) do
-      fields[name] = { type = M.subst(field.type, map), optional = field.optional }
+      fields[name] =
+        { type = M.subst(field.type, map), optional = field.optional, from = field.from }
     end
     for i, entry in ipairs(t.index or {}) do
       index[i] = { key = M.subst(entry.key, map), val = M.subst(entry.val, map) }
@@ -233,7 +234,8 @@ function M.fields(t, out)
   if t.writable then
     local fields = M.fields(t.writable)
     for name, field in pairs(fields or {}) do
-      out[name] = out[name] or { type = T.readonly(field.type), optional = field.optional }
+      out[name] = out[name]
+        or { type = T.readonly(field.type), optional = field.optional, from = field.from }
     end
     return fields and out
   end
@@ -269,6 +271,128 @@ function M.fields(t, out)
   return out
 end
 
+--- Adds the strings that a type of keys names, such as `'a'|'b'`.
+--- @param key nvelope.check.Type
+--- @param out table<string, true>
+local function add_literals(key, out)
+  for _, part in ipairs(T.members(key)) do
+    if part.k == 'literal' and type(part.value) == 'string' then out[part.value] = true end
+  end
+end
+
+--- @param entries nvelope.check.Entry[]
+--- @param out table<string, true>
+local function add_entries(entries, out)
+  for _, entry in ipairs(entries) do
+    add_literals(entry.key, out)
+  end
+end
+
+--- @param fields table<nvelope.check.Key, unknown>
+--- @param out table<string, true>
+local function add_strings(fields, out)
+  for name in pairs(fields) do
+    if type(name) == 'string' then out[name] = true end
+  end
+end
+
+--- A type that has members of its own.
+--- @alias nvelope.check.Holder nvelope.check.Namespace|nvelope.check.Map|nvelope.check.Shape|nvelope.check.Class
+
+--- The types that `M.member` looks into first for a member of `t`.
+--- @param t nvelope.check.Type
+--- @param out? nvelope.check.Holder[]
+--- @return nvelope.check.Holder[]
+local function holders(t, out)
+  t = T.force(t)
+  out = out or {}
+  if t.writable then return holders(t.writable, out) end
+  if t.k == 'union' or t.k == 'intersection' then
+    for _, member in ipairs(t.members) do
+      holders(member, out)
+    end
+  elseif t.k == 'string' or t.k == 'literal' and type(t.value) == 'string' then
+    holders(T.namespace 'string', out)
+  elseif t.k == 'var' and t.bound then
+    holders(t.bound, out)
+  elseif t.k == 'namespace' or t.k == 'map' or t.k == 'shape' or t.k == 'class' then
+    out[#out + 1] = t
+  end
+  return out
+end
+
+--- The types that `M.member` looks into when `holder` itself lacks the member.
+--- @param holder nvelope.check.Holder
+--- @return nvelope.check.Type[]
+local function fallbacks(holder)
+  if holder.k == 'class' then return M.parents(holder) end
+  return holder.k == 'shape' and holder.meta and { holder.meta } or {}
+end
+
+--- The names that `M.member` finds in a type, without those that only the type of
+--- a key describes, such as each name in a `table<string, T>`.
+--- @param t nvelope.check.Type
+--- @param out? table<string, true>
+--- @return table<string, true>
+function M.names(t, out)
+  out = out or {}
+  for _, holder in ipairs(holders(t)) do
+    if holder.k == 'namespace' then
+      M.hooks.names(holder.path, out)
+    elseif holder.k == 'map' then
+      add_literals(holder.key, out)
+    elseif holder.k == 'shape' then
+      add_strings(holder.fields, out)
+      add_strings(M.hooks.added(holder) or {}, out)
+      add_entries(holder.index, out)
+    else
+      add_strings(holder.decl.declared, out)
+      add_strings(holder.decl.members(), out)
+      add_entries(holder.decl.index(), out)
+    end
+    for _, fallback in ipairs(fallbacks(holder)) do
+      M.names(fallback, out)
+    end
+  end
+  return out
+end
+
+--- Where a type itself defines a member, or nil when it lacks the member.
+--- @param holder nvelope.check.Holder
+--- @param name string
+--- @return nvelope.check.Origin[]?
+local function own_origins(holder, name)
+  if holder.k == 'map' then return nil end
+  if holder.k == 'namespace' then return M.hooks.origins(holder.path .. '.' .. name) end
+  if holder.k == 'class' and holder.decl.declared[name] then
+    return M.hooks.type_origins(holder.decl.name, name)
+  end
+  local field --- @type nvelope.check.ShapeField?
+  if holder.k == 'class' then
+    field = holder.decl.member(name)
+  else
+    field = holder.fields[name] or (M.hooks.added(holder) or {})[name]
+  end
+  return field and { field.from }
+end
+
+--- Where the member `name` of a type is defined.
+--- @param t nvelope.check.Type
+--- @param name string
+--- @param out? nvelope.check.Origin[]
+--- @return nvelope.check.Origin[]
+function M.origins(t, name, out)
+  out = out or {}
+  for _, holder in ipairs(holders(t)) do
+    local own = own_origins(holder, name)
+    vim.list_extend(out, own or {})
+    for _, fallback in ipairs(own and {} or fallbacks(holder)) do
+      M.origins(fallback, name, out)
+    end
+  end
+  return out
+end
+
 --- @param entries nvelope.check.Entry[]
 --- @param key nvelope.check.Type
 --- @return nvelope.check.Type?
@@ -288,6 +412,10 @@ end
 --- What relating types needs from the rest of the checker, which sets it.
 --- @class nvelope.check.Hooks
 --- @field namespace fun(path: string, key: nvelope.check.Key|nvelope.check.Type): nvelope.check.Type?, boolean?
+--- @field added fun(shape: Readonly<nvelope.check.Shape>): table<nvelope.check.Key, nvelope.check.ShapeField>? the fields that the current file adds to a table of another file
+--- @field origins fun(path: string): nvelope.check.Origin[] where a global path is defined
+--- @field type_origins fun(name: string, field: string): nvelope.check.Origin[] where a comment declares a field of a class
+--- @field names fun(path: string, out: table<string, true>) adds the names of a namespace's members
 --- @field rets fun(fn: nvelope.check.Fn): nvelope.check.Pack[]
 M.hooks = {} --[[@as nvelope.check.Hooks]]
 
@@ -423,6 +551,9 @@ function M.member(t, key)
       if t.open then return T.any end
       return nil
     end
+    local added = t.open and M.hooks.added(t)
+    local extra = added and added[key]
+    if extra then return extra.type end
     local indexed = from_index(t.index, key_type)
     if indexed then return indexed, true end
     if t.meta then return M.member(t.meta, key) end
@@ -481,6 +612,9 @@ local TABLES = { class = true, shape = true, array = true, map = true, tuple = t
 TABLES.namespace, TABLES.intersection = true, true
 
 local known = {} --- @type table<integer, table<integer, boolean>>
+
+--- Drops the answers of `M.is_sub`, which hold until a source changes.
+function M.forget() known = {} end
 
 --- @param a nvelope.check.Type
 --- @param b nvelope.check.Type
@@ -756,12 +890,13 @@ function M.is_sub(a, b)
   if pairs_open >= MOST_PAIRS then return true end
   row[b.id] = true
   pairs_open = pairs_open + 1
+  local opened = T.opened
   local result = compute(a, b)
   pairs_open = pairs_open - 1
   -- An open shape can still gain fields, so an answer about it may go stale.
   local changes = a.open or b.open or a.k == 'union' or b.k == 'union' or not result
   row[b.id] = result
-  if changes and (a.open or b.open) then row[b.id] = nil end
+  if changes and (a.open or b.open) or T.opened ~= opened then row[b.id] = nil end
   return result
 end
 
@@ -808,7 +943,7 @@ function M.call_of(t)
     return T.new(first) --[[@as nvelope.check.Fn]]
   end
   if t.k == 'class' then
-    local call = t.decl.call() or t.decl.called
+    local call = t.decl.call() or t.decl.called()
     if call then
       return M.subst(call, class_map(t)) --[[@as nvelope.check.Fn]]
     end

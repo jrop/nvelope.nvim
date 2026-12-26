@@ -38,7 +38,6 @@ local deps = require 'nvelope.deps'
 local embed = require 'nvelope.vendor.nvl.embed'
 local fmt = require 'nvelope.fmt'
 local lsp = require 'nvelope.lsp'
-local lsp_worker = require 'nvelope.lsp.worker'
 local nvim = require 'nvelope.nvim'
 local scaffold = require 'nvelope.scaffold'
 local scripts = require 'nvelope.scripts'
@@ -129,7 +128,6 @@ end
 --- @field ['--dev']? boolean
 --- @field ['--fix']? boolean
 --- @field ['--fail-on-warnings']? boolean
---- @field ['--worker']? boolean
 --- @field ['--neovim']? string
 
 --- Each command owns its options, its usage text, and a `run` that turns the
@@ -587,7 +585,7 @@ Options:
     end,
   },
   lsp = {
-    options = { ['--worker'] = 'boolean' },
+    options = {},
     usage = [[
 Usage: nvl lsp
 
@@ -595,14 +593,11 @@ Runs a language server on stdin and stdout. It shows what `nvl check` finds when
 it starts and when a file is saved. It is experimental.
 
 Options:
-  --worker           Do one check for a running `nvl lsp`, which starts this
-                     itself
   -h, --help         Show this help
 ]],
     run = function(parsed)
       if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
-      if parsed['--worker'] then return lsp_worker.run() end
-      return lsp.run(assert(script))
+      return lsp.run()
     end,
   },
   run = {

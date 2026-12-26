@@ -233,7 +233,7 @@ end
 --- @return nvelope.check.Definition[] definitions
 --- @return table<Binding, true> tables the variables that always hold a table made here
 function M.find(program, file)
-  local body, out = program:chunk(file).body.body, {}
+  local body, out = file.chunk.body.body, {}
   local tables, functions = constant_locals(body, file.scope)
   local quiet = setmetatable(
     { program = program, scope = file.scope, functions = functions, quiet = {} },

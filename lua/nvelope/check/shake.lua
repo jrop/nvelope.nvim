@@ -79,9 +79,9 @@ end
 function M.shake(sources)
   local program = open('<project>', sources)
   local paths = sorted_keys(sources)
-  local flow, own = Flow.check(program, paths)
+  local _, own = Flow.check(program)
   local removed = {} --- @type table<nvelope.check.File, table<Statement, true>>
-  for _, definition in ipairs(reach.unreached(program, own, flow, true)) do
+  for _, definition in ipairs(reach.unreached(program, own, true)) do
     removed[definition.file] = removed[definition.file] or {}
     removed[definition.file][definition.statement] = true
   end
@@ -89,7 +89,7 @@ function M.shake(sources)
   for i, file in ipairs(own) do
     local problem = file.errors[1]
     if problem then error(('%s:%d: %s'):format(paths[i], problem.line, problem.message), 0) end
-    out[assert(paths[i])] = without(file.src, program:chunk(file).body.body, removed[file] or {})
+    out[assert(paths[i])] = without(file.src, file.chunk.body.body, removed[file] or {})
   end
   return out
 end

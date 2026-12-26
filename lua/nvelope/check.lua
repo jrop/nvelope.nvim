@@ -30,19 +30,22 @@ end
 --- @param program nvelope.check.Program
 --- @param flow nvelope.check.Flow
 --- @param exported nvelope.check.Reachable[]
+--- @param uses table<nvelope.check.File, nvelope.check.Uses>
 --- @return nvelope.Finding[]
-local function missing_async(program, flow, exported)
+local function missing_async(program, flow, exported, uses)
   local out, seen = {}, {}
   for _, definition in ipairs(exported) do
     local file, class = definition.file, definition.class
     local node = definition.node or definition.statement
     local doc = program:doc_at(file, definition.statement.line)
     local is_stated = doc and doc.is_async or class and class.decl.declared[definition.name]
-    local is_missing = definition.body and not is_stated and flow:body_suspends(definition.body)
+    local is_missing = definition.body
+      and not is_stated
+      and flow:body_suspends(file, definition.body)
     if
       is_missing
       and not seen[node]
-      and not disable.hides(program:disables(file), node.line, 'missing-async')
+      and not disable.hides(file.disables, node.line, 'missing-async', assert(uses[file]))
     then
       seen[node] = true
       local message = ('`%s` may suspend its coroutine, so it needs `--- @async`'):format(
@@ -57,35 +60,54 @@ local function missing_async(program, flow, exported)
   return out
 end
 
+--- Everything that a check knows, which a later check can start from.
 --- @param root string
---- @param buffers? table<string, string> the text to check in place of a file on disk, by path below `root`
+--- @return nvelope.check.Program
+function M.open(root)
+  root = vim.fs.normalize(vim.fn.fnamemodify(root, ':p')):gsub('/$', '')
+  return open(root)
+end
+
+M.check_next = Flow.check_next
+
+--- @param program nvelope.check.Program
 --- @return nvelope.Finding[]
 --- @return integer files how many sources were checked
-function M.check(root, buffers)
-  root = vim.fs.normalize(vim.fn.fnamemodify(root, ':p')):gsub('/$', '')
-  local program = open(root, nil, buffers)
-  local flow, own = Flow.check(program, files.own_lua(root))
+function M.recheck(program)
+  local root = program.root
+  local flow, own = Flow.check(program)
+  local findings = {} --- @type nvelope.Finding[]
+  local uses = {} --- @type table<nvelope.check.File, nvelope.check.Uses>
   for _, file in ipairs(own) do
+    -- What the rules about the whole project hide can change without the file.
+    local used = vim.deepcopy(file.uses)
+    uses[file] = used
+    vim.list_extend(findings, file.findings)
     if #file.errors == 0 then
       local found = lint.annotations(file, program)
-      for _, finding in ipairs(vim.list_extend(found, file.lint or {})) do
-        if not disable.hides(program:disables(file), finding.line, finding.code) then
-          table.insert(flow.findings, finding)
+      for _, finding in ipairs(vim.list_extend(found, file.lint)) do
+        if not disable.hides(file.disables, finding.line, finding.code, used) then
+          table.insert(findings, finding)
         end
       end
     end
     for _, err in ipairs(file.errors) do
-      table.insert(flow.findings, new_finding(file.path, err, 'syntax', err.message))
+      table.insert(findings, new_finding(file.path, err, 'syntax', err.message))
     end
   end
-  local unreached, exported = reach.unreached(program, own, flow)
-  vim.list_extend(flow.findings, missing_async(program, flow, exported))
+  local unreached, exported = reach.unreached(program, own)
+  vim.list_extend(findings, missing_async(program, flow, exported, uses))
   for _, definition in ipairs(unreached) do
     local file, node = definition.file, definition.node
-    local is_function = definition.body and flow.followed[node]
-    if is_function and not disable.hides(program:disables(file), node.line, 'unused-function') then
+    local used = assert(uses[file])
+    if
+      node
+      and definition.body
+      and file.followed[node]
+      and not disable.hides(file.disables, node.line, 'unused-function', used)
+    then
       local message = ('nothing uses `%s`'):format(file.src:sub(node.start, node.stop))
-      table.insert(flow.findings, new_finding(file.path, node, 'unused-function', message))
+      table.insert(findings, new_finding(file.path, node, 'unused-function', message))
     end
   end
   local hand_written = {} --- @type table<string, true>
@@ -94,19 +116,29 @@ function M.check(root, buffers)
   end
   for _, file in ipairs(own) do
     if #file.errors == 0 and hand_written[file.path] then
-      vim.list_extend(flow.findings, disable.unused(file.path, file.src, program:disables(file)))
+      vim.list_extend(
+        findings,
+        disable.unused(file.path, file.src, file.disables, assert(uses[file]))
+      )
     end
   end
-  table.sort(flow.findings, function(a, b)
+  table.sort(findings, function(a, b)
     if a.path ~= b.path then return a.path < b.path end
     if a.line ~= b.line then return a.line < b.line end
-    return a.column < b.column
+    if a.column ~= b.column then return a.column < b.column end
+    return a.code < b.code
   end)
-  for _, finding in ipairs(flow.findings) do
-    finding.path = finding.path:sub(#root + 2)
+  --- @param finding nvelope.Finding
+  local function below_root(finding)
+    return vim.tbl_extend('force', finding, { path = finding.path:sub(#root + 2) })
   end
-  return flow.findings, #own
+  return vim.tbl_map(below_root, findings), #own
 end
+
+--- @param root string
+--- @return nvelope.Finding[]
+--- @return integer files how many sources were checked
+function M.check(root) return M.recheck(M.open(root)) end
 
 --- @param code integer an ANSI style, which the terminal's own theme draws
 --- @param text string
@@ -152,14 +184,16 @@ function M.run(root, color, should_fix)
   -- LuaJIT compiles this program's code again and again, and drops it each time.
   -- The interpreter alone checks a 147-file project in 7.5 s instead of 11 s.
   jit.off()
-  local findings, count = M.check(root)
+  local program = M.open(root)
+  local findings, count = M.recheck(program)
   local fixed = 0
   while should_fix do
     local now = fix.apply(root, findings)
     if now == 0 then break end
     fixed = fixed + now
     -- A fix can uncover another, such as an `if` that now ends the function.
-    findings, count = M.check(root)
+    program:hold {}
+    findings, count = M.recheck(program)
   end
   local lines = {} --- @type string[]
   if fixed > 0 then lines[1] = ('fixed %d findings'):format(fixed) end

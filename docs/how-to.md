@@ -531,8 +531,9 @@ other dependency bump. To drop a dependency, run `nvl remove args`.
 
 ## Show findings in your editor
 
-`nvl lsp` is a language server that shows what `nvl check` finds, and the type of
-the name under the cursor. It needs `nvl` on your `PATH`. With Neovim 0.11 or
+`nvl lsp` is a language server that shows what `nvl check` finds, the type of the
+name under the cursor, and the parameters of a call. It also completes names and
+goes to definitions. It needs `nvl` on your `PATH`. With Neovim 0.11 or
 newer, add this to your `init.lua`:
 
 ```lua
@@ -546,7 +547,38 @@ vim.lsp.enable 'nvl'
 ```
 
 The server then starts only in projects that have an `nvelope.json`. Save a file
-to see its findings, and press `K` for the type of a name.
+to see its findings, press `K` for the type of a name, and press `<C-]>` to go to its
+definition. In insert mode, `<C-s>` shows the parameters of the call.
+
+A completion plugin that reads language servers, such as blink.cmp, shows the
+completions without more setup. Without a plugin, press `<C-x><C-o>`, or let Neovim
+open the menu after a `.` or a `:`:
+
+```lua
+vim.api.nvim_create_autocmd('LspAttach', {
+  callback = function(event)
+    vim.lsp.completion.enable(true, event.data.client_id, event.buf, { autotrigger = true })
+  end,
+})
+```
+
+To highlight each use of the name under the cursor when the cursor rests:
+
+```lua
+vim.api.nvim_create_autocmd('LspAttach', {
+  callback = function(event)
+    local buf = event.buf
+    vim.api.nvim_create_autocmd('CursorHold', {
+      buffer = buf,
+      callback = function() vim.lsp.buf.document_highlight() end,
+    })
+    vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI' }, {
+      buffer = buf,
+      callback = function() vim.lsp.buf.clear_references() end,
+    })
+  end,
+})
+```
 
 Another Lua language server reports many of the same mistakes. To use only `nvl`
 in one project, turn the other one off in the project's `.nvim.lua`:
@@ -556,7 +588,7 @@ vim.lsp.config('emmylua_ls', { filetypes = {} })
 ```
 
 Neovim reads that file when `vim.o.exrc` is true and you allowed the file with
-`:trust`. The other server also gives completion, which `nvl lsp` does not.
+`:trust`.
 
 See [`lsp`](reference.md#lsp).
 
@@ -604,8 +636,8 @@ use the `nvl` you are changing. An example is
 
 When you open Neovim in the checkout, `.nvim.lua` starts the checkout's `nvl lsp`
 in place of `emmylua_ls` and `lua_ls`. Run `:trust` on the file first. The server
-itself keeps the code that it started with, so restart Neovim after you change
-`lua/nvelope/lsp.lua`. A change to the checker works from the next save.
+keeps the code that it started with, so restart Neovim after you change the server
+or the checker.
 
 Run a single spec file, or only the cases whose name contains some text, with
 the vendored test runner:

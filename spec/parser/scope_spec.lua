@@ -69,7 +69,7 @@ describe('scope', function()
   end)
 
   it('does not treat field names, named table keys, or labels as variables', function()
-    local source = 'local a = {}\nreturn a.b, a:c(), { d = 1 }, a?.e, a?.:f()\ngoto done\n::done::'
+    local source = 'local a = {}\ngoto done\n::done::\nreturn a.b, a:c(), { d = 1 }, a?.e, a?.:f()'
     assert.deep_equal(globals(source), {})
     assert.equal(#assert(bindings(source)[1]).reads, 4)
   end)

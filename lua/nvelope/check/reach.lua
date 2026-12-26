@@ -70,7 +70,7 @@ local function all_fields(t)
     out = vim.tbl_extend('keep', out, all_fields(T.force(t.meta)))
   end
   if t.k ~= 'class' then return out end
-  out = vim.tbl_extend('keep', out, t.decl.members)
+  out = vim.tbl_extend('keep', out, t.decl.members())
   for _, parent in ipairs(relate.parents(t)) do
     out = vim.tbl_extend('keep', out, all_fields(parent))
   end
@@ -195,7 +195,7 @@ end
 
 --- The nodes of `file` that use a table without letting go of it, by how.
 --- @param chunk Chunk
---- @param operations table<Node, string> `Flow.operations`
+--- @param operations table<Node, string> `File.operations`
 --- @return table<Node, nvelope.check.TableUse>
 local function followed_uses(chunk, operations)
   local out = {} --- @type table<Node, nvelope.check.TableUse>
@@ -232,9 +232,8 @@ end
 --- @param own nvelope.check.File[]
 --- @param made table<Binding, true> the variables that always hold a table made where they are declared
 --- @param is_entry fun(file: nvelope.check.File): boolean
---- @param operations table<Node, string> `Flow.operations`
 --- @return nvelope.check.Tables
-local function find_tables(program, own, made, is_entry, operations)
+local function find_tables(program, own, made, is_entry)
   local held_by, use = {}, {} --- @type table<Node|Binding, Binding>, table<Binding, nvelope.check.TableUse>
   local returned = {} --- @type table<string, Binding> by path
   local imported = {} --- @type table<Binding, true>
@@ -242,7 +241,7 @@ local function find_tables(program, own, made, is_entry, operations)
     held_by[binding], use[binding] = binding, 'exact'
   end
   for _, file in ipairs(own) do
-    local body = program:chunk(file).body.body
+    local body = file.chunk.body.body
     local last = body[#body]
     local value = last and last.kind == 'ReturnStmt' and #last.values == 1 and last.values[1]
     local binding = value and file.scope.binding_of[value]
@@ -259,9 +258,9 @@ local function find_tables(program, own, made, is_entry, operations)
   end
   local any_module = false
   for _, file in ipairs(own) do
-    local chunk = program:chunk(file)
+    local chunk = file.chunk
     local loaded = requires(chunk)
-    local uses = followed_uses(chunk, operations)
+    local uses = followed_uses(chunk, file.operations)
     local loads = {} --- @type table<Node, Binding>
     for node, load in pairs(loaded.calls) do
       local path = load.module and program:find_module(load.module)
@@ -379,10 +378,9 @@ end
 --- @param statement Statement
 --- @param file nvelope.check.File
 --- @param index nvelope.check.Index
---- @param reads table<Node, nvelope.check.FieldRead>
 --- @return nvelope.check.Reachable[] reached
 --- @return boolean blind whether it reads any field of a table that it does not know
-local function reached_by(statement, file, index, reads)
+local function reached_by(statement, file, index)
   local out, blind = {}, false
   local assigned = {} --- @type table<Node, true>
   visit(statement, {
@@ -397,7 +395,7 @@ local function reached_by(statement, file, index, reads)
     end,
     OperatorExpr = function(node)
       if assigned[node] then return end
-      local read = reads[node]
+      local read = file.reads[node]
       local _, name = definitions.field_of(node, file.scope)
       if not name then
         local computed = not node.arguments and (node.op == '[' or node.op == '?.[')
@@ -452,12 +450,11 @@ end
 
 --- The definitions in `own` that nothing reaches.
 --- @param program nvelope.check.Program
---- @param own nvelope.check.File[]
---- @param flow nvelope.check.Flow after it checked `own`
+--- @param own nvelope.check.File[] after `Flow` checked them
 --- @param removes? boolean whether the caller removes what is not reached, so that a table that nothing follows keeps every field
 --- @return nvelope.check.Reachable[] unreached
 --- @return nvelope.check.Reachable[] exported what users of the project can reach
-function M.unreached(program, own, flow, removes)
+function M.unreached(program, own, removes)
   --- @param file nvelope.check.File
   --- @return boolean
   local function is_entry(file) return conventions.is_entry(file.path:sub(#program.root + 2)) end
@@ -480,7 +477,7 @@ function M.unreached(program, own, flow, removes)
       table.insert(index.list, reachable(file, definition))
     end
   end
-  index.tables = find_tables(program, own, made, is_entry, flow.operations)
+  index.tables = find_tables(program, own, made, is_entry)
 
   --- Whether a walk that does not reach the definition proves that it is unused.
   --- @param definition nvelope.check.Reachable
@@ -490,7 +487,7 @@ function M.unreached(program, own, flow, removes)
     if not definition.table then return true end
     local use = index.tables.use[definition.table]
     if use == 'exact' then return true end
-    if not definition.body or not flow.followed[definition.node] then return false end
+    if not definition.body or not definition.file.followed[definition.node] then return false end
     return not removes or use == 'typed' and not blind
   end
 
@@ -514,9 +511,9 @@ function M.unreached(program, own, flow, removes)
   local pending, blind = {}, false --- @type nvelope.check.Reachable[], boolean
   local inside = {} --- @type table<nvelope.check.Reachable, nvelope.check.Reachable[]>
   for _, file in ipairs(own) do
-    for _, statement in ipairs(program:chunk(file).body.body) do
+    for _, statement in ipairs(file.chunk.body.body) do
       local definition = index.by_statement[statement]
-      local reached, is_blind = reached_by(statement, file, index, flow.reads)
+      local reached, is_blind = reached_by(statement, file, index)
       blind = blind or is_blind
       if definition then
         inside[definition] = reached

@@ -11,6 +11,7 @@ local visit = require 'nvelope.parser.visit'
 ---@field binding_of table<NameExpr, Binding>
 ---@field globals NameExpr[]
 ---@field self_of table<FunctionBody, Binding> the implicit `self` of each method
+---@field visible? table<string, Binding> the variables that the name `at` can refer to
 
 ---@type table<string, boolean>
 local NAMES_A_FIELD = { ['.'] = true, ['?.'] = true, [':'] = true, ['?.:'] = true }
@@ -32,8 +33,9 @@ local function body_names(node)
 end
 
 ---@param chunk Chunk
+---@param at? NameExpr a name of the chunk, to find the variables that it can refer to
 ---@return Scope
-local function analyze(chunk)
+local function analyze(chunk, at)
   ---@type Scope
   local result = { bindings = {}, binding_of = {}, globals = {}, self_of = {} }
   ---@type table<string, Binding>[]
@@ -129,6 +131,14 @@ local function analyze(chunk)
     end,
     NameExpr = function(node)
       if not_references[node] then return end
+      if node == at then
+        result.visible = {}
+        for _, bindings in ipairs(open) do
+          for name, binding in pairs(bindings) do
+            result.visible[name] = binding
+          end
+        end
+      end
       local binding = resolve(node.name.text)
       if not binding then
         result.globals[#result.globals + 1] = node

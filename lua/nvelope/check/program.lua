@@ -1,4 +1,5 @@
 local TokenKind = require('nvelope.parser.token').TokenKind
+local Signals = require 'nvelope.check.pull-signal'
 local T = require 'nvelope.check.types'
 local analyze = require 'nvelope.parser.scope'
 local conventions = require 'nvelope.check.conventions'
@@ -21,28 +22,58 @@ local visit = require 'nvelope.parser.visit'
 --- @field class? nvelope.check.Class the class whose table the variable holds
 --- @field closure_writes boolean whether a nested function assigns the variable
 
---- @class nvelope.check.File
+--- A source as the parser reads it. Nothing in it changes.
+--- @class nvelope.check.Tree
+--- @field chunk Chunk
+--- @field scope Scope
+--- @field errors Diagnostic[] why the source does not parse
+--- @field lint nvelope.Finding[] what the code rules report, for an own file
+--- @field closure_writes table<Binding, true> the variables that a nested function assigns
+--- @field writes_in table<Node, Binding[]> what each function and loop assigns
+--- @field escapes table<Binding, true> the variables used other than by a call, or as its first argument
+--- @field given_to table<Binding, CallExpr[]> the calls whose first argument is the variable
+
+--- A source and what the check learned about it. It is made anew when its text
+--- changes, or something that it used.
+--- @class nvelope.check.File: nvelope.check.Tree
+--- @field signal nvelope.check.Signal the signal that holds it
 --- @field path string
 --- @field src string
 --- @field own boolean
---- @field is_hovered? boolean whether hover is about it
 --- @field docs nvelope.types.SourceDocs
---- @field disables? nvelope.check.Disable[] for an own file
---- @field chunk? Chunk the parsed source, which `Program:chunk` reads
---- @field scope Scope its variables, once `Program:chunk` read it
---- @field errors Diagnostic[] why the source does not parse
+--- @field disables nvelope.check.Disable[]
+--- @field is_vendorable boolean whether other plugins can vendor the file
 --- @field info table<Binding, nvelope.check.BindingInfo>
 --- @field shapes table<Node, nvelope.check.Shape> the table that each constructor makes
---- @field globals? table<string, nvelope.check.GlobalDefinition[]>
---- @field writes_in table<Node, Binding[]> what each function and loop assigns
 --- @field exports? nvelope.check.Pack
 --- @field state? 'running'|'ready'
---- @field escapes table<Binding, true> the variables used other than by a call, or as its first argument
---- @field given_to table<Binding, CallExpr[]> the calls whose first argument is the variable
---- @field is_vendorable? boolean whether other plugins can vendor the file
---- @field declaring? table<string, nvelope.types.Block[]>
---- @field lint? nvelope.Finding[] what the code rules report, for an own file
+--- @field is_checked? boolean whether `findings` is complete
+--- @field findings nvelope.Finding[]
+--- @field uses nvelope.check.Uses what the findings in the code use `disables` for
+--- @field seen table<string, true> the findings that it has
+--- @field reported integer[] where each finding starts, also those that a comment hides
+--- @field names table<Node, nvelope.check.Type> what each name and each object before a `.` holds, for hover and completion
+--- @field doc_vars table<nvelope.types.Doc, { list: nvelope.check.Var[], vars: table<string, nvelope.check.Type> }>
+--- @field members table<nvelope.check.ClassDecl, table<nvelope.check.Key, nvelope.check.ShapeField>> the fields that its code gives a class
+--- @field provided table<nvelope.check.ClassDecl, table<nvelope.check.Key, true>> the declared fields that its code assigns
+--- @field called table<nvelope.check.ClassDecl, nvelope.check.Fn> what calling a class calls, from the `__call` of its metatable
+--- @field added table<nvelope.check.Shape, table<nvelope.check.Key, nvelope.check.ShapeField>> the fields that its code gives a table of another file
 --- @field passed table<Node, table<integer, nvelope.check.Type>> what calls give an untyped parameter
+--- @field runs nvelope.check.Runs
+--- @field operations table<Node, string> what each call does, when `@intrinsic` says it
+--- @field coroutines table<Node, nvelope.check.Coroutine> by function body
+--- @field covered table<Node, true> functions in a call that uses a variable that is `any`
+--- @field trials table<Node, table<string, boolean>> what each trial of a function's body gave
+--- @field reads table<Node, nvelope.check.FieldRead> what each field that the code reads can give
+--- @field followed table<Node, true> the assignments to a field of a class or a shape
+
+--- What the last run of each function and each loop found. A trial has its own.
+--- @class nvelope.check.Runs
+--- @field effects table<Node, nvelope.check.Effects> by function body
+--- @field calls table<Node, nvelope.check.Calls> by function body
+--- @field given table<Node, table<integer, table<nvelope.check.Step, nvelope.check.Given>>> by function body
+--- @field loop_effects table<Node, nvelope.check.Effects>
+--- @field loop_writes table<Node, table<Binding, nvelope.check.Type>> what each loop assigned to variables
 
 --- Everything that a check can look up. Sources are read when something in
 --- them is asked for, because Neovim's runtime is far larger than what one
@@ -50,21 +81,12 @@ local visit = require 'nvelope.parser.visit'
 --- @class nvelope.check.Program
 --- @field root string
 --- @field runtime string
---- @field sources table<string, string> the sources that are not on disk, or not as they are there, by path
---- @field is_library boolean whether other plugins can vendor its `lua/`
---- @field files table<string, nvelope.check.File>
---- @field names table<string, string[]> the sources that declare a type
---- @field loaded table<string, true> the types whose declarations it has read
---- @field paths table<string, string[]> the sources that may define a global path
---- @field children table<string, string[]> the paths one level below a global path that a source may define
---- @field extended table<string, true> the classes that another class extends
---- @field classes table<string, nvelope.check.ClassDecl>
---- @field aliases table<string, nvelope.check.AliasDecl>
---- @field modules table<string, nvelope.check.Type|false>
---- @field run fun(file: nvelope.check.File) evaluates the top level of a source
+--- @field buffers table<string, string> the text to read in place of a file on disk, by path
+--- @field is_sealed boolean whether `buffers` holds the whole project
+--- @field signals nvelope.check.Signals
+--- @field flow? nvelope.check.Flow what runs its sources
+--- @field learn fun(file: nvelope.check.File) finds out what a source gives others
 --- @field static fun(node: Node): nvelope.check.Type
---- @field global_types table<string, nvelope.check.Type|false>
---- @field global_facts table<string, nvelope.check.Facts>
 local Program = {}
 Program.__index = Program
 
@@ -90,102 +112,330 @@ local function add(map, key, path)
   end
 end
 
+--- What a source declares, which decides who has to read it.
+--- @class nvelope.check.Declares
+--- @field types string[]
+--- @field extended string[] the classes that another class extends
+--- @field paths string[] the global paths that it may define
+
 --- @param path string
---- @param src string
-function Program:index(path, src)
-  local source = docs.read(src)
-  for _, declared in ipairs(docs.declarations(src, source.comments)) do
-    add(self.names, declared.name, path)
+--- @return nvelope.check.Declares
+function Program:index(path)
+  local source = self:docs(path)
+  local out = { types = {}, extended = {}, paths = {} } --- @type nvelope.check.Declares
+  for _, declared in ipairs(docs.declarations(self:text(path), source.comments)) do
+    table.insert(out.types, declared.name)
     syntax.each(declared.parents, function(node)
-      if node.kind == 'name' then self.extended[node.name] = true end
+      if node.kind == 'name' then table.insert(out.extended, node.name) end
     end)
   end
   local std_paths = globals.std_paths[path]
-  if not std_paths and not vim.startswith(path, self.runtime .. '/') then return end
+  if not std_paths and not vim.startswith(path, self.runtime .. '/') then return out end
   for _, name in ipairs(std_paths or vim.tbl_keys(source.definable)) do
-    if std_paths or globals.is_library(name) then
-      add(self.paths, name, path)
+    if std_paths or globals.is_library(name) then table.insert(out.paths, name) end
+  end
+  table.sort(out.paths)
+  return out
+end
+
+--- What every source declares.
+--- @class nvelope.check.Catalog
+--- @field names table<string, string[]> the sources that declare a type
+--- @field paths table<string, string[]> the sources that may define a global path
+--- @field children table<string, string[]> the paths one level below a global path that a source may define
+--- @field extended table<string, true>
+
+--- @return nvelope.check.Catalog
+function Program:catalog()
+  local out = { names = {}, paths = {}, children = {}, extended = {} } --- @type nvelope.check.Catalog
+  local paths = vim.tbl_keys(globals.std_sources)
+  table.sort(paths)
+  for _, dir in ipairs { self.root, self.runtime } do
+    vim.list_extend(paths, self.signals:get('listing', dir) --[[@as string[] ]])
+  end
+  for _, path in ipairs(paths) do
+    local index = self.signals:get('index', path) --[[@as nvelope.check.Declares]]
+    for _, name in ipairs(index.types) do
+      add(out.names, name, path)
+    end
+    for _, name in ipairs(index.extended) do
+      out.extended[name] = true
+    end
+    for _, name in ipairs(index.paths) do
+      add(out.paths, name, path)
       local parent = name:match '^(.*)%.[^.]*$'
       while parent do
-        add(self.children, parent, name)
+        add(out.children, parent, name)
         name, parent = parent, parent:match '^(.*)%.[^.]*$'
       end
     end
   end
+  return out
+end
+
+--- What the signals holds. Every fact that a later edit may change is read from
+--- here, so that what used it is computed again.
+--- @param self nvelope.check.Program
+--- @return table<string, nvelope.check.Rule>
+local function rules(self)
+  --- One entry of the catalog. Most edits change the catalog but not this.
+  --- @param of string
+  --- @return nvelope.check.Rule
+  local function entry(of)
+    return {
+      same = vim.deep_equal,
+      compute = function(key)
+        local catalog =
+          self.signals:get('catalog', '') --[[@as table<string, table<string, unknown>>]]
+        return assert(catalog[of])[key] or false
+      end,
+    }
+  end
+  --- @type table<string, nvelope.check.Rule>
+  return {
+    text = {
+      is_input = true,
+      stamp = function(path)
+        local held = self.buffers[path] or globals.std_sources[path]
+        if held then return held end
+        local stat = vim.uv.fs_stat(path)
+        return stat and ('%d.%d:%d'):format(stat.mtime.sec, stat.mtime.nsec, stat.size)
+      end,
+      compute = function(path)
+        return self.buffers[path] or globals.std_sources[path] or files.read(path) or false
+      end,
+    },
+    exists = {
+      is_input = true,
+      compute = function(path) return self.buffers[path] ~= nil or vim.uv.fs_stat(path) ~= nil end,
+    },
+    listing = {
+      is_input = true,
+      same = vim.deep_equal,
+      compute = function(dir)
+        local found = {} --- @type table<string, true>
+        for path in pairs(self.buffers) do
+          if vim.startswith(path, dir .. '/') then found[path] = true end
+        end
+        if dir ~= self.root or not self.is_sealed then
+          for _, rel in ipairs(files.lua_files(dir, function(name) return name ~= 'dist' end)) do
+            found[vim.fs.joinpath(dir, rel)] = true
+          end
+        end
+        local out = vim.tbl_keys(found)
+        table.sort(out)
+        return out
+      end,
+    },
+    own = {
+      is_input = true,
+      same = vim.deep_equal,
+      compute = function()
+        local paths, is_own = self:find_own(), {} --- @type string[], table<string, true>
+        for _, path in ipairs(paths) do
+          is_own[path] = true
+        end
+        return { paths = paths, is_own = is_own }
+      end,
+    },
+    is_vendorable = {
+      is_input = true,
+      compute = function() return conventions.is_vendorable(self.root) end,
+    },
+    docs = { compute = function(path) return docs.read(self:text(path)) end },
+    index = { same = vim.deep_equal, compute = function(path) return self:index(path) end },
+    catalog = { compute = function() return self:catalog() end },
+    names = entry 'names',
+    paths = entry 'paths',
+    children = entry 'children',
+    extended = entry 'extended',
+    is_own = {
+      same = rawequal,
+      compute = function(path) return self:own().is_own[path] == true end,
+    },
+    tree = { compute = function(path) return self:parse(path) end },
+    definitions = {
+      compute = function(path)
+        local tree = self:tree(path)
+        return globals.definitions(tree.chunk, tree.scope)
+      end,
+    },
+    has_members = {
+      same = rawequal,
+      compute = function(path) return self:find_members(path) end,
+    },
+    declaration = {
+      -- The code around a declaration may change, and its place may.
+      same = function(old, new)
+        --- @cast old nvelope.check.Declaration
+        --- @cast new nvelope.check.Declaration
+        return old.text == new.text
+      end,
+      compute = function(key)
+        local path, name = key:match '^(.*)\n(.*)$'
+        return self:find_declaration(assert(path), assert(name))
+      end,
+    },
+    enum = {
+      same = rawequal,
+      compute = function(key)
+        local path, name = key:match '^(.*)\n(.*)$'
+        return self:enum(assert(path), assert(name))
+      end,
+    },
+    declared = { compute = function(name, signal) return self:read_declared(name, signal) end },
+    global = { compute = function(path, signal) return self:find_global(path, signal) end },
+    module = { compute = function(name) return self:load_module(name) end },
+    file = { compute = function(path, signal) return self:make_file(path, signal) end },
+  }
 end
 
 --- @param root string
 --- @param sources? table<string, string> the whole project by path below `root`, when it is not on disk
---- @param buffers? table<string, string> the text to read in place of a file on disk, by path below `root`
 --- @return nvelope.check.Program
-local function open(root, sources, buffers)
+local function open(root, sources)
   local self = setmetatable({
     root = root,
     runtime = vim.fs.joinpath(assert(vim.env.VIMRUNTIME), 'lua'),
-    is_library = conventions.is_vendorable(root),
-    sources = vim.tbl_extend('force', {}, globals.std_sources),
-    files = {},
-    names = {},
-    loaded = {},
-    paths = {},
-    children = {},
-    extended = {},
-    classes = {},
-    aliases = {},
-    modules = {},
-    global_types = {},
-    global_facts = {},
+    buffers = {},
+    is_sealed = sources ~= nil,
   } --[[@as nvelope.check.Program]], Program)
-  for rel, src in pairs(sources or buffers or {}) do
-    self.sources[vim.fs.joinpath(root, rel)] = src
-  end
-  for path, src in pairs(self.sources) do
-    self:index(path, src)
-  end
-  for _, dir in ipairs(sources and { self.runtime } or { root, self.runtime }) do
-    for _, rel in ipairs(files.lua_files(dir, function(name) return name ~= 'dist' end)) do
-      local path = vim.fs.joinpath(dir, rel)
-      if not self.sources[path] then self:index(path, assert(files.read(path))) end
-    end
-  end
+  self.signals = Signals.new(rules(self))
+  self:hold(sources or {})
   return self
+end
+
+--- Sets the texts to read in place of the files on disk, and finds out what
+--- else changed there.
+--- @param buffers table<string, string> by path below the root
+function Program:hold(buffers)
+  local held = {} --- @type table<string, string>
+  for rel, src in pairs(buffers) do
+    held[vim.fs.joinpath(self.root, rel)] = src
+  end
+  self:hold_paths(held)
+end
+
+--- Answers a question as if a source had another text.
+--- @generic T
+--- @param path string
+--- @param text string
+--- @param read fun(): T
+--- @return T
+function Program:with_text(path, text, read)
+  local before = self.buffers
+  self:hold_paths(vim.tbl_extend('force', before, { [path] = text }))
+  local out = read()
+  self:hold_paths(before)
+  return out
+end
+
+--- @param buffers table<string, string> by path
+function Program:hold_paths(buffers)
+  self.buffers = buffers
+  -- A cached answer does not say which signals it came from.
+  if self.signals:refresh() then relate.forget() end
+end
+
+--- The project's own sources.
+--- @return { paths: string[], is_own: table<string, true> }
+function Program:own()
+  return self.signals:get('own', '') --[[@as { paths: string[], is_own: table<string, true> }]]
+end
+
+--- @return string[] paths
+function Program:find_own()
+  local rels = self.is_sealed and vim.tbl_keys(self.buffers) or files.own_lua(self.root)
+  if self.is_sealed then
+    table.sort(rels)
+    return rels
+  end
+  return vim.tbl_map(function(rel) return vim.fs.joinpath(self.root, rel) end, rels)
 end
 
 --------------------------------------------------------------------------------
 -- Sources
 --------------------------------------------------------------------------------
 
---- @type Scope
-local NO_SCOPE = { bindings = {}, binding_of = {}, globals = {}, self_of = {} }
+--- @param path string
+--- @return string
+function Program:text(path)
+  return self.signals:get('text', path) --[[@as string|false]] or error('cannot read ' .. path)
+end
+
+--- @param path string
+--- @return nvelope.types.SourceDocs
+function Program:docs(path)
+  return self.signals:get('docs', path) --[[@as nvelope.types.SourceDocs]]
+end
+
+--- @param path string
+--- @return nvelope.check.Tree
+function Program:tree(path)
+  return self.signals:get('tree', path) --[[@as nvelope.check.Tree]]
+end
 
 --- @param path string
 --- @return nvelope.check.File
 function Program:file(path)
-  local known = self.files[path]
-  if known then return known end
-  local src = self.sources[path] or assert(files.read(path))
+  return self.signals:get('file', path) --[[@as nvelope.check.File]]
+end
+
+--- @param path string
+--- @param signal nvelope.check.Signal
+--- @return nvelope.check.File
+function Program:make_file(path, signal)
+  local own = self.signals:get('is_own', path) --[[@as boolean]]
+  local source, src, tree = self:docs(path), self:text(path), self:tree(path)
+  local in_lua = own and vim.startswith(path, self.root .. '/lua/')
+  local info = {} --- @type table<Binding, nvelope.check.BindingInfo>
+  for i, binding in ipairs(tree.scope.bindings) do
+    info[binding] = { id = i, closure_writes = tree.closure_writes[binding] == true }
+  end
   --- @type nvelope.check.File
   local file = {
+    chunk = tree.chunk,
+    scope = tree.scope,
+    errors = tree.errors,
+    lint = tree.lint,
+    closure_writes = tree.closure_writes,
+    writes_in = tree.writes_in,
+    escapes = tree.escapes,
+    given_to = tree.given_to,
+    signal = signal,
     path = path,
     src = src,
-    own = false,
-    docs = docs.read(src),
-    errors = {},
-    info = {},
+    own = own,
+    docs = source,
+    disables = own and disable.read(src, source.comments) or {},
+    uses = {},
+    is_vendorable = in_lua and self.signals:get('is_vendorable', '') --[[@as boolean]],
+    info = info,
     shapes = {},
-    scope = NO_SCOPE,
-    writes_in = {},
-    escapes = {},
-    given_to = {},
+    findings = {},
+    names = {},
+    seen = {},
+    reported = {},
+    doc_vars = {},
+    members = {},
+    provided = {},
+    called = {},
+    added = {},
     passed = {},
+    runs = { effects = {}, calls = {}, given = {}, loop_effects = {}, loop_writes = {} },
+    operations = {},
+    coroutines = {},
+    covered = {},
+    trials = {},
+    reads = {},
+    followed = {},
   }
-  self.files[path] = file
   return file
 end
 
---- @param file nvelope.check.File
---- @param chunk Chunk
-local function find_writes(file, chunk)
+--- @param file nvelope.check.Tree
+local function find_writes(file)
+  local chunk = file.chunk
   local open_bodies = {} --- @type Node[]
   local bindings = file.scope.binding_of
   local declared_in = {} --- @type table<Binding, Node|false>
@@ -250,19 +500,14 @@ local function find_writes(file, chunk)
       GenericForStmt = leave,
     },
   })
-  for i, binding in ipairs(file.scope.bindings) do
-    file.info[binding] = { id = i, closure_writes = false }
-  end
   for _, write in ipairs(writes) do
-    if write.owner ~= declared_in[write.binding] then
-      assert(file.info[write.binding]).closure_writes = true
-    end
+    if write.owner ~= declared_in[write.binding] then file.closure_writes[write.binding] = true end
   end
 end
 
 --- The fields whose token a check reads, such as the text of a name.
 --- @type table<string, boolean>
-local READ = { end_token = true, name = true, token = true, vararg_token = true }
+local READ = { close = true, end_token = true, name = true, token = true, vararg_token = true }
 
 --- The part of a token that a check reads.
 --- @param token { kind: TokenKind, text: string, start: integer, stop: integer, line: integer, column: integer }
@@ -304,30 +549,27 @@ local function trim(node)
   end
 end
 
---- @param file nvelope.check.File
---- @return Chunk
-function Program:chunk(file)
-  if file.chunk then return file.chunk end
-  local parsed = parser.parse(file.src)
-  local chunk = parsed.ast
-  file.chunk, file.errors = chunk, parsed.errors
-  if file.own and #file.errors == 0 then
-    local in_lua = vim.startswith(file.path, self.root .. '/lua/')
-    file.lint = lint.code(file.path, chunk)
-    file.is_vendorable = self.is_library and in_lua
+--- @param path string
+--- @return nvelope.check.Tree
+function Program:parse(path)
+  local parsed = parser.parse(self:text(path))
+  --- @type nvelope.check.Tree
+  local tree = {
+    chunk = parsed.ast,
+    scope = analyze(parsed.ast),
+    errors = parsed.errors,
+    lint = {},
+    closure_writes = {},
+    writes_in = {},
+    escapes = {},
+    given_to = {},
+  }
+  if self.signals:get('is_own', path) and #tree.errors == 0 then
+    tree.lint = lint.code(path, tree.chunk)
   end
-  file.scope = analyze(chunk)
-  find_writes(file, chunk)
-  trim(chunk)
-  return chunk
-end
-
---- The comments of an own file that turn findings off.
---- @param file nvelope.check.File
---- @return nvelope.check.Disable[]
-function Program:disables(file)
-  file.disables = file.disables or disable.read(file.src, file.docs.comments)
-  return file.disables
+  find_writes(tree)
+  trim(tree.chunk)
+  return tree
 end
 
 --- The annotation block about the statement that starts on `line`.
@@ -390,7 +632,7 @@ local BUILTIN = {
 --- @param name string
 --- @return boolean
 function Program:is_type(name)
-  return BUILTIN[name] ~= nil or name == 'Readonly' or self.names[name] ~= nil
+  return BUILTIN[name] ~= nil or name == 'Readonly' or self:is_declared(name)
 end
 
 --- @param node nvelope.types.Name
@@ -417,8 +659,8 @@ end
 --- @param args nvelope.check.Type[]
 --- @return nvelope.check.Type?
 function Program:declared(name, args)
-  self:load(name)
-  local class = self.classes[name]
+  local found = self:declarations(name)
+  local class = found.class
   if class then
     local full = {}
     for i, param in ipairs(class.params) do
@@ -432,7 +674,7 @@ function Program:declared(name, args)
     end
     return T.class(class, full)
   end
-  local alias = self.aliases[name]
+  local alias = found.alias
   if not alias then return nil end
   for i in ipairs(alias.params) do
     args[i] = args[i] or T.any
@@ -442,34 +684,139 @@ function Program:declared(name, args)
   return alias.expand(args)
 end
 
---- The blocks of a source that declare types, by the types' names.
---- @param file nvelope.check.File
---- @return table<string, nvelope.types.Block[]>
-function Program:declaring(file)
-  if file.declaring then return file.declaring end
-  local out = {} --- @type table<string, nvelope.types.Block[]>
-  file.declaring = out
-  for _, block in ipairs(file.docs.blocks) do
-    for _, declared in ipairs(docs.declarations(file.src, block.comments)) do
-      local found = out[declared.name] or {}
-      out[declared.name] = found
-      if found[#found] ~= block then table.insert(found, block) end
+--- The blocks of a source that declare one type.
+--- @class nvelope.check.Declaration
+--- @field blocks nvelope.types.Block[]
+--- @field text string
+
+--- @param path string
+--- @param name string
+--- @return nvelope.check.Declaration
+function Program:find_declaration(path, name)
+  local source, src = self:docs(path), self:text(path)
+  local out, text = {}, {} --- @type nvelope.types.Block[], string[]
+  for _, block in ipairs(source.blocks) do
+    for _, declared in ipairs(docs.declarations(src, block.comments)) do
+      if declared.name == name and out[#out] ~= block then
+        out[#out + 1] = block
+        for _, comment in ipairs(block.comments) do
+          text[#text + 1] = src:sub(comment.start, comment.stop)
+        end
+      end
+    end
+  end
+  return { blocks = out, text = table.concat(text, '\n') }
+end
+
+--- @param doc nvelope.types.Doc
+--- @return boolean
+local function has_facts(doc)
+  return doc.intrinsic ~= nil or doc.shares_name ~= nil or doc.runs_code ~= nil or doc.writes ~= nil
+end
+
+--- Whether a definition only has tags about what the function does, such as
+--- `@runs_code`. Another source then defines the function.
+--- @param doc nvelope.types.Doc?
+--- @return boolean
+local function only_adds_facts(doc)
+  return doc ~= nil and has_facts(doc) and not doc.has_signature and doc.types[1] == nil
+end
+
+--- The place of a word in a line of a source, or of the line when it lacks the word.
+--- @param path string
+--- @param line integer
+--- @param word string
+--- @return nvelope.check.Origin
+function Program:word_origin(path, line, word)
+  local text = vim.split(self:text(path), '\n')[line] or ''
+  local at = text:find('%f[%w_]' .. vim.pesc(word) .. '%f[^%w_]')
+  return { path = path, line = line, column = at or 1 }
+end
+
+--- The lines of a block that declare a type, or one of its fields.
+--- @param src string
+--- @param block nvelope.types.Block
+--- @param name string
+--- @param field? string
+--- @return integer[]
+local function declaring_lines(src, block, name, field)
+  local out = {} --- @type integer[]
+  if not field then
+    for _, comment in ipairs(block.comments) do
+      local declared = docs.declarations(src, { comment })[1]
+      if declared and declared.name == name then out[#out + 1] = comment.line end
+    end
+    return out
+  end
+  for _, class in ipairs(docs.parse(block).classes) do
+    for _, declared in ipairs(class.name == name and class.fields or EMPTY) do
+      if declared.key == field then out[#out + 1] = declared.line end
     end
   end
   return out
 end
 
---- Reads every declaration of `name`, so that each part of a class counts.
+--- Where comments declare a type, or one of its fields. It reads the sources again,
+--- because a declaration that only moves stays the same for everything else.
 --- @param name string
-function Program:load(name)
-  if self.loaded[name] then return end
-  self.loaded[name] = true
-  for _, path in ipairs(self.names[name] or EMPTY) do
-    local file = self:file(path)
-    for _, block in ipairs(self:declaring(file)[name] or EMPTY) do
-      self:declare(file, block, name)
+--- @param field? string
+--- @return nvelope.check.Origin[]
+function Program:type_origins(name, field)
+  local out = {} --- @type nvelope.check.Origin[]
+  for _, path in ipairs(self.signals:get('names', name) --[[@as string[]|false]] or EMPTY) do
+    for _, block in ipairs(self:find_declaration(path, name).blocks) do
+      for _, line in ipairs(declaring_lines(self:text(path), block, name, field)) do
+        out[#out + 1] = self:word_origin(path, line, field or name)
+      end
     end
   end
+  return out
+end
+
+--- Where the sources of Lua and Neovim define a global path.
+--- @param path string
+--- @return nvelope.check.Origin[]
+function Program:origins(path)
+  local out = {} --- @type nvelope.check.Origin[]
+  for _, source in ipairs(self:listed('paths', path)) do
+    for _, definition in ipairs(self:definitions(source)[path] or EMPTY) do
+      local line = definition.statement.line
+      local block = self:docs(source).before[line]
+      if not only_adds_facts(block and docs.parse(block)) then
+        out[#out + 1] = self:word_origin(source, line, assert(path:match '[^.]+$'))
+      end
+    end
+  end
+  return #out > 0 and out or self:type_origins(path)
+end
+
+--- What a name stands for: a class, an alias, or nothing.
+--- @class nvelope.check.Declared
+--- @field class? nvelope.check.ClassDecl
+--- @field alias? nvelope.check.AliasDecl
+
+--- @param name string
+--- @return nvelope.check.Declared
+function Program:declarations(name)
+  return self.signals:get('declared', name) --[[@as nvelope.check.Declared]]
+end
+
+--- Reads every declaration of `name`, so that each part of a class counts.
+--- @param name string
+--- @param signal nvelope.check.Signal
+--- @return nvelope.check.Declared
+function Program:read_declared(name, signal)
+  local found = {} --- @type nvelope.check.Declared
+  -- A declaration can name itself, so the value is there before it is complete.
+  signal.value = found
+  for _, path in ipairs(self.signals:get('names', name) --[[@as string[]|false]] or EMPTY) do
+    local read =
+      self.signals:get('declaration', path .. '\n' .. name) --[[@as nvelope.check.Declaration]]
+    for _, block in ipairs(read.blocks) do
+      self:declare(path, block, name, found, signal)
+    end
+  end
+  return found
 end
 
 --- @param a nvelope.check.Fn
@@ -506,18 +853,20 @@ local function stated_union(members)
   return T.union(rest)
 end
 
---- @param file nvelope.check.File
+--- @param path string
 --- @param block nvelope.types.Block
 --- @param name string
-function Program:declare(file, block, name)
+--- @param found nvelope.check.Declared
+--- @param signal nvelope.check.Signal
+function Program:declare(path, block, name, found, signal)
   local doc = docs.parse(block)
   for _, class in ipairs(doc.classes) do
     if class.name == name then
-      self:declare_class(file, block, class, class == doc.classes[#doc.classes])
+      self:declare_class(path, class, class == doc.classes[#doc.classes], found, signal)
     end
   end
   for _, alias in ipairs(doc.aliases) do
-    if alias.name == name and not self.aliases[name] then
+    if alias.name == name and not found.alias then
       local params, vars = self:type_vars(alias.params)
       local body --- @type nvelope.check.Type?
       -- An alias that names itself has to come back to the same type, or a walk
@@ -525,8 +874,8 @@ function Program:declare(file, block, name)
       local expanded = {} --- @type table<string, nvelope.check.Type>
       --- @param args nvelope.check.Type[]
       --- @return nvelope.check.Type
-      local function expand(args)
-        local decl = assert(self.aliases[name])
+      local function open_with(args)
+        local decl = assert(found.alias)
         if not body then
           decl.pending = true
           local members = {}
@@ -544,22 +893,30 @@ function Program:declare(file, block, name)
         expanded[key] = expanded[key] or relate.subst(body, map)
         return expanded[key]
       end
-      self.aliases[name] =
-        { id = new_id(), name = name, params = params, pending = true, expand = expand }
+      --- @param args nvelope.check.Type[]
+      --- @return nvelope.check.Type
+      local function expand(args)
+        return expanded[T.ids(args)]
+          or self.signals:within(signal, function() return open_with(args) end)
+      end
+      found.alias = { id = new_id(), name = name, params = params, pending = true, expand = expand }
       expand {}
     end
   end
-  if doc.enum and doc.enum.name == name and not self.aliases[name] then
-    self:declare_enum(file, block, doc.enum)
-  end
+  if not doc.enum or doc.enum.name ~= name or found.alias then return end
+  local body = self.signals:get('enum', path .. '\n' .. name) --[[@as nvelope.check.Type]]
+  found.alias = { id = new_id(), name = name, params = {}, expand = function() return body end }
 end
 
---- @param file nvelope.check.File
---- @param block nvelope.types.Block
---- @param enum { name: string, keys: boolean }
-function Program:declare_enum(file, block, enum)
-  local members = {}
-  visit(self:chunk(file), {
+--- The values, or the keys, of the table below an `@enum`.
+--- @param path string
+--- @param name string
+--- @return nvelope.check.Type
+function Program:enum(path, name)
+  local members = {} --- @type nvelope.check.Type[]
+  local block = assert(self:find_declaration(path, name).blocks[1])
+  local enum = assert(docs.parse(block).enum)
+  visit(self:tree(path).chunk, {
     TableExpr = function(node)
       if node.start < block.stop or #members > 0 then return end
       for _, field in ipairs(node.fields) do
@@ -573,17 +930,16 @@ function Program:declare_enum(file, block, enum)
       return 'stop'
     end,
   })
-  local body = #members > 0 and T.union(members) or T.any
-  self.aliases[enum.name] =
-    { id = new_id(), name = enum.name, params = {}, expand = function() return body end }
+  return #members > 0 and T.union(members) or T.any
 end
 
---- @param file nvelope.check.File
---- @param block nvelope.types.Block
+--- @param path string
 --- @param doc nvelope.types.DocClass
 --- @param last boolean whether the block's code belongs to this class
-function Program:declare_class(file, block, doc, last)
-  local class = self.classes[doc.name]
+--- @param found nvelope.check.Declared
+--- @param signal nvelope.check.Signal
+function Program:declare_class(path, doc, last, found, signal)
+  local class = found.class
   if not class then
     local params, vars = self:type_vars(doc.params)
     local fields = {
@@ -594,26 +950,30 @@ function Program:declare_class(file, block, doc, last)
       declared = {},
       docs = {},
       sources = {},
-      members = {},
-      provided = {},
       cache = {},
     }
     class = fields --[[@as nvelope.check.ClassDecl]]
-    self:class_methods(class)
-    self.classes[doc.name] = class
+    found.class = class
+    self:class_methods(class, signal)
   end
   table.insert(class.docs, doc)
   class.is_library = class.is_library
-    or globals.std_sources[file.path] ~= nil
-    or vim.startswith(file.path, self.runtime .. '/')
-  if last then class.sources[#class.sources + 1] = { file = file, line = block.line } end
+    or globals.std_sources[path] ~= nil
+    or vim.startswith(path, self.runtime .. '/')
+  if last then class.sources[#class.sources + 1] = path end
   for _, field in ipairs(doc.fields) do
     if field.key ~= nil and not class.declared[field.key] then class.declared[field.key] = field end
   end
 end
 
 --- @param class nvelope.check.ClassDecl
-function Program:class_methods(class)
+--- @param signal nvelope.check.Signal the one that holds the class, so what its comments name is read for it
+function Program:class_methods(class, signal)
+  --- @generic T
+  --- @param fn fun(): T
+  --- @return T
+  local function read(fn) return self.signals:within(signal, fn) end
+
   --- Adds what the tags of a method such as `vim.SystemObj.wait` say.
   --- @param field nvelope.check.ShapeField
   --- @param name nvelope.check.Key
@@ -629,20 +989,57 @@ function Program:class_methods(class)
     local cached = class.cache[name]
     if cached then return cached end
     local declared = class.declared[name]
-    if declared then
+    if not declared then return class.member(name) end
+    return read(function()
       local field = { type = self:resolve(declared.type, class.vars), optional = declared.optional }
       add_facts(field, name)
       class.cache[name] = field
       return field
+    end)
+  end
+
+  --- Calls `see` with each source whose code can say something about the class,
+  --- until it returns a value.
+  --- @generic T
+  --- @param see fun(file: nvelope.check.File): T?
+  --- @return T?
+  local function first_of(see)
+    for _, path in ipairs(class.sources) do
+      local file = self:file(path)
+      self.learn(file)
+      local found = see(file)
+      if found ~= nil then return found end
     end
-    if not class.members[name] then
-      for _, source in ipairs(class.sources) do
-        if not source.file.state then self.run(source.file) end
-      end
+    return nil
+  end
+
+  --- @param name nvelope.check.Key
+  function class.member(name)
+    --- @param file nvelope.check.File
+    --- @return nvelope.check.ShapeField?
+    local function given(file)
+      local members = file.members[class]
+      return members and members[name]
     end
-    local member = class.members[name]
+    local member = first_of(given)
     if member then add_facts(member, name) end
     return member
+  end
+
+  function class.members()
+    local out = {}
+    first_of(function(file) out = vim.tbl_extend('keep', out, file.members[class] or {}) end)
+    return out
+  end
+
+  --- @param name nvelope.check.Key
+  function class.is_given(name)
+    return class.member(name) ~= nil
+      or first_of(function(file) return (file.provided[class] or EMPTY)[name] end) == true
+  end
+
+  function class.called()
+    return first_of(function(file) return file.called[class] end)
   end
 
   local parents, index = nil, nil --- @type nvelope.check.Type[]?, nvelope.check.Entry[]?
@@ -652,32 +1049,35 @@ function Program:class_methods(class)
     -- A parent can name this class again, so the list is there before it is full.
     local found = {}
     parents = found
-    for _, doc in ipairs(class.docs) do
-      for _, parent in ipairs(doc.parents) do
-        found[#found + 1] = self:resolve(parent, class.vars)
+    read(function()
+      for _, doc in ipairs(class.docs) do
+        for _, parent in ipairs(doc.parents) do
+          found[#found + 1] = self:resolve(parent, class.vars)
+        end
       end
-    end
+    end)
     return found
   end
   function class.index()
     if index then return index end
     local found = {}
     index = found
-    for _, doc in ipairs(class.docs) do
-      for _, field in ipairs(doc.fields) do
-        if field.key_type then
-          found[#found + 1] = {
-            key = self:resolve(field.key_type, class.vars),
-            val = self:resolve(field.type, class.vars),
-            optional = field.optional,
-          }
+    read(function()
+      for _, doc in ipairs(class.docs) do
+        for _, field in ipairs(doc.fields) do
+          if field.key_type then
+            found[#found + 1] = {
+              key = self:resolve(field.key_type, class.vars),
+              val = self:resolve(field.type, class.vars),
+              optional = field.optional,
+            }
+          end
         end
       end
-    end
+    end)
     return found
   end
-  function class.call()
-    if call ~= nil then return call or nil end
+  local function find_call()
     local found = {}
     for _, doc in ipairs(class.docs) do
       for _, overload in ipairs(doc.overloads) do
@@ -695,11 +1095,14 @@ function Program:class_methods(class)
     if fn and class.is_library then
       fn.is_library, fn.facts = true, self:facts(class.name)
     end
-    call = fn or false
+    return fn or false
+  end
+  function class.call()
+    if call == nil then call = read(find_call) end
     return call or nil
   end
   --- @param name string
-  function class.operators(name)
+  local function find_operators(name)
     local out = {}
     for _, doc in ipairs(class.docs) do
       for _, operator in ipairs(doc.operators) do
@@ -712,6 +1115,10 @@ function Program:class_methods(class)
       end
     end
     return out
+  end
+  --- @param name string
+  function class.operators(name)
+    return read(function() return find_operators(name) end)
   end
 end
 
@@ -831,12 +1238,6 @@ function Program:function_type(node, vars)
 end
 
 --- @param doc nvelope.types.Doc
---- @return boolean
-local function has_facts(doc)
-  return doc.intrinsic ~= nil or doc.shares_name ~= nil or doc.runs_code ~= nil or doc.writes ~= nil
-end
-
---- @param doc nvelope.types.Doc
 --- @param params nvelope.check.Param[]
 --- @return nvelope.check.Facts?
 local function facts_of(doc, params)
@@ -868,10 +1269,13 @@ function Program:signature(file, body, doc, vars, self_type)
   local inner = vars or {}
   if doc and #doc.generics > 0 then
     -- Each time a function is evaluated, its type parameters are the same ones.
-    if not doc.vars then
-      doc.tparams, doc.vars = self:type_vars(doc.generics, vars)
+    local known = file.doc_vars[doc]
+    if not known then
+      local list, by_name = self:type_vars(doc.generics, vars)
+      known = { list = list, vars = by_name }
+      file.doc_vars[doc] = known
     end
-    tparams, inner = doc.tparams or {}, doc.vars or {}
+    tparams, inner = known.list, known.vars
   end
   local params = {}
   if self_type then params[1] = { name = 'self', type = self_type } end
@@ -929,30 +1333,37 @@ end
 -- Globals and modules
 --------------------------------------------------------------------------------
 
---- @param file nvelope.check.File
+--- @param path string
 --- @return table<string, nvelope.check.GlobalDefinition[]>
-function Program:definitions(file)
-  if not file.globals then file.globals = globals.definitions(self:chunk(file), file.scope) end
-  return file.globals
+function Program:definitions(path)
+  return self.signals:get(
+    'definitions',
+    path
+  ) --[[@as table<string, nvelope.check.GlobalDefinition[]>]]
 end
 
---- Whether a definition only has tags about what the function does, such as
---- `@runs_code`. Another source then defines the function.
---- @param doc nvelope.types.Doc?
---- @return boolean
-local function only_adds_facts(doc)
-  return doc ~= nil and has_facts(doc) and not doc.has_signature and doc.types[1] == nil
+--- @param of 'paths'|'children'
+--- @param path string
+--- @return string[]
+function Program:listed(of, path)
+  return self.signals:get(of, path) --[[@as string[]|false]] or EMPTY
 end
 
 --- Whether a source defines something below a global path.
 --- @param path string
 --- @return boolean
 function Program:has_members(path)
-  for _, child in ipairs(self.children[path] or EMPTY) do
-    for _, source in ipairs(self.paths[child] or EMPTY) do
-      local file = self:file(source)
-      for _, definition in ipairs(self:definitions(file)[child] or EMPTY) do
-        if not only_adds_facts(self:doc_at(file, definition.statement.line)) then return true end
+  return self.signals:get('has_members', path) --[[@as boolean]]
+end
+
+--- @param path string
+--- @return boolean
+function Program:find_members(path)
+  for _, child in ipairs(self:listed('children', path)) do
+    for _, source in ipairs(self:listed('paths', child)) do
+      for _, definition in ipairs(self:definitions(source)[child] or EMPTY) do
+        local block = self:docs(source).before[definition.statement.line]
+        if not only_adds_facts(block and docs.parse(block)) then return true end
       end
     end
     if self:has_members(child) then return true end
@@ -996,15 +1407,26 @@ end
 --- @param path string
 --- @return nvelope.check.Type?
 function Program:global(path)
-  local known = self.global_types[path]
-  if known ~= nil then return known or nil end
-  self.global_types[path] = T.any
+  local found = self.signals:get('global', path) --[[@as nvelope.check.Global]]
+  return found.type
+end
+
+--- @class nvelope.check.Global
+--- @field type? nvelope.check.Type
+--- @field facts? nvelope.check.Facts what the tags of a definition without a type say
+
+--- @param path string
+--- @param signal nvelope.check.Signal
+--- @return nvelope.check.Global
+function Program:find_global(path, signal)
+  local out = { type = T.any } --- @type nvelope.check.Global
+  signal.value = out
   local found --- @type nvelope.check.Type?
   local is_defined = false
   local is_annotated = false
-  for _, source in ipairs(self.paths[path] or EMPTY) do
+  for _, source in ipairs(self:listed('paths', path)) do
     local file = self:file(source)
-    for _, definition in ipairs(self:definitions(file)[path] or EMPTY) do
+    for _, definition in ipairs(self:definitions(source)[path] or EMPTY) do
       local doc = self:doc_at(file, definition.statement.line)
       local annotates = doc ~= nil and (doc.types[1] ~= nil or doc.has_signature)
       local adds_facts = only_adds_facts(doc)
@@ -1012,7 +1434,7 @@ function Program:global(path)
       if adds_facts or not found or annotates and not is_annotated then
         local t = self:defined(file, path, definition)
         if adds_facts then
-          self.global_facts[path] = t and t.facts
+          out.facts = t and t.facts
           t = nil
         end
         if t then
@@ -1022,17 +1444,34 @@ function Program:global(path)
     end
     if is_annotated then break end
   end
-  local is_table = self.names[path] or self:has_members(path)
+  local is_table = self:is_declared(path) or self:has_members(path)
   if not found and is_table then found = T.namespace(path) end
   if not found and is_defined then found = T.any end
   if found and found.k == 'fn' then
     found.is_library = true
-    found.facts = found.facts or self.global_facts[path]
+    found.facts = found.facts or out.facts
   end
-  self.global_types[path] = found or false
+  out.type = found
   if found then self:add_member_facts(path, found) end
-  return found
+  return out
 end
+
+--- The names of the globals that Lua and Neovim define.
+--- @return string[]
+function Program:globals()
+  local catalog = self.signals:get('catalog', '') --[[@as nvelope.check.Catalog]]
+  local found = {} --- @type table<string, true>
+  for path in pairs(catalog.paths) do
+    found[assert(path:match '^[^.]+')] = true
+  end
+  local out = vim.tbl_keys(found)
+  table.sort(out)
+  return out
+end
+
+--- @param name string
+--- @return boolean
+function Program:is_declared(name) return self.signals:get('names', name) ~= false end
 
 --- Adds what the tags of `vim.uv.run` say to the field `run` of the module that
 --- `vim.uv` holds.
@@ -1040,8 +1479,8 @@ end
 --- @param t nvelope.check.Type
 function Program:add_member_facts(path, t)
   if t.k == 'namespace' then return end
-  for _, child in ipairs(self.children[path] or EMPTY) do
-    local known = not self:global(child) and self.global_facts[child]
+  for _, child in ipairs(self:listed('children', path)) do
+    local known = not self:global(child) and self:facts(child)
     local member = known and relate.member(t, child:sub(#path + 2))
     if member and member.k == 'fn' then member.facts = member.facts or known end
   end
@@ -1051,8 +1490,8 @@ end
 --- @param path string
 --- @return nvelope.check.Facts?
 function Program:facts(path)
-  self:global(path)
-  return self.global_facts[path]
+  local found = self.signals:get('global', path) --[[@as nvelope.check.Global]]
+  return found.facts
 end
 
 --- @param name string
@@ -1062,7 +1501,7 @@ function Program:find_module(name)
   for _, base in ipairs { self.root .. '/lua/', self.root .. '/', self.runtime .. '/' } do
     for _, suffix in ipairs { '.lua', '/init.lua' } do
       local path = base .. rel .. suffix
-      if self.sources[path] or vim.uv.fs_stat(path) then return path end
+      if self.signals:get('exists', path) then return path end
     end
   end
   return nil
@@ -1086,7 +1525,7 @@ end
 --- @return nvelope.check.Type?
 function Program:script(name)
   local path = vim.fs.normalize(self.root .. '/' .. name)
-  if not self.sources[path] and not vim.uv.fs_stat(path) then return nil end
+  if not self.signals:get('exists', path) then return nil end
   return self:returned(path, ("dofile '%s'"):format(name))
 end
 
@@ -1095,14 +1534,17 @@ end
 --- @param name string
 --- @return nvelope.check.Type? nil when there is no such module
 function Program:module(name)
-  local known = self.modules[name]
-  if known then return known end
+  return self.signals:get('module', name) --[[@as nvelope.check.Type?]]
+end
+
+--- @param name string
+--- @return nvelope.check.Type?
+function Program:load_module(name)
   local result = self:global('package.loaded.' .. name)
   if not result then
     local path = self:find_module(name)
     if path then result = self:returned(path, ("require '%s'"):format(name)) end
   end
-  self.modules[name] = result
   return result
 end
 
@@ -1110,7 +1552,9 @@ end
 --- @return nvelope.check.Type
 function Program:exports(path)
   local file = self:file(path)
-  if not file.state then self.run(file) end
+  self.learn(file)
+  -- What this says depends on another file, so no cache may keep an answer.
+  T.opened = T.opened + 1
   if file.state == 'running' and not file.exports then return T.any end
   return file.exports and file.exports[1] or T['nil']
 end

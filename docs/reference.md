@@ -610,6 +610,11 @@ of them.
 A table from an enumeration to a type, such as `table<'left'|'right', string>`,
 has a value for each key, so its values need no test.
 
+A table without an annotation has the fields that its own file gives it. A field
+that another file adds is known only in that other file, so declare it where the
+table is made. An example is a module with `M.on_done = nil --- @type fun()?`, which
+a spec then sets.
+
 A field that has an annotation where it is first assigned keeps that type. This
 applies to a function with `@param` too, and in every file. An example is a spec
 that replaces a function of a module: the replacement must fit the annotation, its
@@ -890,7 +895,7 @@ stdout, and it is experimental. The guide
 [Show findings in your editor](how-to.md#show-findings-in-your-editor) sets it
 up.
 
-It gives two things:
+It gives six things:
 
 - **Diagnostics.** They are the findings of [`check`](#check), with the same
   codes, and each one is an error or a warning as it is there. The server checks
@@ -903,13 +908,35 @@ It gives two things:
   `if box.name then`. A table lists up to 20 fields. A function also shows the
   text of the comment above it. Hover reads the text that you have not saved, also
   when a line is not complete.
+- **Completion.** After a `.`, it offers the fields of the value before it. After a
+  `:`, it offers only the functions that take that value as their first argument.
+  Anywhere else, it offers the variables in scope and then the globals of Lua and
+  Neovim. An example is `box.` on a line of its own, which offers the fields of
+  `box`, although the line is not complete. A value of type `any` offers nothing.
+- **Signature help.** Between the `(` and the `)` of a call, it shows the parameters
+  and the returns of the function, and marks the parameter that the cursor is at. A
+  function with overloads shows each one, and starts at the first one that takes as
+  many arguments as the call has.
+- **Go to definition.** It goes to where a variable, a field, or a global is defined.
+  On the string in `require 'name'`, it opens the module. In a comment, it goes to
+  the class or the alias under the cursor. `nvl` describes the functions of Lua
+  itself, such as `assert`, in a source that it carries, so the server opens a copy
+  of that source in `$XDG_CACHE_HOME/nvelope/lsp/`.
+- **Highlight.** It finds the other places in the file that use the variable or the
+  field under the cursor, and tells reads from writes. Two uses of a field belong
+  together when they have a definition in common. An example is `a.size` and `b.size`
+  for two separate tables: each is a field of its own. The editor asks for this only
+  when you set it up, see
+  [Show findings in your editor](how-to.md#show-findings-in-your-editor).
 
-The server reads a file for hover when you open it, and again half a second after
-you stop typing. A hover before that is done waits for it, which can take a few
-seconds in a large file.
+The server reads a file for these answers when you open it, and again when you
+stop typing. A hover before that is done waits for it. The first read of a session
+takes a few seconds. After that, the server reads again only what an edit changes,
+which takes about a tenth of a second for most files.
 
-Each check runs in a Neovim process of its own, which then exits. A newer save or
-edit stops the process that checks the old text.
+The server is one process. It answers a hover between two files of a check of the
+whole project. It keeps the types of the project in memory, which takes less
+than 1 GB for a project of 150 files.
 
 The server uses one project folder: the first workspace folder that the editor
 gives, or else the current directory. It ignores files outside that folder.

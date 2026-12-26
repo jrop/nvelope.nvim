@@ -16,6 +16,13 @@ local M = {}
 --- @field type nvelope.check.Type
 --- @field optional? boolean
 --- @field stated? boolean whether a comment gives the type
+--- @field from? nvelope.check.Origin where code first gives a value its field
+
+--- Where something is defined.
+--- @class nvelope.check.Origin
+--- @field path string
+--- @field line integer
+--- @field column integer in bytes, from 1
 
 --- What every type has. Equal types have the same `id`.
 --- @class nvelope.check.Common
@@ -84,12 +91,13 @@ local M = {}
 --- @field vars table<string, nvelope.check.Type> the type parameters in scope
 --- @field declared table<nvelope.check.Key, nvelope.types.DocField> what `@field` declares
 --- @field docs nvelope.types.DocClass[] every comment that declares a part of the class
---- @field sources { file: nvelope.check.File, line: integer }[] the sources whose code can add fields
---- @field members table<nvelope.check.Key, nvelope.check.ShapeField> what the code assigns
+--- @field sources string[] the sources whose code can add fields
+--- @field member fun(name: nvelope.check.Key): nvelope.check.ShapeField? a field that the code assigns and no comment declares
+--- @field members fun(): table<nvelope.check.Key, nvelope.check.ShapeField>
+--- @field is_given fun(name: nvelope.check.Key): boolean whether the code assigns the field, declared or not
 --- @field is_library? boolean whether Lua or Neovim declares it
---- @field provided table<nvelope.check.Key, true> the declared fields that the code assigns
 --- @field cache table<nvelope.check.Key, nvelope.check.ShapeField> the declared fields that were read
---- @field called? nvelope.check.Fn what calling the class calls, from the `__call` of its metatable
+--- @field called fun(): nvelope.check.Fn? what calling the class calls, from the `__call` of its metatable
 --- @field field fun(name: nvelope.check.Key): nvelope.check.ShapeField?
 --- @field parents fun(): nvelope.check.Type[]
 --- @field index fun(): nvelope.check.Entry[]
@@ -201,8 +209,12 @@ local M = {}
 --- of that kind.
 --- @alias nvelope.check.Type nvelope.check.Basic|nvelope.check.Readonly|nvelope.check.Literal|nvelope.check.Var|nvelope.check.Array|nvelope.check.Map|nvelope.check.Tuple|nvelope.check.Several|nvelope.check.Class|nvelope.check.Ref|nvelope.check.Namespace|nvelope.check.Union|nvelope.check.Intersection|nvelope.check.Template|nvelope.check.Keyof|nvelope.check.Access|nvelope.check.Mapped|nvelope.check.Shape|nvelope.check.Fn
 
+--- How often something looked at what another file returns.
+M.opened = 0
+
 local next_id = 0
-local pool = {} --- @type table<string, nvelope.check.Type>
+--- A type that nothing uses any more leaves the pool, or each edit would add to it.
+local pool = setmetatable({}, { __mode = 'v' }) --[[@as table<string, nvelope.check.Type>]]
 
 --- @param t table
 --- @return nvelope.check.Type
@@ -240,10 +252,16 @@ M.thread = basic 'thread'
 M.userdata = basic 'userdata'
 M.lightuserdata = basic 'lightuserdata'
 
+--- These stay, because their order in a message is the order in which code first
+--- names them.
+local literals = {} --- @type table<string, nvelope.check.Type>
+
 --- @param value string|number|boolean
 --- @return nvelope.check.Type
 function M.literal(value)
-  return intern('lit:' .. type(value) .. ':' .. tostring(value), { k = 'literal', value = value })
+  local key = type(value) .. ':' .. tostring(value)
+  literals[key] = literals[key] or M.new { k = 'literal', value = value }
+  return literals[key]
 end
 
 -- What a failed `pcall` gives in place of a result.
@@ -572,6 +590,20 @@ local function show_pack(pack, depth)
   return table.concat(out, ', ')
 end
 
+--- Each parameter of a function as code, with `...` in its place.
+--- @param fn nvelope.check.Fn
+--- @param depth integer
+--- @return string[]
+function M.show_params(fn, depth)
+  local params = {}
+  for i, param in ipairs(fn.params) do
+    local text = param.type and ': ' .. M.show(param.type, depth) or ''
+    params[i] = param.name .. (param.optional and '?' or '') .. text
+  end
+  if fn.vararg then table.insert(params, #params + 1 - (fn.after_vararg or 0), '...') end
+  return params
+end
+
 --- @param t nvelope.check.Type
 --- @param depth? integer
 --- @return string
@@ -627,16 +659,10 @@ function M.show(t, depth)
       end
       return table.concat(calls, '|')
     end
-    local params = {}
-    for i, param in ipairs(t.params) do
-      local text = param.type and ': ' .. M.show(param.type, depth) or ''
-      params[i] = param.name .. (param.optional and '?' or '') .. text
-    end
-    if t.vararg then table.insert(params, #params + 1 - (t.after_vararg or 0), '...') end
     local rets = t.rets and t.rets[1] and show_pack(t.rets[1], depth) or ''
     return ('%sfun(%s)%s'):format(
       t.async and 'async ' or '',
-      table.concat(params, ', '),
+      table.concat(M.show_params(t, depth), ', '),
       rets ~= '' and ': ' .. rets or ''
     )
   elseif k == 'shape' then

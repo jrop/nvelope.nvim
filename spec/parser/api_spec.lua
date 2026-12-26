@@ -34,13 +34,13 @@ describe('Parser token helpers', function()
     assert.equal(parser:peek().kind, TokenKind.EOF)
   end)
 
-  it('expect raises a structured error', function()
+  it('expect reports a missing token, and gives an empty one in its place', function()
     local parser = Parser.new 'name'
-    local ok, err = pcall(function() parser:expect(TokenKind.Number) end)
-    assert.ok(not ok)
-    local parse_error = err --[[@as { token: Token, message: string }]]
-    assert.equal(parse_error.token.kind, TokenKind.Name)
-    assert.contains(parse_error.message, 'expected Number')
+    local token = parser:expect(TokenKind.Number)
+    assert.equal(token.kind, TokenKind.Number)
+    assert.equal(token.text, '')
+    assert.contains(assert(parser.errors[1]).message, 'expected Number')
+    assert.equal(parser:peek().text, 'name')
   end)
 
   it('accept consumes only a matching token', function()

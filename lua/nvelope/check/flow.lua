@@ -87,28 +87,13 @@ local NO_FACTS = {} --- @type nvelope.check.Facts
 
 --- @class nvelope.check.Flow
 --- @field program nvelope.check.Program
---- @field findings nvelope.Finding[]
---- @field seen table<string, true>
---- @field reported table<nvelope.check.File, integer[]> where each finding of a file starts
---- @field covered table<Node, true> functions in a call that uses a variable that is `any`
 --- @field quiet integer above 0 while nothing may be reported
 --- @field nesting integer how many function bodies are being run inside each other
 --- @field recording? boolean whether the bodies of new functions are to be checked
 --- @field file nvelope.check.File
 --- @field frame nvelope.check.Frame
---- @field effects table<Node, nvelope.check.Effects> by function body
---- @field calls table<Node, nvelope.check.Calls> by function body
---- @field operations table<Node, string> what each call does, when `@intrinsic` says it
---- @field coroutines table<Node, nvelope.check.Coroutine> by function body
---- @field given table<Node, table<integer, table<nvelope.check.Step, nvelope.check.Given>>> by function body
---- @field loop_effects table<Node, nvelope.check.Effects>
---- @field loop_writes table<Node, table<Binding, nvelope.check.Type>> what each loop assigned to variables
 --- @field assigning table<Binding, true> the variables that the current statement assigns
 --- @field trial? nvelope.check.Trial
---- @field trials table<Node, table<string, boolean>> what each trial of a function's body gave
---- @field reads table<Node, nvelope.check.FieldRead> what each field that the code reads can give
---- @field followed table<Node, true> the assignments to a field of a class or a shape
---- @field names? table<Node, nvelope.check.Type> what each name of the file that hover is about holds, by its node
 --- @field lenient? boolean whether missing fields are not reported
 local Flow = {}
 Flow.__index = Flow
@@ -157,11 +142,12 @@ local statements = {}
 -- Reporting
 --------------------------------------------------------------------------------
 
---- Keeps what a name holds, for hover.
+--- Keeps what a name holds, and what code looks into, for hover and completion.
 --- @param node Node
 --- @param t nvelope.check.Type
 function Flow:see(node, t)
-  if self.names and self.quiet == 0 and self.file.is_hovered then self.names[node] = t end
+  local names = self.file.names
+  if self.quiet == 0 then names[node] = t end
 end
 
 --- @param node Readonly<nvelope.finding.Place>
@@ -171,20 +157,19 @@ end
 --- @return nvelope.Finding? finding nil when it is not reported
 function Flow:report(node, code, message, ...)
   if not self.file.own or self.frame.state.dead then return end
-  local comments = self.program:disables(self.file)
+  local comments = self.file.disables
   if self.quiet > 0 then
     if not disable.find(comments, node.line, code) then self:note(node, code) end
     return
   end
-  self.reported[self.file] = self.reported[self.file] or {}
-  table.insert(self.reported[self.file], node.start)
-  if disable.hides(comments, node.line, code) then return end
+  table.insert(self.file.reported, node.start)
+  if disable.hides(comments, node.line, code, self.file.uses) then return end
   self:note(node, code)
-  local key = self.file.path .. ':' .. node.start .. ':' .. code
-  if self.seen[key] then return end
-  self.seen[key] = true
+  local key = node.start .. ':' .. code
+  if self.file.seen[key] then return end
+  self.file.seen[key] = true
   local finding = new_finding(self.file.path, node, code, message:format(...))
-  table.insert(self.findings, finding)
+  table.insert(self.file.findings, finding)
   return finding
 end
 
@@ -918,8 +903,10 @@ end
 --- @param node Node
 --- @return nvelope.check.FieldRead
 function Flow:read_at(node)
-  local read = self.reads[node] or { bodies = {}, loose = false }
-  self.reads[node] = read
+  local known = self.file.reads[node]
+  if known then return known end
+  local read = { bodies = {}, loose = false } --- @type nvelope.check.FieldRead
+  self.file.reads[node] = read
   return read
 end
 
@@ -933,6 +920,7 @@ end
 --- @return nvelope.check.Type
 function Flow:index(node)
   local base = self:expr(node.left)
+  self:see(node.left, base)
   local optional = (node.op == '?.' or node.op == '?.[') and T.has_nil(base)
   if optional then
     base = T.non_nil(base)
@@ -1310,6 +1298,7 @@ function Flow:shape(node)
   end
   shape.made_at = self.frame.depth
   shape.made_in = self.frame
+  self:see(node, shape)
   local position = 0
   for i, field in ipairs(node.fields) do
     if field.style == 'positional' then
@@ -1324,7 +1313,7 @@ function Flow:shape(node)
       local t, stated = self:field_value(node, field)
       if field.style == 'named' then self:see(field.key, t) end
       if name ~= nil then
-        self:add_field(shape, name, t, true, stated)
+        self:add_field(shape, name, t, true, stated, field.key)
       else
         self:add_entry(shape, T.widen(self:expr(field.key)), T.widen(t))
       end
@@ -1334,11 +1323,19 @@ function Flow:shape(node)
   return shape
 end
 
+--- Whether another file made the table. What this file adds to it is for this
+--- file only: the others see the table as its own file makes it, so what they see
+--- does not depend on which file runs first.
+--- @param shape nvelope.check.Shape
+--- @return boolean
+function Flow:is_foreign(shape) return shape.made_in ~= nil and shape.made_in.file ~= self.file end
+
 --- @param shape nvelope.check.Shape
 --- @param key nvelope.check.Type
 --- @param val nvelope.check.Type
 function Flow:add_entry(shape, key, val)
   if self:is_outside(shape) then return self:note_kept(relate.member(shape, key), val) end
+  if self:is_foreign(shape) then return end
   if val.k == 'nil' or val.k == 'never' then return end
   key, val = T.non_nil(T.widen(key)), T.non_nil(val)
   if val.k == 'literal' and type(val.value) == 'number' then val = T.widen(val) end
@@ -1352,18 +1349,40 @@ function Flow:add_entry(shape, key, val)
   entry.val = T.union { entry.val, val }
 end
 
+--- @param node Node
+--- @return nvelope.check.Origin
+function Flow:origin(node)
+  return { path = self.file.path, line = node.line, column = node.column }
+end
+
 --- @param shape nvelope.check.Shape
 --- @param name nvelope.check.Key
 --- @param t nvelope.check.Type
 --- @param certain boolean whether every use of the table has the field
 --- @param stated? boolean whether a comment gives the type
-function Flow:add_field(shape, name, t, certain, stated)
+--- @param at? Node the name in the code that adds it
+function Flow:add_field(shape, name, t, certain, stated, at)
   if self:is_outside(shape) then return self:note_kept(relate.member(shape, name), t) end
+  if self:is_foreign(shape) then
+    local added = self.file.added[shape] or {}
+    self.file.added[shape] = added
+    local known = added[name]
+    added[name] = {
+      type = known and T.union { known.type, t } or t,
+      from = known and known.from or at and self:origin(at),
+    }
+    return
+  end
   local known = shape.fields[name]
   local widens = not stated and t.k == 'literal' and type(t.value) ~= 'string'
   local kept = widens and T.widen(t) or t
   if not known then
-    shape.fields[name] = { type = kept, optional = not certain or nil, stated = stated }
+    shape.fields[name] = {
+      type = kept,
+      optional = not certain or nil,
+      stated = stated,
+      from = at and self:origin(at),
+    }
     return
   end
   known.stated = known.stated or stated
@@ -1382,8 +1401,9 @@ end
 --- @param target nvelope.check.Type
 --- @return nvelope.check.Type
 function Flow:build(node, target)
+  self:see(node, target)
   local given, position = {}, 0
-  local extensible = target.k == 'class' and self.program.extended[target.decl.name]
+  local extensible = target.k == 'class' and self.program.signals:get('extended', target.decl.name)
   for _, field in pairs(relate.fields(target) or EMPTY) do
     local params = field.type.k == 'fn' and field.type.params
     -- Its own methods may use fields that its type does not tell others about.
@@ -1430,12 +1450,12 @@ function Flow:build(node, target)
   local missing = {}
   for name, wanted in pairs(relate.fields(target) or EMPTY) do
     local optional = wanted.optional or T.has_nil(wanted.type) or wanted.type.k == 'any'
-    local static = target.k == 'class' and (target.decl.members[name] or target.decl.provided[name])
+    local static = target.k == 'class' and target.decl.is_given(name)
     if not optional and not given[name] and not static then
       missing[#missing + 1] = tostring(name)
     end
   end
-  local computed = target.k == 'class' and target.decl.members.__index
+  local computed = target.k == 'class' and target.decl.member '__index'
   if computed and computed.type.k == 'fn' then return target end
   if #missing > 0 and not self.lenient then
     table.sort(missing)
@@ -1663,21 +1683,23 @@ function Flow:run_body(fn, quiet)
     fn.rets = fn.rets or { { rest = ANY } }
     return
   end
+  local signals = self.program.signals
+  local reader = signals.reader
+  signals.reader = assert(fn.file).signal
   self.nesting = self.nesting + 1
   fn.ran = not quiet and self.quiet == 0 and 'aloud' or fn.ran or 'quietly'
   local file, frame, running = self.file, self.frame, fn.state
   fn.state = 'running'
   local source = assert(fn.file)
   self.file = source
-  self.program:chunk(source)
   if quiet then self.quiet = self.quiet + 1 end
   local effects = { fields = {}, calls = {}, unknown = false }
   local node = assert(fn.node)
-  self.effects[node] = effects
+  source.runs.effects[node] = effects
   local calls = { list = {}, params = {}, yields = {} }
-  self.calls[node] = calls
+  source.runs.calls[node] = calls
   local given = {} --- @type table<integer, table<nvelope.check.Step, nvelope.check.Given>>
-  self.given[node] = given
+  source.runs.given[node] = given
   self.frame = {
     body = node,
     params = setmetatable({}, { __index = fn.outer_params }),
@@ -1726,6 +1748,7 @@ function Flow:run_body(fn, quiet)
   fn.state = running
   if quiet then self.quiet = self.quiet - 1 end
   self.nesting = self.nesting - 1
+  signals.reader = reader
 end
 
 --- @param packs nvelope.check.Pack[]
@@ -1817,7 +1840,7 @@ function Flow:untyped(fn, i, name)
   local used = binding and #binding.reads > 0
   if used and not fn.contextual and not fn.loose then
     self:report(name, 'missing-param-type', '`%s` has no type', name.name.text)
-  elseif binding and fn.loose and not self.covered[fn.node] then
+  elseif binding and fn.loose and not self.file.covered[fn.node] then
     self:check_implicit(binding, ANY, name)
   end
   return ANY
@@ -1880,10 +1903,11 @@ end
 --- @return nvelope.check.Calls?
 function Flow:calls_of(fn)
   if not fn.node then return nil end
-  if not self.calls[fn.node] and fn.state ~= 'running' and self.nesting < 20 then
+  local file = assert(fn.file)
+  if not file.runs.calls[fn.node] and fn.state ~= 'running' and self.nesting < 20 then
     self:run_body(fn, not fn.waits)
   end
-  return self.calls[fn.node]
+  return file.runs.calls[fn.node]
 end
 
 --- Whether calling `fn` may suspend the coroutine that calls it. In the
@@ -1893,19 +1917,21 @@ end
 --- @return boolean
 function Flow:suspends(fn, seen)
   if fn.async then return true end
-  if not fn.file or not fn.file.own then return false end
+  local file = fn.file
+  if not file or not file.own then return false end
   self:calls_of(fn)
-  return self:body_suspends(assert(fn.node), seen)
+  return self:body_suspends(file, assert(fn.node), seen)
 end
 
+--- @param file nvelope.check.File the one that has the body
 --- @param body Node
 --- @param seen? table<Node, true>
 --- @return boolean
-function Flow:body_suspends(body, seen)
+function Flow:body_suspends(file, body, seen)
   seen = seen or {}
   if seen[body] then return false end
   seen[body] = true
-  local calls = self.calls[body]
+  local calls = file.runs.calls[body]
   for _, call in ipairs(calls and calls.list or EMPTY) do
     if self:call_suspends(call, seen) then return true end
   end
@@ -1962,7 +1988,7 @@ end
 --- @param body nvelope.check.Fn
 --- @param sent nvelope.check.Type[]
 function Flow:send(body, sent)
-  local coroutine = self.coroutines[body.node]
+  local coroutine = body.file and body.file.coroutines[body.node]
   if not coroutine then return end
   local pack = vim.tbl_map(T.widen, sent) --[[@as nvelope.check.Pack]]
   local is_maker = coroutine.maker == self.frame
@@ -1979,7 +2005,7 @@ end
 --- the checker does not follow may resume it.
 --- @return nvelope.check.Pack[]?
 function Flow:received()
-  local coroutine = self.coroutines[self.frame.body]
+  local coroutine = self.file.coroutines[self.frame.body]
   if not coroutine then return nil end
   local out = vim.list_slice(coroutine.sent)
   if coroutine.is_shared then out[#out + 1] = coroutine.first end
@@ -2008,8 +2034,9 @@ function Flow:follow_coroutine(binding, value, t)
   if not made or not made[1] or not is_function(made[1]) then return end
   if #binding.writes > 0 or self:escapes(binding) then return end
   local node = assert(body.node)
-  local known = self.coroutines[node]
-  self.coroutines[node] = {
+  local coroutines = assert(body.file).coroutines
+  local known = coroutines[node]
+  coroutines[node] = {
     maker = self.frame,
     is_started = false,
     is_shared = known ~= nil and known.is_shared,
@@ -2034,10 +2061,11 @@ function Flow:effects_of(fn, seen, out)
   end
   if seen[fn.node] then return out end
   seen[fn.node] = true
-  local effects = self.effects[fn.node]
+  local runs = assert(fn.file).runs
+  local effects = runs.effects[fn.node]
   if not effects then
     if fn.state ~= 'running' and self.nesting < 20 then self:run_body(fn, not fn.waits) end
-    effects = self.effects[fn.node]
+    effects = runs.effects[fn.node]
   end
   if not effects then return out end
   out.unknown = out.unknown or effects.unknown
@@ -2473,16 +2501,20 @@ end
 function Flow:call(node, want)
   local callee_node = node.left
   local operation = self:operation(callee_node)
-  self.operations[node] = operation
+  self.file.operations[node] = operation
   local special = self.special[operation]
   local result = special and special(self, node, want)
-  if result then return result end
+  if result then
+    self:expr(callee_node) -- Hover shows the function too.
+    return result
+  end
   local receiver, callee
   local receiver_node = callee_node
   local optional = false
   if callee_node.kind == 'OperatorExpr' and (callee_node.op == ':' or callee_node.op == '?.:') then
     receiver_node = callee_node.left
     receiver = self:expr(receiver_node)
+    self:see(receiver_node, receiver)
     if callee_node.op == '?.:' then
       optional = T.has_nil(receiver)
       receiver = T.non_nil(receiver)
@@ -2494,6 +2526,7 @@ function Flow:call(node, want)
     self:see(callee_node, callee)
   else
     callee = self:expr(callee_node)
+    self:see(callee_node, callee)
   end
   if node.op == '?.(' then
     optional = optional or T.has_nil(callee)
@@ -2504,7 +2537,7 @@ function Flow:call(node, want)
   if self:comes_from_any(node) then
     for _, argument in ipairs(node.arguments) do
       local given = strip(argument)
-      if given.kind == 'FunctionExpr' then self.covered[given.body] = true end
+      if given.kind == 'FunctionExpr' then self.file.covered[given.body] = true end
     end
   end
   local arguments, rest, certain = self:arguments(node)
@@ -2684,7 +2717,7 @@ function Flow:matched(fn, arguments)
     return self:received()
   end
   -- The body can give its own thread to any other code, which can then resume it.
-  local own_coroutine = operation == 'coroutine.running' and self.coroutines[self.frame.body]
+  local own_coroutine = operation == 'coroutine.running' and self.file.coroutines[self.frame.body]
   if own_coroutine then table.insert(own_coroutine.sent, { rest = UNKNOWN }) end
   if fn.coroutine then self:send(fn.coroutine, self:types_of(arguments)) end
   if operation == 'coroutine.wrap' and list and list.k == 'fn' then
@@ -2855,7 +2888,7 @@ function Flow:receive(fn, arguments)
     end
   end
   self:effects_of(fn, {}, { fields = {}, calls = {}, unknown = false })
-  for i, fields in pairs(self.given[fn.node] or EMPTY) do
+  for i, fields in pairs(fn.file and fn.file.runs.given[fn.node] or EMPTY) do
     local argument = arguments[i]
     if argument and argument.type and not (fn.method and i == 1) then
       for name, given in pairs(fields) do
@@ -2864,6 +2897,12 @@ function Flow:receive(fn, arguments)
     end
   end
 end
+
+--- A table that starts as `below` and leaves it as it is.
+--- @generic T
+--- @param below table<Node, T>
+--- @return table<Node, T>
+local function layer(below) return setmetatable({}, { __index = below }) end
 
 --- Runs the body of `fn` with parameter `i` as `t`, and returns its errors.
 --- @param fn nvelope.check.Fn
@@ -2883,19 +2922,15 @@ function Flow:try(fn, i, t)
   local tried = T.new(copy) --[[@as nvelope.check.Fn]]
   local file = assert(fn.file)
   local errors = {} --- @type table<string, true>
-  local before = {
-    trial = self.trial,
-    recording = self.recording,
-    effects = self.effects,
-    calls = self.calls,
-    given = self.given,
-    loop_effects = self.loop_effects,
-    loop_writes = self.loop_writes,
+  local trial, recording = self.trial, self.recording
+  local info, shapes, runs = file.info, file.shapes, file.runs
+  file.runs = {
+    effects = layer(runs.effects),
+    calls = layer(runs.calls),
+    given = layer(runs.given),
+    loop_effects = layer(runs.loop_effects),
+    loop_writes = layer(runs.loop_writes),
   }
-  local info, shapes = file.info, file.shapes
-  for _, name in ipairs { 'effects', 'calls', 'given', 'loop_effects', 'loop_writes' } do
-    self[name] = setmetatable({}, { __index = before[name] })
-  end
   file.shapes = {}
   file.info = setmetatable({}, {
     --- @param copies table<Binding, nvelope.check.BindingInfo>
@@ -2917,18 +2952,8 @@ function Flow:try(fn, i, t)
   }
   self.recording = true
   self:run_body(tried, true)
-  file.info, file.shapes = info, shapes
-  for _, name in ipairs {
-    'trial',
-    'recording',
-    'effects',
-    'calls',
-    'given',
-    'loop_effects',
-    'loop_writes',
-  } do
-    self[name] = before[name]
-  end
+  file.info, file.shapes, file.runs = info, shapes, runs
+  self.trial, self.recording = trial, recording
   return errors, tried.rets or {}
 end
 
@@ -2946,8 +2971,9 @@ function Flow:leaves_alone(fn, i, got)
   local to = T.readonly(from, true)
   if param.type and from == to then return true end
   local node = assert(fn.node)
-  local known = self.trials[node] or {}
-  self.trials[node] = known
+  local trials = assert(fn.file).trials
+  local known = trials[node] or {}
+  trials[node] = known
   local key = i .. ':' .. from.id
   if known[key] ~= nil then return known[key] end
   -- A function that calls itself is judged by the rest of its body.
@@ -3251,7 +3277,7 @@ function special.setmetatable(self, node)
   local value = self:expr(target)
   local call = meta.k == 'shape' and meta.fields.__call
   if value.k == 'class' and call and call.type.k == 'fn' then
-    value.decl.called = without_self(call.type)
+    self.file.called[value.decl] = without_self(call.type)
   end
   if value.k ~= 'shape' or not value.open or meta.k ~= 'shape' then return { { value } } end
   local index = meta.fields.__index
@@ -3423,7 +3449,7 @@ end
 --- @return boolean
 function Flow:is_reported(node)
   if self.file.docs.casts[node.stop] then return true end
-  for _, start in ipairs(self.reported[self.file] or EMPTY) do
+  for _, start in ipairs(self.file.reported) do
     if start >= node.start and start <= node.stop then return true end
   end
   return false
@@ -3520,7 +3546,7 @@ function Flow:assign(node, got, value, stated)
     self:know(place, got)
     self:record(binding, got)
     for _, loop in ipairs(self.frame.loops) do
-      local given = assert(self.loop_writes[loop])
+      local given = assert(self.file.runs.loop_writes[loop])
       given[binding] = given[binding] and T.union { given[binding], got } or got
     end
     return
@@ -3535,6 +3561,7 @@ end
 --- @param stated? boolean whether a comment gives the type `got`
 function Flow:assign_field(node, got, value, stated)
   local base = self:need(node.left, self:expr(node.left), 'index')
+  self:see(node.left, base)
   local key = self:key_of(node)
   if type(key) == 'table' then key = self:need(node.right, self:expr(node.right), 'index with') end
   local place = self:place(node)
@@ -3547,7 +3574,7 @@ function Flow:assign_field(node, got, value, stated)
     )
   end
   local now = got
-  if base.k == 'class' or base.k == 'shape' then self.followed[node] = true end
+  if base.k == 'class' or base.k == 'shape' then self.file.followed[node] = true end
   if T.is_readonly(base) then
     self:report(node, 'readonly', 'cannot write to this `%s`', T.show(base))
     return
@@ -3559,7 +3586,7 @@ function Flow:assign_field(node, got, value, stated)
       self:add_entry(base, T.integer, got)
     else
       local certain = base.made_in == self.frame and base.made_at == self.frame.depth
-      self:add_field(base, key, got, certain, stated)
+      self:add_field(base, key, got, certain, stated, node.right)
     end
   elseif base.k ~= 'any' and base.k ~= 'never' and base.k ~= 'table' then
     now = self:assign_declared(node, base, key, got, value, stated)
@@ -3599,14 +3626,14 @@ function Flow:assign_declared(node, base, key, got, value, stated)
   local class = binding and self:info(binding).class
   if class and base.k ~= 'any' and type(key) ~= 'table' then
     local declared = class.decl.declared[key]
-    class.decl.provided[key] = true
+    self:provide(class.decl, key)
     if not declared and self.trial then
-      local known = class.decl.members[key]
+      local known = class.decl.member(key)
       self:note_kept(known and known.type, got)
       return got
     end
     if not declared then
-      class.decl.members[key] = { type = not stated and got.k == 'literal' and T.widen(got) or got }
+      self:add_member(class.decl, key, got, stated, node.right)
       return got
     end
   end
@@ -3641,16 +3668,23 @@ end
 function Flow:block(block)
   local names = self.frame.names
   self.frame.names = setmetatable({}, { __index = names })
+  local has_ended = false
   for _, statement in ipairs(block.body) do
     -- Neovim's stubs start with an error(), so that nobody requires them.
     if self.frame.state.dead and not self.file.own and #self.frame.found == 0 then
       self.frame.state.dead = false
     end
-    if self.frame.state.dead then break end
+    if self.frame.state.dead then
+      -- Someone may still write the rest of a file that does not parse, such as a
+      -- line below a `return`.
+      if #self.file.errors == 0 then break end
+      self.frame.state.dead, has_ended = false, true
+    end
     self:apply_casts(statement)
     local run = statements[statement.kind] --[[@as nvelope.check.Run?]]
     if run then run(self, statement) end
   end
+  if has_ended then self.frame.state.dead = true end
   self.frame.names = names
 end
 
@@ -3725,9 +3759,32 @@ function Flow:class_for(doc, statement)
   local value = values and values[1]
   -- A class comment above a `require` is about the file, not the variable.
   if not class or value and self:call_to(value, 'require') then return nil end
-  self.program:load(class.name)
-  local decl = self.program.classes[class.name]
+  local decl = self.program:declarations(class.name).class
   return decl and T.class(decl, decl.params) or nil
+end
+
+--- Records that the code of the current file assigns a field of a class.
+--- @param decl nvelope.check.ClassDecl
+--- @param name nvelope.check.Key
+function Flow:provide(decl, name)
+  local provided = self.file.provided[decl] or {}
+  self.file.provided[decl] = provided
+  provided[name] = true
+end
+
+--- Adds a field that no comment declares.
+--- @param decl nvelope.check.ClassDecl
+--- @param name nvelope.check.Key
+--- @param t nvelope.check.Type
+--- @param stated? boolean whether a comment gives the type
+--- @param at Node? the name in the code that adds it
+function Flow:add_member(decl, name, t, stated, at)
+  local members = self.file.members[decl] or {}
+  self.file.members[decl] = members
+  members[name] = {
+    type = not stated and t.k == 'literal' and T.widen(t) or t,
+    from = at and self:origin(at),
+  }
 end
 
 --- @param class nvelope.check.Class
@@ -3745,16 +3802,17 @@ function Flow:define_class(class, value)
     self:expr(value)
     return
   end
+  self:see(value, class)
   for _, field in ipairs(value.fields) do
     local name = self:field_name(field)
     local wanted = name ~= nil and class.decl.declared[name] and relate.member(class, name) or nil
     local t, stated = self:field_value(value, field, wanted)
     if field.style == 'named' then self:see(field.key, t) end
-    if name ~= nil then class.decl.provided[name] = true end
+    if name ~= nil then self:provide(class.decl, name) end
     if wanted then
       self:fit(field.value, t, wanted, 'assign-type-mismatch')
     elseif name ~= nil then
-      class.decl.members[name] = { type = not stated and t.k == 'literal' and T.widen(t) or t }
+      self:add_member(class.decl, name, t, stated, field.key)
     end
   end
 end
@@ -4029,8 +4087,9 @@ end
 --- @param leave? fun() what holds when the loop ends by itself
 function Flow:loop(node, enter, leave)
   local frame = self.frame
-  local writes = self.loop_writes[node]
-  self.loop_writes[node] = writes or {}
+  local runs = self.file.runs
+  local writes = runs.loop_writes[node]
+  runs.loop_writes[node] = writes or {}
   for _, binding in ipairs(assert(self.file.writes_in[node])) do
     local info = frame.visible[binding]
     if info then
@@ -4047,7 +4106,7 @@ function Flow:loop(node, enter, leave)
   local before = frame.state:copy()
   local effects, calls_before = frame.effects, #frame.calls.list
   frame.effects = { fields = {}, calls = {}, unknown = false }
-  local known = self.loop_effects[node]
+  local known = runs.loop_effects[node]
   if known then
     before:forget_fields(not known.unknown and known.fields or nil, relate.is_sub)
     if known.shrinks then before:forget_items() end
@@ -4094,7 +4153,7 @@ function Flow:keep_effects(node, outer, calls_before)
   outer.unknown = outer.unknown or inner.unknown
   outer.shrinks = outer.shrinks or inner.shrinks
   self.frame.effects = outer
-  self.loop_effects[node] = total
+  self.file.runs.loop_effects[node] = total
 end
 
 function statements.WhileStmt(self, node)
@@ -4263,7 +4322,6 @@ function statements.GotoStmt(self) self.frame.state.dead = true end
 --- @param quiet boolean
 --- @param bodies boolean whether to check the functions too
 function Flow:run_file(file, quiet, bodies)
-  local chunk = self.program:chunk(file)
   local outer_file, outer_frame = self.file, self.frame
   if not file.state then file.state = 'running' end
   self.file = file
@@ -4287,7 +4345,7 @@ function Flow:run_file(file, quiet, bodies)
   if quiet then self.quiet = self.quiet + 1 end
   local recording = self.recording
   self.recording = bodies
-  self:block(chunk.body)
+  self:block(file.chunk.body)
   local found = self.frame.found
   if #found > 0 then file.exports = { T.at(found, 1) } end
   file.state = 'ready'
@@ -4297,29 +4355,47 @@ function Flow:run_file(file, quiet, bodies)
   self.file, self.frame = outer_file, outer_frame
 end
 
---- @param program nvelope.check.Program
---- @return nvelope.check.Flow
-function Flow.new(program)
-  local self = setmetatable({
-    program = program,
-    findings = {},
-    seen = {},
-    reported = {},
-    covered = {},
-    quiet = 0,
-    nesting = 0,
-    effects = {},
-    calls = {},
-    coroutines = {},
-    operations = {},
-    given = {},
-    trials = {},
-    loop_effects = {},
-    reads = {},
-    followed = {},
-    loop_writes = {},
-    assigning = {},
-  } --[[@as nvelope.check.Flow]], Flow)
+--- Runs `fn` as if nothing else were running, because what a file gives others may
+--- not depend on which of them asks first.
+--- @param fn fun()
+function Flow:alone(fn)
+  local file, frame, trial = self.file, self.frame, self.trial
+  local recording, lenient = self.recording, self.lenient
+  local quiet, nesting, assigning = self.quiet, self.nesting, self.assigning
+  self.trial, self.recording, self.lenient = nil, nil, nil
+  self.quiet, self.nesting, self.assigning = 0, 0, {}
+  fn()
+  self.file, self.frame, self.trial = file, frame, trial
+  self.recording, self.lenient = recording, lenient
+  self.quiet, self.nesting, self.assigning = quiet, nesting, assigning
+end
+
+--- Finds out what a source gives others: what it returns, and the fields that it
+--- adds to classes.
+--- @param file nvelope.check.File
+function Flow:learn(file)
+  if file.state then return end
+  self.program.signals:within(file.signal, function()
+    self:alone(function() self:run_file(file, true, file.own) end)
+  end)
+end
+
+--- Finds what to report in a file of the project.
+--- @param file nvelope.check.File
+function Flow:check_file(file)
+  self:learn(file)
+  if file.is_checked then return end
+  file.is_checked = true
+  -- What the first run read may have had less exact types.
+  file.reads = {}
+  self.program.signals:within(file.signal, function()
+    self:alone(function() self:run_file(file, false, true) end)
+  end)
+end
+
+--- Makes this the check that questions about types go to.
+function Flow:attach()
+  local program = self.program
   relate.hooks.namespace = function(path, key)
     -- A field of `_G` is the global itself.
     local global = type(key) == 'string'
@@ -4334,40 +4410,65 @@ function Flow.new(program)
     if found and found == class then return T.namespace(path) end
     return found, indexed
   end
+  relate.hooks.added = function(shape) return self.file and self.file.added[shape] end
+  relate.hooks.origins = function(path) return program:origins(path) end
+  relate.hooks.type_origins = function(name, field) return program:type_origins(name, field) end
+  relate.hooks.names = function(path, out)
+    for _, child in ipairs(program:listed('children', path)) do
+      out[child:sub(#path + 2)] = true
+    end
+    local class = program:declared(path, {})
+    if class and T.force(class).k ~= 'namespace' then relate.names(class, out) end
+  end
   relate.hooks.rets = function(fn) return self:returns(fn) end
-  program.run = function(file) self:run_file(file, true, false) end
+  program.learn = function(file) self:learn(file) end
   program.static = function(node)
     local value = constant(node)
     if value ~= nil then return T.literal(value) end
     return ANY
   end
+end
+
+--- @param program nvelope.check.Program
+--- @return nvelope.check.Flow
+function Flow.new(program)
+  local self = setmetatable({
+    program = program,
+    quiet = 0,
+    nesting = 0,
+    assigning = {},
+  } --[[@as nvelope.check.Flow]], Flow)
+  program.flow = self
+  self:attach()
   return self
 end
 
---- Runs the project's own sources twice: the first pass learns what each variable
---- and table holds, and the second one reports.
+--- Checks one source of the project that is not checked yet. A caller that also has
+--- other work can do it between two of these calls.
 --- @param program nvelope.check.Program
---- @param paths string[] below the program's root
---- @param hovered? string the only one of `paths` to run, for `Flow.names`
+--- @return boolean is_done whether there was none left
+function Flow.check_next(program)
+  local flow = program.flow or Flow.new(program)
+  for _, path in ipairs(program:own().paths) do
+    local file = program:file(path)
+    if not file.is_checked and #file.errors == 0 then
+      flow:check_file(file)
+      return false
+    end
+  end
+  return true
+end
+
+--- Checks the project's own sources, or only what changed since the last time.
+--- @param program nvelope.check.Program
 --- @return nvelope.check.Flow flow
---- @return nvelope.check.File[] own those that it ran
-function Flow.check(program, paths, hovered)
-  local flow, own = Flow.new(program), {}
-  for i, path in ipairs(paths) do
-    own[i] = program:file(vim.fs.joinpath(program.root, path))
-    own[i].own = true
-  end
-  if hovered then
-    local file = program:file(vim.fs.joinpath(program.root, hovered))
-    file.is_hovered = true
-    own, flow.names = { file }, {}
-  end
-  for _, file in ipairs(own) do
-    flow:run_file(file, true, true)
-  end
-  flow.reads = {}
-  for _, file in ipairs(own) do
-    if #file.errors == 0 or hovered then flow:run_file(file, false, true) end
+--- @return nvelope.check.File[] own
+function Flow.check(program)
+  local flow, own = program.flow or Flow.new(program), {}
+  for i, path in ipairs(program:own().paths) do
+    local file = program:file(path)
+    own[i] = file
+    if #file.errors == 0 then flow:check_file(file) end
   end
   return flow, own
 end

@@ -314,17 +314,32 @@ deletes `nvelope.local.json` when it has no other link.
   type of the value, so that every alias counts. `package.loaded['ffi'] = nil` there declares a module
   without a source, and a class with the name of a global table, such as
   `vim.fn`, says what else the table holds. `check/conventions.lua` holds how
-  Neovim finds and calls a plugin's files. Each own file runs
-  twice: the first run reports nothing, and learns the variables and tables
-  that later code fills in. The run also records what each body calls, which
+  Neovim finds and calls a plugin's files. `check/pull-signal.lua` holds every fact that
+  an edit can change. A signal records which signals it reads. After an edit it
+  computes again only when something asks for it, and only if one that it read has
+  another value. The rules of the signals are in `check/program.lua`, and only the
+  text of a file, a list of files, and whether a path exists come from
+  outside. So read such a fact with `signals:get`, or a method that does, and do not
+  keep it in a field of `Program` or `Flow`. What a check learns about a file goes
+  in its `File`, also what it learns about each node. A `File` is made anew after a
+  change, so nothing has to be cleared. A file never changes what another file made. Each own
+  file runs twice: the first run (`Flow:learn`) reports nothing, and learns the
+  variables and tables that later code fills in. The second one
+  (`Flow:check_file`) reports. The run also records what each body calls, which
   says whether the function suspends its coroutine. In the `check` specs, a
   `-- expect: <code>` comment names what its line must report.
-- **`lua/nvelope/lsp.lua`** - `lsp`: the language server. It holds the text of the
-  open files and speaks the protocol, and it never runs the checker itself. The
-  checker keeps every type and file for the life of its process (60 to 130 MB a
-  run), so `lsp/worker.lua` runs one check in a child `nvl lsp --worker` and
-  exits: the whole project for diagnostics, or one file for hover.
-  `check/hover.lua` turns what `Flow:see` recorded about each name into Markdown.
+- **`lua/nvelope/lsp.lua`** - `lsp`: the language server. It speaks the protocol,
+  and it is one process: the text of the open files and one `Program` answer every
+  question. Hover answers at once. A check of the whole project goes one file at a
+  time (`check.check_next`), and the server reads its messages in between.
+  `check/complete.lua` finds the names that fit at the cursor. It relies on the
+  parser, which reports a missing token and puts an empty one in its place
+  (`Parser:expect`), so the tree keeps what is written so far.
+  `check/hover.lua` turns what `Flow:see` recorded about each name into Markdown,
+  and `check/signature.lua` does the same for the call around the cursor.
+  `check/definition.lua` finds where a name is defined: a field that code adds
+  records its place (`ShapeField.from`), and the others are looked up in the sources.
+  `check/highlight.lua` compares those places to find the uses of one field.
   Only protocol messages may go to stdout. `.nvim.lua` starts this server in the
   checkout.
 - **`lua/nvelope/scripts.lua`** - `nvl run`: runs the shell commands under

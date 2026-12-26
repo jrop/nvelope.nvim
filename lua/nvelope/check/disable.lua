@@ -12,7 +12,9 @@ local M = {}
 --- @field stop integer
 --- @field action string
 --- @field codes { name: string, start: integer, stop: integer }[] empty for all codes
---- @field used table<string, true> the codes of the findings that it turned off
+
+--- The codes of the findings that each comment turned off, by where the comment starts.
+--- @alias nvelope.check.Uses table<integer, table<string, true>>
 
 local ACTIONS = {
   ['disable'] = true,
@@ -46,7 +48,6 @@ function M.read(src, comments)
         stop = comment.stop,
         action = action,
         codes = codes,
-        used = {},
       }
     end
   end
@@ -88,11 +89,14 @@ end
 --- @param comments nvelope.check.Disable[]
 --- @param line integer
 --- @param code string
+--- @param uses nvelope.check.Uses gets the use
 --- @return boolean
-function M.hides(comments, line, code)
+function M.hides(comments, line, code, uses)
   local comment = M.find(comments, line, code)
-  if comment then comment.used[code] = true end
-  return comment ~= nil
+  if not comment then return false end
+  local used = uses[comment.start] or {}
+  uses[comment.start], used[code] = used, true
+  return true
 end
 
 --- Whether an `enable` comment follows a `disable` that it ends.
@@ -117,9 +121,10 @@ end
 --- @param src string
 --- @param comment nvelope.check.Disable
 --- @param earlier nvelope.check.Disable[]
+--- @param used table<string, true>
 --- @return string? message nil when the comment has an effect
 --- @return Edit[]? fix
-local function problem(src, comment, earlier)
+local function problem(src, comment, earlier, used)
   if not ACTIONS[comment.action] then
     return ('`%s` is not an action of @diagnostic'):format(comment.action)
   end
@@ -128,14 +133,14 @@ local function problem(src, comment, earlier)
   local removal = docs.without_comment(src, comment)
   local first, last = comment.codes[1], comment.codes[#comment.codes]
   if not first or not last then
-    local is_used = next(comment.used) ~= nil
+    local is_used = next(used) ~= nil
     if is_enable then is_used = ends_disable(earlier) end
     if is_used then return nil end
     return ('this comment turns %s nothing'):format(verb), { removal }
   end
   local kept, unused = {}, {}
   for _, code in ipairs(comment.codes) do
-    local is_used = comment.used[code.name] or is_enable and ends_disable(earlier, code.name)
+    local is_used = used[code.name] or is_enable and ends_disable(earlier, code.name)
     table.insert(is_used and kept or unused, code.name)
   end
   if #unused == 0 then return nil end
@@ -150,8 +155,9 @@ end
 --- @param path string
 --- @param src string
 --- @param comments nvelope.check.Disable[]
+--- @param uses nvelope.check.Uses
 --- @return nvelope.Finding[]
-function M.unused(path, src, comments)
+function M.unused(path, src, comments, uses)
   local out = {} --- @type nvelope.Finding[]
   -- A comment can turn off what is said about a later one, which makes it used.
   -- So the last comment goes first.
@@ -160,8 +166,13 @@ function M.unused(path, src, comments)
     local others = vim.list_slice(comments)
     table.remove(others, i)
     local names_itself = #comment.codes > 0 and names(comment, 'unused-disable')
-    local message, fix = problem(src, comment, vim.list_slice(comments, 1, i - 1))
-    if message and not names_itself and not M.hides(others, comment.line, 'unused-disable') then
+    local message, fix =
+      problem(src, comment, vim.list_slice(comments, 1, i - 1), uses[comment.start] or {})
+    if
+      message
+      and not names_itself
+      and not M.hides(others, comment.line, 'unused-disable', uses)
+    then
       out[#out + 1] = new_finding(path, comment, 'unused-disable', message, fix)
     end
   end

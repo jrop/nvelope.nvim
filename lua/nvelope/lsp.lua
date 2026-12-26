@@ -1,7 +1,15 @@
---- `nvl lsp`: a language server on stdin and stdout. It keeps the text of the
---- open files, and starts a worker process for each check. The checker never
---- drops a type or rereads a file, so a worker does one check and exits.
+--- `nvl lsp`: a language server on stdin and stdout. It keeps the text of the open
+--- files, and one `Program` that answers every question about them. A check of the
+--- whole project goes file by file, and the server reads its messages in between.
+local check = require 'nvelope.check'
+local complete = require 'nvelope.check.complete'
+local definition = require 'nvelope.check.definition'
 local files = require 'nvelope.files'
+local globals = require 'nvelope.check.globals'
+local highlight = require 'nvelope.check.highlight'
+local hover = require 'nvelope.check.hover'
+local nvim = require 'nvelope.nvim'
+local signature = require 'nvelope.check.signature'
 local types = require 'nvelope.checks'
 
 --- A request when it has an `id`, else a notification.
@@ -26,17 +34,6 @@ local types = require 'nvelope.checks'
 --- @field position? nvelope.lsp.Position
 --- @field contentChanges? { text: string }[] each with the whole text
 
---- A hover request that waits for a worker.
---- @class nvelope.lsp.Question
---- @field id string|integer
---- @field path string
---- @field at integer the byte of the text that it is about
-
---- What a worker has to do.
---- @class nvelope.lsp.Job
---- @field buffers table<string, string> the text of each open file, by its path below the root
---- @field path? string the file to say what its names hold, or nil to check the project
-
 --- @class nvelope.lsp.Position
 --- @field line integer from 0
 --- @field character integer from 0, in UTF-16 units
@@ -48,19 +45,23 @@ local types = require 'nvelope.checks'
 --- @field source string
 --- @field message string
 
---- How long nobody has to type before a worker reads the new text.
-local PAUSE_MS = 500
+--- How long nobody has to type before the server reads the new text.
+local PAUSE_MS = 200
 
 local METHOD_NOT_FOUND, REQUEST_FAILED = -32601, -32803
+local ERROR, WARNING = 1, 2
+
+--- The numbers of LSP's `CompletionItemKind`.
+local ITEM_KINDS = { method = 2, ['function'] = 3, field = 5, variable = 6, module = 9 }
 
 --- @class nvelope.lsp.Server
---- @field script string the file of this copy of nvl
 --- @field root string
---- @field buffers table<string, string>
---- @field workers table<string, vim.SystemObj> the running ones, by what they are for
---- @field names table<string, nvelope.check.Hover[]> what the names of a file hold, until something changes it
---- @field reading? string the file whose names a worker reads now
---- @field questions nvelope.lsp.Question[] about the file that a worker reads, or will read after a pause
+--- @field buffers table<string, string> the text of each open file, by its path below the root
+--- @field program? nvelope.check.Program what it knows about the project
+--- @field is_stale boolean whether the project may have changed since `program` last looked
+--- @field to_read? string a file to read before something asks about it
+--- @field is_checking boolean whether a check of the whole project goes on
+--- @field is_working boolean whether `Server:work` runs soon
 --- @field edits integer how many texts came in, which says whether someone still types
 --- @field shown table<string, true> the files that the client shows diagnostics of
 --- @field is_shut_down boolean
@@ -117,98 +118,125 @@ local function listen(handle, on_end)
 end
 
 --------------------------------------------------------------------------------
--- Workers
+-- Questions about the project
 --------------------------------------------------------------------------------
 
---- Starts a worker, and stops the one that did the same with an older text.
---- @param purpose string
---- @param job nvelope.lsp.Job
---- @param done fun(result: unknown) gets nil when the worker fails
-function Server:work(purpose, job, done)
-  self:stop(purpose)
-  local command =
-    { vim.v.progpath, '--clean', '-l', self.script, '-C', self.root, 'lsp', '--worker' }
-  local worker --- @type vim.SystemObj
-  --- @param result vim.SystemCompleted
-  local function finish(result)
-    if self.workers[purpose] ~= worker then return end
-    self.workers[purpose] = nil
-    if result.code == 0 then return done(vim.mpack.decode(assert(result.stdout))) end
-    notify('window/logMessage', { type = 1, message = 'nvl: ' .. (result.stderr or '') })
-    done(nil)
+--- The place of a byte as LSP counts it: from 0, and in UTF-16 units.
+--- @param lines string[]
+--- @param line integer
+--- @param byte integer how many bytes of the line come before it
+--- @return nvelope.lsp.Position
+local function position(lines, line, byte)
+  local before = (lines[line] or ''):sub(1, byte)
+  return { line = line - 1, character = vim.fn.strutf16len(before) }
+end
+
+--- @param finding nvelope.Finding
+--- @param lines string[]
+--- @return nvelope.lsp.Diagnostic
+local function diagnostic(finding, lines)
+  local before = finding.column - 1
+  return {
+    range = {
+      start = position(lines, finding.line, before),
+      -- What goes on below its first line would underline a whole function.
+      ['end'] = position(lines, finding.line, before + finding.width),
+    },
+    severity = check.is_warning(finding) and WARNING or ERROR,
+    code = finding.code,
+    source = 'nvl',
+    message = finding.message,
+  }
+end
+
+--- Asks the program about the project as it is now.
+--- @generic T
+--- @param question fun(program: nvelope.check.Program): T
+--- @return T
+function Server:ask(question)
+  local ok, result = pcall(function()
+    local program = self.program or check.open(self.root)
+    self.program = program
+    if self.is_stale then program:hold(self.buffers) end
+    self.is_stale = false
+    return question(program)
+  end)
+  if ok then return result end
+  -- An error leaves signals that are half computed.
+  self.program, self.is_stale = nil, true
+  error(result, 0)
+end
+
+--- Does one piece of the work that no request waits for: it reads the file that
+--- someone types in, or it checks one file of the project.
+function Server:work()
+  local path = self.to_read
+  if path then
+    self.to_read = nil
+    if self.buffers[path] then self:ask(function(program) hover.read(program, path) end) end
+  elseif self:ask(check.check_next) then
+    self.is_checking = false
+    self:show(self:ask(check.recheck))
   end
-  worker = vim.system(command, { stdin = vim.mpack.encode(job) }, vim.schedule_wrap(finish))
-  self.workers[purpose] = worker
 end
 
---- @param purpose string
-function Server:stop(purpose)
-  local worker = self.workers[purpose]
-  self.workers[purpose] = nil
-  if worker then worker:kill 'sigkill' end
+--- Calls `Server:work` until nothing is left. Messages that came in go first.
+function Server:work_soon()
+  if self.is_working or not self.to_read and not self.is_checking then return end
+  self.is_working = true
+  -- A timer lets the event loop read stdin, which `vim.schedule` alone does not.
+  vim.defer_fn(function()
+    self.is_working = false
+    local ok, err = pcall(self.work, self)
+    if not ok then
+      self.is_checking = false
+      notify('window/logMessage', { type = 1, message = 'nvl: ' .. tostring(err) })
+    end
+    self:work_soon()
+  end, 1)
 end
 
---- Checks the whole project, and shows what it finds in each file.
+--- Checks the whole project.
 function Server:check()
-  self:work('check', { buffers = self.buffers }, function(result)
-    if not result then return end
-    local found = result --[[@as table<string, nvelope.lsp.Diagnostic[]>]]
-    for path in pairs(self.shown) do
-      found[path] = found[path] or {}
-    end
-    self.shown = {}
-    for path, diagnostics in pairs(found) do
-      if #diagnostics > 0 then self.shown[path] = true end
-      --- @type string
-      local uri = vim.uri_from_fname(vim.fs.joinpath(self.root, path))
-      notify('textDocument/publishDiagnostics', { uri = uri, diagnostics = diagnostics })
-    end
-  end)
+  self.is_stale, self.is_checking = true, true
+  self:work_soon()
 end
 
---- Answers each hover request that waits.
-function Server:answer()
-  local questions = self.questions
-  self.questions = {}
-  for _, question in ipairs(questions) do
-    local best --- @type nvelope.check.Hover?
-    for _, name in ipairs(self.names[question.path] or {}) do
-      local holds = name.start <= question.at and question.at <= name.stop
-      -- The smallest name wins, such as `box` in `box.name`.
-      if holds and (not best or name.stop - name.start < best.stop - best.start) then
-        best = name
-      end
+--- @param findings nvelope.Finding[]
+function Server:show(findings)
+  local found = {} --- @type table<string, nvelope.lsp.Diagnostic[]>
+  local lines = {} --- @type table<string, string[]>
+  for path in pairs(self.shown) do
+    found[path] = {}
+  end
+  self.shown = {}
+  for _, finding in ipairs(findings) do
+    local path = finding.path
+    if not lines[path] then
+      local text = self.buffers[path] or assert(files.read(vim.fs.joinpath(self.root, path)))
+      found[path], lines[path] = {}, vim.split(text, '\n')
+      self.shown[path] = true
     end
-    local contents = best and { kind = 'markdown', value = best.text }
-    send { id = question.id, result = contents and { contents = contents } or vim.NIL }
+    table.insert(assert(found[path]), diagnostic(finding, assert(lines[path])))
+  end
+  for path, diagnostics in pairs(found) do
+    --- @type string
+    local uri = vim.uri_from_fname(vim.fs.joinpath(self.root, path))
+    notify('textDocument/publishDiagnostics', { uri = uri, diagnostics = diagnostics })
   end
 end
 
---- Finds what the names of an open file hold. One worker at a time does this,
---- so an editor that opens many files at once does not start one for each.
+--- Reads a file whose text is new once nobody types, so that hover does not have
+--- to wait for a large one.
 --- @param path string
-function Server:read_names(path)
-  self.reading = path
-  self:work('hover', { path = path, buffers = self.buffers }, function(result)
-    self.reading = nil
-    self.names[path] = result --[[@as nvelope.check.Hover[]?]]
-    self:answer()
-  end)
-end
-
---- Reads the names of a file whose text is new, once nobody types.
---- @param path string
-function Server:read_names_soon(path)
-  self.names[path], self.reading = nil, nil
-  self:stop 'hover'
-  -- What a waiting request is about may have moved.
-  self:answer()
+function Server:read_soon(path)
+  self.is_stale = true
   self.edits = self.edits + 1
   local edit = self.edits
   vim.defer_fn(function()
-    local is_wanted = self.edits == edit and self.buffers[path] and not self.names[path]
-    -- A hover that waits goes first, and may be about another file.
-    if is_wanted and not self.reading then self:read_names(path) end
+    if self.edits ~= edit then return end
+    self.to_read = path
+    self:work_soon()
   end, PAUSE_MS)
 end
 
@@ -245,6 +273,103 @@ function Server:document(message)
   return params, self:path_of(params.textDocument.uri)
 end
 
+--- @class nvelope.lsp.CompletionItem
+--- @field label string
+--- @field kind integer
+--- @field sortText string keeps the order of the answer
+--- @field detail string
+--- @field documentation? { kind: string, value: string }
+
+--- @param found nvelope.check.Completion
+--- @param place integer
+--- @return nvelope.lsp.CompletionItem
+local function completion_item(found, place)
+  return {
+    label = found.name,
+    kind = ITEM_KINDS[found.kind],
+    sortText = ('%05d'):format(place),
+    detail = found.detail,
+    documentation = found.text ~= '' and { kind = 'markdown', value = found.text } or nil,
+  }
+end
+
+--- The protocol's numbers for a place that reads a name, and for one that writes it.
+local HIGHLIGHT_READ, HIGHLIGHT_WRITE = 2, 3
+
+--- The place that a request asks about.
+--- @param message nvelope.lsp.Message
+--- @return string? path nil when the file is not open
+--- @return integer? at the byte after the cursor
+function Server:cursor(message)
+  local params, path = self:document(message)
+  local text, position = path and self.buffers[path], params.position
+  if not text or not position then return nil end
+  return path, byte_at(text, position.line, position.character)
+end
+
+--- @class nvelope.lsp.Signature
+--- @field label string
+--- @field documentation? { kind: string, value: string }
+--- @field parameters { label: [integer, integer] }[]
+
+--- @param found nvelope.check.SignatureHelp
+--- @return { signatures: nvelope.lsp.Signature[], activeSignature: integer, activeParameter: integer }
+local function signature_help(found)
+  local signatures = {} --- @type nvelope.lsp.Signature[]
+  for i, one in ipairs(found.signatures) do
+    local parameters = {} --- @type { label: [integer, integer] }[]
+    local start = #one.before
+    -- The client highlights the first parameter for a place that the list does not
+    -- have, so a call with too many arguments gets no list.
+    for j, param in ipairs(found.argument <= #one.params and one.params or {}) do
+      local stop = start + #param
+      parameters[j] = {
+        label = {
+          vim.fn.strutf16len(one.label:sub(1, start)),
+          vim.fn.strutf16len(one.label:sub(1, stop)),
+        },
+      }
+      start = stop + #', '
+    end
+    signatures[i] = {
+      label = one.label,
+      documentation = one.text ~= '' and { kind = 'markdown', value = one.text } or nil,
+      parameters = parameters,
+    }
+  end
+  return {
+    signatures = signatures,
+    activeSignature = found.best - 1,
+    activeParameter = found.argument - 1,
+  }
+end
+
+--- The file to open for a source. The checker carries its description of Lua inside
+--- it, so the editor gets a copy in the cache.
+--- @param path string
+--- @return string
+local function file_of(path)
+  local carried = globals.std_sources[path]
+  if not carried then return path end
+  local dir = vim.fs.joinpath(vim.fs.dirname(nvim.cache_dir()), 'lsp')
+  local file = vim.fs.joinpath(dir, path:gsub('[<>]', '') .. '.lua')
+  if files.read(file) ~= carried then
+    files.make_dir(dir)
+    files.write(file, carried)
+  end
+  return file
+end
+
+--- @param origin nvelope.check.Origin
+--- @param text string the source that it is in
+--- @return { uri: string, range: { start: nvelope.lsp.Position, end: nvelope.lsp.Position } }
+local function location(origin, text)
+  local at = position(vim.split(text, '\n'), origin.line, origin.column - 1)
+  --- @type string
+  local uri = vim.uri_from_fname(file_of(origin.path))
+  return { uri = uri, range = { start = at, ['end'] = at } }
+end
+
 --- @type table<string, fun(self: nvelope.lsp.Server, message: nvelope.lsp.Message)>
 local NOTIFICATIONS = {
   initialized = function(self) self:check() end,
@@ -252,7 +377,7 @@ local NOTIFICATIONS = {
     local params, path = self:document(message)
     if not path then return end
     self.buffers[path] = params.textDocument.text
-    self:read_names_soon(path)
+    self:read_soon(path)
   end,
   ['textDocument/didChange'] = function(self, message)
     local params, path = self:document(message)
@@ -260,64 +385,99 @@ local NOTIFICATIONS = {
     local last = changes[#changes]
     if not path or not last then return end
     self.buffers[path] = last.text
-    self:read_names_soon(path)
+    self:read_soon(path)
   end,
-  ['textDocument/didSave'] = function(self, message)
-    local _, path = self:document(message)
-    -- The other files may use what this one changed.
-    self.names = { [path or ''] = self.names[path] }
-    if self.reading then self:read_names(self.reading) end
-    self:check()
-  end,
+  ['textDocument/didSave'] = function(self) self:check() end,
   ['textDocument/didClose'] = function(self, message)
     local _, path = self:document(message)
-    if path then
-      self.buffers[path], self.names[path] = nil, nil
-    end
+    if not path then return end
+    self.buffers[path], self.is_stale = nil, true
   end,
   exit = function(self) self:exit() end,
 }
 
---- Each one sends its own answer, because hover may have to wait for a worker.
---- @type table<string, fun(self: nvelope.lsp.Server, message: nvelope.lsp.Message)>
+--- Each one returns what it answers.
+--- @type table<string, fun(self: nvelope.lsp.Server, message: nvelope.lsp.Message): unknown>
 local REQUESTS = {
   initialize = function(self, message)
     local params = types.check(message.params, 'nvelope.lsp.InitializeParams', 'params')
     local folder = (params.workspaceFolders or {})[1]
     local uri = folder and folder.uri or params.rootUri
     if uri then self.root = vim.fs.normalize(vim.uri_to_fname(uri)) end
-    local result = {
+    return {
       serverInfo = { name = 'nvl' },
       capabilities = {
         textDocumentSync = { openClose = true, change = 1, save = true },
         hoverProvider = true,
+        definitionProvider = true,
+        documentHighlightProvider = true,
+        completionProvider = { triggerCharacters = { '.', ':' } },
+        signatureHelpProvider = { triggerCharacters = { '(', ',' } },
       },
     }
-    send { id = message.id, result = result }
   end,
-  shutdown = function(self, message)
+  shutdown = function(self)
     self.is_shut_down = true
-    send { id = message.id, result = vim.NIL }
+    return nil
   end,
   ['textDocument/hover'] = function(self, message)
-    local params, path = self:document(message)
-    local text, position = path and self.buffers[path], params.position
-    if not path or not text or not position then
-      return send { id = message.id, result = vim.NIL }
+    local path, at = self:cursor(message)
+    if not path or not at then return nil end
+    local value = self:ask(function(program) return hover.at(program, path, at) end)
+    return value and { contents = { kind = 'markdown', value = value } }
+  end,
+  ['textDocument/completion'] = function(self, message)
+    local path, at = self:cursor(message)
+    if not path or not at then return nil end
+    local found = self:ask(function(program) return complete.at(program, path, at) end)
+    local items = {} --- @type nvelope.lsp.CompletionItem[]
+    for i, completion in ipairs(found) do
+      items[i] = completion_item(completion, i)
     end
-    local at = byte_at(text, position.line, position.character)
-    table.insert(self.questions, { id = assert(message.id), path = path, at = at })
-    if self.names[path] then return self:answer() end
-    if self.reading ~= path then self:read_names(path) end
+    return items
+  end,
+  ['textDocument/definition'] = function(self, message)
+    local path, at = self:cursor(message)
+    if not path or not at then return nil end
+    return self:ask(function(program)
+      return vim.tbl_map(
+        --- @param origin nvelope.check.Origin
+        function(origin) return location(origin, program:text(origin.path)) end,
+        definition.at(program, path, at)
+      )
+    end)
+  end,
+  ['textDocument/documentHighlight'] = function(self, message)
+    local path, at = self:cursor(message)
+    local text = path and self.buffers[path]
+    if not path or not at or not text then return nil end
+    local found = self:ask(function(program) return highlight.at(program, path, at) end)
+    local lines = vim.split(text, '\n')
+    return vim.tbl_map(
+      --- @param one nvelope.check.Highlight
+      function(one)
+        local node = one.node
+        local first = node.column - 1
+        return {
+          range = {
+            start = position(lines, node.line, first),
+            ['end'] = position(lines, node.line, first + #node.name.text),
+          },
+          kind = one.is_write and HIGHLIGHT_WRITE or HIGHLIGHT_READ,
+        }
+      end,
+      found
+    )
+  end,
+  ['textDocument/signatureHelp'] = function(self, message)
+    local path, at = self:cursor(message)
+    if not path or not at then return nil end
+    local found = self:ask(function(program) return signature.at(program, path, at) end)
+    return found and signature_help(found)
   end,
 }
 
-function Server:exit()
-  for purpose in pairs(self.workers) do
-    self:stop(purpose)
-  end
-  os.exit(self.is_shut_down and 0 or 1)
-end
+function Server:exit() os.exit(self.is_shut_down and 0 or 1) end
 
 --- @param message nvelope.lsp.Message
 function Server:handle(message)
@@ -333,23 +493,23 @@ function Server:handle(message)
     local err = { code = METHOD_NOT_FOUND, message = 'nvl does not support ' .. method }
     return send { id = id, error = err }
   end
-  local ok, err = pcall(answer, self, message)
-  if not ok then send { id = id, error = { code = REQUEST_FAILED, message = tostring(err) } } end
+  local ok, result = pcall(answer, self, message)
+  if ok then return send { id = id, result = result == nil and vim.NIL or result } end
+  send { id = id, error = { code = REQUEST_FAILED, message = tostring(result) } }
 end
 
 local M = {}
 
 --- Serves one client until it leaves.
---- @param script string the absolute path of this copy of nvl
-function M.run(script)
+function M.run()
+  jit.off() -- It makes a check slower, as in `nvelope.check`.
   --- @type nvelope.lsp.Server
   local server = setmetatable({
-    script = script,
     root = vim.fs.normalize((assert(vim.uv.cwd()))),
     buffers = {},
-    workers = {},
-    names = {},
-    questions = {},
+    is_stale = true,
+    is_checking = false,
+    is_working = false,
     edits = 0,
     shown = {},
     is_shut_down = false,

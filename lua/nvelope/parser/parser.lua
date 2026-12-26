@@ -1,6 +1,8 @@
 local Lexer = require 'nvelope.parser.lexer'
-local TokenKind = require('nvelope.parser.token').TokenKind
 local ast = require 'nvelope.parser.ast'
+local token_module = require 'nvelope.parser.token'
+
+local Token, TokenKind = token_module.Token, token_module.TokenKind
 
 ---A recursive-descent parser for LuaJIT plus its nightly extensions. Statements
 ---and expressions share one lexer and one diagnostic list, so every method sees
@@ -80,10 +82,13 @@ local function fail(token, message)
   error(setmetatable({ token = token, message = message }, ParseError), 0)
 end
 
+---Record an error. Only the first one at a token counts, because the others
+---follow from it: in `print(foo.` the name and the `)` are missing at one place.
 ---@param token Token
 ---@param message string
 ---@return nil
 function Parser:report(token, message)
+  if self:is_stuck_at(token) then return end
   self.errors[#self.errors + 1] = {
     start = token.start,
     stop = token.stop,
@@ -95,17 +100,36 @@ function Parser:report(token, message)
   }
 end
 
+---Whether the last error is about `token`.
+---@param token Token
+---@return boolean
+function Parser:is_stuck_at(token)
+  local last = self.errors[#self.errors]
+  return last ~= nil and last.start == token.start
+end
+
+---Whether the next token is on a later line than the last one.
+---@return boolean
+function Parser:is_at_line_end()
+  local last = self.lexer.last_token
+  return last ~= nil and self:peek().line > last.end_line
+end
+
 ---Skip tokens until the enclosing block ends or a statement starts on a later
----line than the error. The first token is always skipped, which guarantees
----progress when the error points at a token recovery would otherwise stop on.
----@param line integer
+---line than the error. The first token is skipped when the statement read none,
+---which guarantees progress.
+---@param first Token the first token of the statement with the error
 ---@return nil
-function Parser:synchronize(line)
-  if BLOCK_TERMINATORS[self:peek().kind] then return end
+function Parser:synchronize(first)
+  local token = self:peek()
+  if BLOCK_TERMINATORS[token.kind] then return end
+  local has_read = token.start > first.start
+  if has_read and self:is_at_line_end() and STATEMENT_STARTERS[token.kind] then return end
+  local line = token.line
   self:next()
 
   while true do
-    local token = self:peek()
+    token = self:peek()
     if BLOCK_TERMINATORS[token.kind] then return end
     if token.line > line and STATEMENT_STARTERS[token.kind] then return end
     self:next()
@@ -113,21 +137,23 @@ function Parser:synchronize(line)
 end
 
 ---Parse one statement. A syntax error is recorded instead of raised, and
----parsing resumes at the next plausible statement, so this returns nil for a
----statement lost to an error.
+---parsing resumes at the next plausible statement. The result is nil for a
+---statement of which nothing could be kept.
 ---@return Statement?
+---@return boolean? is_broken whether parsing stopped at an error
 function Parser:statement_or_recover()
   local semicolon = self:accept(TokenKind.Semicolon)
   if semicolon then return ast.EmptyStmt { semicolon = semicolon } end
 
+  local first = self:peek()
   local ok, result = pcall(self.statement, self)
-  if ok then return result end
-  if getmetatable(result) ~= ParseError then error(result, 0) end
-
-  local parse_error = result
-  self:report(parse_error.token, parse_error.message)
-  self:synchronize(parse_error.token.line)
-  return nil
+  if not ok then
+    if getmetatable(result) ~= ParseError then error(result, 0) end
+    self:report(result.token, result.message)
+  end
+  if ok and not self:is_stuck_at(self:peek()) then return result end
+  self:synchronize(first)
+  return ok and result or nil, true
 end
 
 --------------------------------------------------------------------------------
@@ -148,19 +174,44 @@ function Parser:accept(kind)
   return nil
 end
 
----Consume a token of `kind` or raise. A custom message wins over the default,
----which names both the expectation and what was actually found.
+---Consume a token of `kind`. When another one is there, report it and return an
+---empty token, so that the tree keeps what comes before. An example is `print(foo.`,
+---which gives a call whose argument is a field without a name. A custom message
+---wins over the default, which names both the expectation and what was found.
 ---@param kind TokenKind
 ---@param message? string
 ---@return Token
 function Parser:expect(kind, message)
   local token = self:peek()
   if token.kind == kind then return self:next() end
-  if message then return fail(token, message) end
-
   local found = token.kind == TokenKind.EOF and 'end of file' or ("'%s'"):format(token.text)
-  return fail(token, ('expected %s, got %s'):format(kind, found))
+  self:report(token, message or ('expected %s, got %s'):format(kind, found))
+  return self:missing(kind)
 end
+
+---An empty token right after the last one.
+---@param kind TokenKind
+---@return Token
+function Parser:missing(kind)
+  local last = self.lexer.last_token or self:peek()
+  return setmetatable({
+    kind = kind,
+    start = last.stop + 1,
+    stop = last.stop,
+    line = last.end_line,
+    column = last.end_column,
+    end_line = last.end_line,
+    end_column = last.end_column,
+    text = '',
+    source = last.source,
+    leading = {},
+    trailing = {},
+  }, Token)
+end
+
+---@param token Token
+---@return boolean
+local function is_missing(token) return token.stop < token.start and token.kind ~= TokenKind.EOF end
 
 ---Return the token kind after the current token without consuming anything.
 ---@return TokenKind
@@ -204,18 +255,23 @@ end
 ---@return nil
 function Parser:block_into(body)
   while not BLOCK_TERMINATORS[self:peek().kind] do
-    local statement = self:statement_or_recover()
+    local statement, is_broken = self:statement_or_recover()
     if statement then body[#body + 1] = statement end
 
-    -- Stopping after a last statement makes a following token surface as a
-    -- missing block terminator, which is the same syntax error Lua reports.
-    -- LuaJIT accepts semicolons that trail it first, and they stay in the
-    -- block as empty statements.
-    if statement and LAST_STATEMENTS[statement.kind] then
+    -- LuaJIT accepts semicolons after the last statement, and they stay in the
+    -- block as empty statements. Anything else there is an error, but it still
+    -- belongs to the block, as when someone writes below the `return` of a module.
+    if statement and not is_broken and LAST_STATEMENTS[statement.kind] then
       while self:peek().kind == TokenKind.Semicolon do
         body[#body + 1] = ast.EmptyStmt { semicolon = self:next() }
       end
-      return
+      local token = self:peek()
+      if not BLOCK_TERMINATORS[token.kind] then
+        self:report(
+          token,
+          ("unexpected '%s' after the last statement of a block"):format(token.text)
+        )
+      end
     end
   end
 end
@@ -226,6 +282,28 @@ function Parser:block()
   local body = {}
   self:block_into(body)
   return ast.Block({ body = body }, first_token)
+end
+
+---Parse the block after `opening`, such as a `then`. When a line ends before its
+---`then`, someone still writes that line, so what follows is not its block.
+---@param opening Token
+---@return Block
+---@return boolean is_written
+function Parser:block_after(opening)
+  if is_missing(opening) and self:is_at_line_end() then
+    return ast.Block({ body = {} }, opening), false
+  end
+  return self:block(), true
+end
+
+---Parse the block after `opening`, and the `end` that closes it.
+---@param opening Token
+---@param message string for a missing `end`
+---@return Block
+---@return Token end_token
+function Parser:closed_block(opening, message)
+  local block, is_written = self:block_after(opening)
+  return block, is_written and self:expect(TokenKind.End, message) or self:missing(TokenKind.End)
 end
 
 --------------------------------------------------------------------------------
@@ -449,8 +527,7 @@ function Parser:while_statement()
   local keyword = self:next()
   local condition = self:expression()
   local do_token = self:expect(TokenKind.Do, "expected 'do' after the condition")
-  local body = self:block()
-  local end_token = self:expect(TokenKind.End, "expected 'end' to close the while loop")
+  local body, end_token = self:closed_block(do_token, "expected 'end' to close the while loop")
   return ast.WhileStmt {
     keyword = keyword,
     condition = condition,
@@ -465,7 +542,8 @@ function Parser:repeat_statement()
   local keyword = self:next()
   local body = self:block()
   local until_token = self:expect(TokenKind.Until, "expected 'until' to close the repeat loop")
-  local condition = self:expression()
+  local condition = is_missing(until_token) and ast.NilExpr { token = self:missing(TokenKind.Nil) }
+    or self:expression()
   return ast.RepeatStmt {
     keyword = keyword,
     body = body,
@@ -477,21 +555,27 @@ end
 ---Parse one `if`/`elseif` clause after its keyword.
 ---@param keyword Token
 ---@return IfClause
+---@return boolean is_written whether its block follows
 function Parser:if_clause(keyword)
   local condition = self:expression()
   local then_token = self:expect(TokenKind.Then, "expected 'then' after the condition")
-  local body = self:block()
-  return ast.IfClause {
+  local body, is_written = self:block_after(then_token)
+  local clause = ast.IfClause {
     keyword = keyword,
     condition = condition,
     then_token = then_token,
     body = body,
   }
+  return clause, is_written
 end
 
 ---@return IfStmt
 function Parser:if_statement()
-  local clauses = { self:if_clause(self:next()) }
+  local clause, is_written = self:if_clause(self:next())
+  local clauses = { clause }
+  if not is_written then
+    return ast.IfStmt { clauses = clauses, end_token = self:missing(TokenKind.End) }
+  end
   while self:peek().kind == TokenKind.Elseif do
     clauses[#clauses + 1] = self:if_clause(self:next())
   end
@@ -526,8 +610,7 @@ function Parser:numeric_for(keyword, name)
   local step_comma = self:accept(TokenKind.Comma)
   local step = step_comma and self:expression() or nil
   local do_token = self:expect(TokenKind.Do, "expected 'do' in a numeric for loop")
-  local body = self:block()
-  local end_token = self:expect(TokenKind.End, "expected 'end' to close the for loop")
+  local body, end_token = self:closed_block(do_token, "expected 'end' to close the for loop")
   return ast.NumericForStmt {
     keyword = keyword,
     name = name,
@@ -551,8 +634,7 @@ function Parser:generic_for(keyword, first_name)
   local in_token = self:expect(TokenKind.In, "expected 'in' in a generic for loop")
   local values, values_separators = self:expr_list()
   local do_token = self:expect(TokenKind.Do, "expected 'do' in a generic for loop")
-  local body = self:block()
-  local end_token = self:expect(TokenKind.End, "expected 'end' to close the for loop")
+  local body, end_token = self:closed_block(do_token, "expected 'end' to close the for loop")
   return ast.GenericForStmt {
     keyword = keyword,
     names = names,
@@ -624,9 +706,25 @@ function Parser:expression_statement()
   end
 
   if token.kind ~= TokenKind.Comma and token.kind ~= TokenKind.Equal then
-    return fail(token, 'expression statements must be function calls')
+    self:report(token, 'expression statements must be function calls')
+    return ast.CallStmt { expression = self:call_to_come(first) }
   end
   return self:assignment(first)
+end
+
+---A call without arguments, for one that is not complete.
+---@param callee Expression
+---@return CallExpr
+function Parser:call_to_come(callee)
+  local call = ast.OperatorExpr {
+    left = callee,
+    op = '(',
+    op_tokens = { self:missing(TokenKind.LParen) },
+    arguments = {},
+    arguments_separators = {},
+    close = self:missing(TokenKind.RParen),
+  }
+  return call --[[@as CallExpr]]
 end
 
 ---@param first Expression
@@ -694,8 +792,7 @@ function Parser:function_body()
   local open = self:expect(TokenKind.LParen, "expected '(' to start the parameter list")
   local params, params_separators, vararg_token = self:params()
   local close = self:expect(TokenKind.RParen, "expected ')' after the parameter list")
-  local body = self:block()
-  local end_token = self:expect(TokenKind.End, "expected 'end' to close the function")
+  local body, end_token = self:closed_block(close, "expected 'end' to close the function")
   return ast.FunctionBody {
     open = open,
     close = close,
@@ -864,7 +961,7 @@ end
 ---@return Expression
 function Parser:suffixed_expression(no_colon)
   local left = self:simple_expression(no_colon)
-  while is_prefix_expression(left) do
+  while is_prefix_expression(left) and not self:is_stuck_at(self:peek()) do
     local suffixed = self:suffix(left, no_colon)
     if not suffixed then break end
     left = suffixed
@@ -896,7 +993,7 @@ function Parser:suffix(object, no_colon)
   end
   if kind == TokenKind.Colon then return self:method_call(object, nav) end
   if CALL_ARGUMENT_START[kind] then return self:call(object, nav) end
-  if nav then return fail(self:peek(), "expected a field or index after '?.'") end
+  if nav then return self:field(object, '?.', { nav }, "expected a field or index after '?.'") end
   return nil
 end
 
@@ -946,7 +1043,8 @@ function Parser:simple_expression(no_colon)
     return ast.OperatorExpr { op = unary_op, op_tokens = { op_token }, right = operand }
   end
 
-  return fail(token, 'expected an expression')
+  self:report(token, 'expected an expression')
+  return ast.NilExpr { token = self:missing(TokenKind.Nil) }
 end
 
 ---Parse the name after a `.`, `?.`, `:`, or `?.:` operator.
@@ -1016,7 +1114,8 @@ function Parser:method_call(object, nav)
   )
   local call_nav = self:accept(TokenKind.Nav)
   if not CALL_ARGUMENT_START[self:peek().kind] then
-    return fail(self:peek(), 'expected arguments after a method name')
+    self:report(self:peek(), 'expected arguments after a method name')
+    return self:call_to_come(method)
   end
   return self:call(method, call_nav)
 end
@@ -1102,18 +1201,33 @@ function Parser:pipe_arrow(no_colon)
   return self:arrow_function(header, arrow_token, no_colon)
 end
 
+---Skip the rest of a table field with an error: up to its separator, the end of the
+---table, or the next line.
+---@return nil
+function Parser:skip_field()
+  while not self:is_at_line_end() do
+    local kind = self:peek().kind
+    if kind == TokenKind.RBrace or BLOCK_TERMINATORS[kind] then return end
+    self:next()
+    if kind == TokenKind.Comma or kind == TokenKind.Semicolon then return end
+  end
+end
+
 ---@return TableExpr
 function Parser:table_constructor()
   local open = self:next()
   local fields, separators = {}, {}
 
-  while self:peek().kind ~= TokenKind.RBrace and self:peek().kind ~= TokenKind.EOF do
+  while self:peek().kind ~= TokenKind.RBrace and not BLOCK_TERMINATORS[self:peek().kind] do
+    local first = self:peek()
     fields[#fields + 1] = self:table_field()
     local separator = self:peek()
+    if separator.start == first.start then self:next() end
     if separator.kind == TokenKind.Comma or separator.kind == TokenKind.Semicolon then
       separators[#separators + 1] = self:next()
     elseif separator.kind ~= TokenKind.RBrace then
-      fail(separator, "expected ',' or '}' in a table constructor")
+      self:report(separator, "expected ',' or '}' in a table constructor")
+      self:skip_field()
     end
   end
 

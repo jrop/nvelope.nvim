@@ -67,6 +67,15 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - An author sees the findings in the editor after each save, and the type of the
   name under the cursor while the code is being written (owner: jrop, 2026-12-23,
   consumer: nvelope's own `.nvim.lua`).
+- An author sees the parameters of the call that they write (owner: jrop, 2026-12-25,
+  consumer: the author's editor).
+- An author goes from a name to the place that defines it (owner: jrop, 2026-12-25,
+  consumer: the author's editor).
+- An author sees the other uses of a variable or a field in the file, and which of
+  them write it (owner: jrop, 2026-12-25, consumer: the author's editor).
+- An author gets the names that fit at the cursor while the line is still
+  incomplete: fields, methods, variables, and globals (owner: jrop, 2026-12-25,
+  consumer: nvelope's own `.nvim.lua`).
 - An author sees each place where `any` turns the check off, whether an annotation
   writes it or a value brings it in
   (owner: jrop, 2026-12-23, consumer: nvelope).
@@ -133,6 +142,12 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   guess in favor of the code (owner's choice: strict over lenient).
 - The checked project's Neovim version decides what exists (`vim.validate`
   takes one argument in 0.10 and up to five in 0.11).
+- A check that starts from what an earlier one knows says the same as a new check
+  (without this, the editor shows findings that `nvl check` does not. On
+  2026-12-25, both agreed after each of about 400 random edits).
+- After an edit, the type of a name in most files is known in about a tenth of a
+  second (on 2026-12-25, reading `check.lua` again took 3.5 s without this, and
+  0.05 s with it).
 - A check of a project of about 110 files takes under 10 seconds (on
   2026-12-22, the check of nvelope's 111 files took 10.4 s with LuaJIT's
   compiler on, and 7.0 s with it off).
