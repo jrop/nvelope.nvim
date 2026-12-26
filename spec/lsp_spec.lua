@@ -371,7 +371,7 @@ describe('nvl lsp: completion', function()
     assert.equal(labels(buf, class:format ':sp|'), 'fetch speak')
     assert.equal(labels(buf, class:format '.|'), '__index fetch name new speak')
     local text = completions(buf, "local s = 'x'\ns:|")
-    assert.equal(assert(text.upper).kind, vim.lsp.protocol.CompletionItemKind.Method)
+    assert.equal(assert(text.upper).kind, assert(vim.lsp.protocol.CompletionItemKind).Method)
     assert.equal(text.char, nil)
     assert.equal(text.format ~= nil, true)
   end)
@@ -389,7 +389,7 @@ describe('nvl lsp: completion', function()
     local api = completions(buf, 'vim.api.|')
     assert.equal(
       assert(api.nvim_get_current_buf).kind,
-      vim.lsp.protocol.CompletionItemKind.Function
+      assert(vim.lsp.protocol.CompletionItemKind).Function
     )
     local parts = completions(buf, 'vim.|')
     assert.ok(parts.api and parts.fn and parts.split and parts.uv, 'some parts are missing')
@@ -459,7 +459,7 @@ describe('nvl lsp: completion', function()
     local found = at 'be|'
     assert.equal(assert(found.helper).detail, 'fun(): 1')
     assert.equal(assert(found.index).detail, 'integer')
-    assert.equal(assert(found.helper).kind, vim.lsp.protocol.CompletionItemKind.Function)
+    assert.equal(assert(found.helper).kind, assert(vim.lsp.protocol.CompletionItemKind).Function)
     local first, second = assert(found.before).sortText, assert(found.assert).sortText
     assert.ok(assert(first) < assert(second), 'globals come first')
     for _, line in ipairs {
@@ -625,6 +625,7 @@ local function definitions(buf, project, marked)
   for i, location in ipairs(locations) do
     local path = vim.uri_to_fname(location.uri) --- @type string
     local start = location.range.start
+    --- @type string
     local text = assert(vim.fn.readfile(path)[start.line + 1], 'no such line in ' .. path)
     local byte = vim.fn.byteidx(text, start.character, true)
     local shown_path = vim.startswith(path, project .. '/') and path:sub(#project + 2)
@@ -815,7 +816,7 @@ local function highlights(buf, marked)
     local text = assert(lines[first.line + 1])
     local start = vim.fn.byteidx(text, first.character, true)
     local stop = vim.fn.byteidx(text, last.character, true)
-    local marks = one.kind == vim.lsp.protocol.DocumentHighlightKind.Write and '[]' or '<>'
+    local marks = one.kind == assert(vim.lsp.protocol.DocumentHighlightKind).Write and '[]' or '<>'
     lines[first.line + 1] = text:sub(1, start)
       .. marks:sub(1, 1)
       .. text:sub(start + 1, stop)

@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   MISE_EXPERIMENTAL: true
 
 jobs:
@@ -21,15 +22,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup environment
-        run: |
-          if [ -n "${{secrets.TOKEN}}" ]; then
-            export GITHUB_TOKEN="${{secrets.TOKEN}}"
-          fi
-          export MISE_GITHUB_TOKEN="$GITHUB_TOKEN"
-          echo "$GITHUB_TOKEN" >> $GITHUB_ENV
-          echo "$MISE_GITHUB_TOKEN" >> $GITHUB_ENV
 
       - name: Install mise
         run: |

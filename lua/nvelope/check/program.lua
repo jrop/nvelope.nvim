@@ -198,6 +198,7 @@ local function rules(self)
       stamp = function(path)
         local held = self.buffers[path] or globals.std_sources[path]
         if held then return held end
+        --- @type { mtime: { sec: integer, nsec: integer }, size: integer }?
         local stat = vim.uv.fs_stat(path)
         return stat and ('%d.%d:%d'):format(stat.mtime.sec, stat.mtime.nsec, stat.size)
       end,
