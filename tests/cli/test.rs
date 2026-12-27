@@ -733,6 +733,160 @@ end)
 }
 
 // ----------------------------------------------------------------------------
+// --coverage
+// ----------------------------------------------------------------------------
+
+/// Two functions with one line each. Lines 3 and 6 run only when something calls them.
+const TWO_FUNCTIONS: &str = "\
+local M = {}
+function M.near()
+  return 1
+end
+function M.far()
+  return 2
+end
+return M
+";
+
+#[test]
+fn reports_which_lines_of_lua_ran_and_leaves_vendored_files_out() {
+    let project = project(&[
+        ("lua/mod/init.lua", TWO_FUNCTIONS),
+        ("lua/mod/vendor/dep.lua", "return {}"),
+        ("lua/unused.lua", "local M = {}\nM.a = 1\nM.b = 2\nreturn M\n"),
+        ("spec/a_spec.lua", "it('calls one', function() assert.equal(require('mod').near(), 1) end)\n"),
+    ]);
+    let out = passes(&project, &["--coverage"]);
+    contains(
+        &out,
+        "\nCoverage\n  lua/mod/init.lua   87.5%  7/8  missed: 6\n  lua/unused.lua      0.0%  0/4  missed: 1-4\n\
+         \x20 total              58.3%  7/12\n",
+    );
+    contains(&passes(&project, &["--coverage", "--color"]), "\x1b[33m  87.5%\x1b[0m  7/8\x1b[2m  missed: 6\x1b[0m\n");
+    lacks(&passes(&project, &[]), "Coverage");
+}
+
+#[test]
+fn counts_the_lines_that_each_worker_runs() {
+    let project = project(&[
+        ("lua/mod.lua", TWO_FUNCTIONS),
+        ("spec/a_spec.lua", "it('near', function() require('mod').near() end)\nit('b', function() end)\n"),
+        ("spec/b_spec.lua", "it('b', function() end)\nit('far', function() require('mod').far() end)\n"),
+    ]);
+    contains(&passes(&project, &["--coverage"]), "lua/mod.lua  100.0%  8/8\n");
+    contains(&passes(&project, &["--coverage", "--isolate", "case"]), "lua/mod.lua  100.0%  8/8\n");
+}
+
+#[test]
+fn counts_the_lines_that_ran_before_a_worker_was_stopped() {
+    let source = "local M = {}\nfunction M.hang()\n  while true do end\nend\nfunction M.exit()\n  os.exit(3)\nend\nreturn M\n";
+    let project = project(&[
+        ("lua/mod.lua", source),
+        ("spec/a_spec.lua", "it('hangs', function() require('mod').hang() end)\n"),
+        ("spec/b_spec.lua", "it('exits', function() require('mod').exit() end)\n"),
+    ]);
+    contains(&fails(&project, &["--coverage", "--timeout", "1000"]), "lua/mod.lua  100.0%  8/8\n");
+}
+
+#[test]
+fn leaves_out_the_lines_that_luacov_markers_disable() {
+    let source = "\
+-- Prose that mentions -- luacov: disable is not a marker.
+local M = {}
+-- luacov: disable
+function M.disabled()
+  return 1
+end
+-- luacov: enable
+function M.counted()
+  return 2
+end
+-- luacov: disable
+function M.disabled_to_the_end()
+  return 3
+end
+return M
+";
+    let project = project(&[("lua/marked.lua", source), ("spec/a_spec.lua", "it('a', function() require 'marked' end)\n")]);
+    contains(&passes(&project, &["--coverage"]), "lua/marked.lua   75.0%  3/4  missed: 9\n");
+}
+
+#[test]
+fn does_not_miss_the_end_of_a_function_that_ends_in_an_error() {
+    let project = project(&[
+        ("lua/fail.lua", "local M = {}\nfunction M.fail()\n  error 'always'\nend\nreturn M\n"),
+        ("spec/a_spec.lua", "it('a', function() assert.raises(require('fail').fail, 'always') end)\n"),
+    ]);
+    contains(&passes(&project, &["--coverage"]), "lua/fail.lua  100.0%  5/5\n");
+}
+
+#[test]
+fn leaves_files_that_no_spec_can_run_out_of_the_coverage() {
+    let project = project(&[
+        ("lua/mod.lua", "return {}\n"),
+        ("lua/mod.types.lua", "---@meta\n---@class mod.Thing\n---@field name string\n"),
+        ("lua/made.build.lua", "return {}\n"),
+        ("lua/made.lua", "return {}\n"),
+        ("spec/a_spec.lua", "it('a', function() require 'mod' end)\n"),
+    ]);
+    contains(&passes(&project, &["--coverage"]), "Coverage\n  lua/mod.lua  100.0%  1/1\n  total        100.0%  1/1\n");
+}
+
+#[test]
+fn reports_a_file_that_does_not_load_in_the_coverage() {
+    let project = project(&[("lua/broken.lua", "this is not lua ("), ("spec/a_spec.lua", "it('a', function() end)\n")]);
+    contains(&passes(&project, &["--coverage"]), "lua/broken.lua       -  0/0  did not load: ");
+}
+
+#[test]
+fn refuses_coverage_of_the_lowered_copy_and_of_a_host_that_cannot_list_its_lines() {
+    let project = project(&[("lua/mod.lua", "return {}\n"), ("spec/a_spec.lua", "it('a', function() end)\n")]);
+    let output = project.nvl(&["test", "--coverage", "--lower"]);
+    assert_eq!(output.code, Some(1), "{output:#?}");
+    contains(&output.stderr, "cannot be used with");
+    if Command::new("lua5.1").arg("-v").output().is_ok() {
+        project.nvl(&["test", "--coverage", "--host", "lua5.1"]).fails("--coverage needs a host with LuaJIT");
+    }
+}
+
+#[test]
+fn counts_the_lines_that_a_second_neovim_and_a_script_run() {
+    let tool = "\
+local function unused()
+  return 1
+end
+if arg[1] == 'fail' then
+  io.stderr:write 'failing\\n'
+  os.exit(1)
+end
+io.stdout:write 'ok\\n'
+";
+    let project = neovim_project(&[
+        ("lua/mod.lua", TWO_FUNCTIONS),
+        ("lua/tool.lua", tool),
+        (
+            "spec/a_spec.lua",
+            "\
+local Nvim = require('nvl.test.neovim').Nvim
+it('uses the module here and in a second Neovim', function()
+  assert.equal(require('mod').near(), 1)
+  local nv = Nvim.start()
+  assert.equal(nv:run(function() return require('mod').far() end), 2)
+  nv:stop()
+end)
+it('runs the script to its end and to a failure', function()
+  assert.equal(Nvim.script('lua/tool.lua').code, 0)
+  assert.equal(Nvim.script('tool.lua', { 'fail' }, { cwd = 'lua' }).code, 1)
+end)
+",
+        ),
+    ]);
+    let out = passes(&project, &["--coverage"]);
+    contains(&out, "lua/mod.lua   100.0%  8/8\n");
+    contains(&out, "lua/tool.lua   83.3%  5/6  missed: 2\n");
+}
+
+// ----------------------------------------------------------------------------
 // The specs of this project
 // ----------------------------------------------------------------------------
 

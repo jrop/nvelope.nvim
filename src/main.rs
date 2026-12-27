@@ -5,7 +5,7 @@ use nvelope::bundle::{self, DEFAULT_ROOT, Settings};
 use nvelope::manifest::Section;
 use nvelope::{Error, RELEASE, Result, VERSION, bail, build, check, deps, fmt, interpreter, lsp, nvim, publish, scaffold, scripts, self_update, test};
 use std::collections::BTreeMap;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Read, Write};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -550,7 +550,7 @@ impl Check {
         if let Some(problem) = deps::install_problem(None)? {
             eprintln!("nvl: warning: {problem}");
         }
-        let outcome = check::run(Path::new("."), std::io::stdout().is_terminal(), self.fix)?;
+        let outcome = check::run(Path::new("."), self.fix)?;
         let fails = outcome.errors > 0 || self.fail_on_warnings && outcome.warnings > 0;
         Ok(Output { text: (outcome.text + "\n").into_bytes(), status: u8::from(fails) })
     }
@@ -690,6 +690,10 @@ struct Test {
     #[arg(long)]
     lower: bool,
 
+    /// Report which lines of lua/ ran, also in each Neovim that a spec starts
+    #[arg(long, conflicts_with = "lower")]
+    coverage: bool,
+
     /// Color the output even when stdout is not a terminal
     #[arg(long)]
     color: bool,
@@ -697,6 +701,9 @@ struct Test {
 
 impl Test {
     fn run(self) -> Result<Output> {
+        if self.color {
+            colored::control::set_override(true);
+        }
         let cpus = || std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
         let options = test::Options {
             paths: self.paths,
@@ -710,8 +717,8 @@ impl Test {
             timeout: self.timeout.map(|ms| Duration::from_millis(ms.get())),
             host: self.host,
             neovim: self.neovim,
-            has_color: self.color || std::io::stdout().is_terminal(),
             lowers: self.lower,
+            has_coverage: self.coverage,
         };
         test::run(&options).map(Output::status)
     }

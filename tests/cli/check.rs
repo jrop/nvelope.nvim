@@ -151,7 +151,7 @@ io.stdout:write(table.concat(out, '\\n'))
 ";
     let nvl = env!("CARGO_BIN_EXE_nvl");
     let arguments = ["--clean", "-l", &project.write_beside("terminal.lua", script), nvl, "-C", &project.root(), "check"];
-    let report = finish(Command::new("nvim").args(arguments)).ok();
+    let report = finish(Command::new("nvim").args(arguments).env_remove("NO_COLOR")).ok();
     contains(&report, "\x1b[1mlua/myplug/init.lua\x1b[0m\x1b[2m:1:8:\x1b[0m");
     contains(&report, "\x1b[31merror\x1b[0m: operand-type-mismatch: ");
     contains(&report, "\x1b[36m`'a'`\x1b[0m");

@@ -17,7 +17,7 @@ fn finds(source: &str, wanted: &[&str], fixed: Fixed) {
         format!("{}: {}: {}", finding.span.line, finding.code, finding.message)
     };
     assert_eq!(found.iter().map(show).collect::<Vec<_>>(), wanted);
-    run(&folder.0, false, true).unwrap();
+    run(&folder.0, true).unwrap();
     let left = read(&folder.0.join(PATH)).unwrap().unwrap();
     let want = match fixed {
         Fixed::Same => text(source),

@@ -4,13 +4,11 @@ use crate::check::host_of;
 use crate::interpreter::{Interpreter, MODULES};
 use crate::literal::string;
 use crate::nvim::Neovim;
-use crate::{Error, Result, builtin, files};
+use crate::{Error, Result, bail, builtin, files};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use std::process::Command;
-use std::process::{Child, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -44,6 +42,16 @@ pub struct Start<'a> {
     neovim: Option<&'a Neovim>,
     /// The file that gives a worker the built-in modules.
     modules: String,
+    /// The folder for the lines that ran, when somebody asked for them.
+    coverage: Option<PathBuf>,
+}
+
+fn quoted(text: &str) -> String {
+    String::from_utf8_lossy(&string(text.as_bytes())).into_owned()
+}
+
+fn cannot_run(command: &Command, error: std::io::Error) -> Error {
+    Error(format!("cannot run {}: {error}", command.get_program().to_string_lossy()))
 }
 
 impl<'a> Start<'a> {
@@ -52,6 +60,7 @@ impl<'a> Start<'a> {
         libs: &[String],
         interpreter: Interpreter,
         neovim: Option<&'a Neovim>,
+        coverage: Option<PathBuf>,
     ) -> Result<Start<'a>> {
         let modules = builtin::TEST.into_iter().filter(|builtin| builtin.is_for(libs));
         let mut modules = preload(modules.map(|builtin| (builtin.name, builtin.source)));
@@ -61,44 +70,67 @@ impl<'a> Start<'a> {
         let path = folder.join("modules.lua");
         files::write(&path, &modules)?;
         let modules = files::absolute(&path)?;
-        Ok(Start { folder, interpreter, neovim, modules })
+        Ok(Start { folder, interpreter, neovim, modules, coverage })
+    }
+
+    /// The command that runs `code` in the host, from the file `script`. The code can require
+    /// the built-in modules.
+    fn command(&self, script: &Path, code: &str) -> Result<Command> {
+        files::write(script, format!("dofile({})\n{code}", quoted(&self.modules)).as_bytes())?;
+        let mut command = self.interpreter.command(script);
+        if let Some(neovim) = self.neovim {
+            neovim.set_environment(&mut command, None)?;
+        }
+        command.stdin(Stdio::null());
+        Ok(command)
+    }
+
+    /// What `nvl.test.coverage` says about each file, in lines.
+    pub fn list_code(&self, paths: &[&str]) -> Result<String> {
+        let out = self.folder.join("code");
+        let list: Vec<String> = paths.iter().map(|path| quoted(path)).collect();
+        let code = format!("require('nvl.test.coverage').list({{ {} }}, {})\n", list.join(", "), quoted(&files::absolute(&out)?));
+        let mut command = self.command(&self.folder.join("list.lua"), &code)?;
+        let ended = command.output().map_err(|error| cannot_run(&command, error))?;
+        if !ended.status.success() {
+            bail!("cannot list the lines of the project: {}", String::from_utf8_lossy(&ended.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&files::read(&out)?.unwrap_or_default()).into_owned())
     }
 
     /// Starts a worker, which sends its exit status when it ends.
     pub fn spawn(&self, job: Job, place: Place, sender: Sender<(Place, ExitStatus)>) -> Result<Running> {
         let at = |end: &str| self.folder.join(format!("{}-{}.{end}", place.0, place.1));
         let (events, output, script) = (at("events"), at("output"), at("lua"));
-        let quoted = |text: &str| String::from_utf8_lossy(&string(text.as_bytes())).into_owned();
         let which = match &job.which {
             Which::All => String::new(),
             Which::First => ", first = true".to_string(),
             Which::One(id, _) => format!(", id = {id}"),
         };
-        let text = format!(
-            "dofile({})\nlocal host = package.preload['nvl.host'] and require 'nvl.host'\n\
+        let coverage = match &self.coverage {
+            Some(folder) => {
+                let path = folder.join(format!("{}-{}", place.0, place.1));
+                format!(", coverage = {}", quoted(&files::absolute(&path)?))
+            }
+            None => String::new(),
+        };
+        let code = format!(
+            "local host = package.preload['nvl.host'] and require 'nvl.host'\n\
              package.path = '{MODULES};' .. package.path\n\
-             require 'nvl.test.worker'({{ path = {}, events = {}, filter = {}{which} }}, host)\n",
-            quoted(&self.modules),
+             require 'nvl.test.worker'({{ path = {}, events = {}, filter = {}{which}{coverage} }}, host)\n",
             quoted(job.path),
             quoted(&files::absolute(&events)?),
             quoted(job.filter),
         );
-        files::write(&script, text.as_bytes())?;
-
-        let mut command = self.interpreter.command(&script);
-        if let Some(neovim) = self.neovim {
-            neovim.set_environment(&mut command, None)?;
-        }
-        let program = command.get_program().to_string_lossy().into_owned();
-        let cannot = |error: std::io::Error| Error(format!("cannot run {program}: {error}"));
+        let mut command = self.command(&script, &code)?;
         // Both streams share one place in the file, so the output keeps its order.
-        let stdout = File::create(&output).map_err(cannot)?;
-        let stderr = stdout.try_clone().map_err(cannot)?;
-        command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+        let stdout = File::create(&output).map_err(|error| cannot_run(&command, error))?;
+        let stderr = stdout.try_clone().map_err(|error| cannot_run(&command, error))?;
+        command.stdout(stdout).stderr(stderr);
         // A group of its own, so that nothing that a spec starts outlives the worker.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child: Child = command.spawn().map_err(cannot)?;
+        let mut child: Child = command.spawn().map_err(|error| cannot_run(&command, error))?;
         let pid = child.id();
         std::thread::spawn(move || {
             let status = child.wait().expect("the worker is a child of this program");

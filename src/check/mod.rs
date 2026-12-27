@@ -45,6 +45,7 @@ use reach::Reachable;
 pub use libraries::{Host, host_of, json_decoder};
 pub use shake::{SHAKEN_ROOT, shake};
 pub use signature::{Signature, SignatureHelp};
+use colored::Colorize;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -277,16 +278,6 @@ pub struct Outcome {
     pub warnings: usize,
 }
 
-/// The ANSI styles that a report uses, which the terminal's own theme draws.
-mod style {
-    pub const BOLD: u8 = 1;
-    pub const DIM: u8 = 2;
-    pub const RED: u8 = 31;
-    pub const GREEN: u8 = 32;
-    pub const YELLOW: u8 = 33;
-    pub const CYAN: u8 = 36;
-}
-
 fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
@@ -301,11 +292,8 @@ pub fn with_deep_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
 }
 
 /// Checks a project, and first fixes the findings that carry a fix when `should_fix` says so.
-pub fn run(root: &Path, has_color: bool, should_fix: bool) -> Result<Outcome> {
+pub fn run(root: &Path, should_fix: bool) -> Result<Outcome> {
     let (report, fixed) = with_deep_stack(|| find_and_fix(root, should_fix))?;
-    let styled = |code: u8, text: &str| {
-        if has_color { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_string() }
-    };
     let mut text = String::new();
     if fixed > 0 {
         text += &format!("fixed {fixed} findings\n");
@@ -314,23 +302,23 @@ pub fn run(root: &Path, has_color: bool, should_fix: bool) -> Result<Outcome> {
     let errors = report.findings.len() - warnings;
     for finding in &report.findings {
         let severity = if finding.is_warning() {
-            styled(style::YELLOW, "warning")
+            "warning".yellow()
         } else {
-            styled(style::RED, "error")
+            "error".red()
         };
-        let path = styled(style::BOLD, &finding.path);
-        let at = styled(style::DIM, &format!(":{}:{}:", finding.span.line, finding.span.column));
-        let message = quote(&finding.message, |code| styled(style::CYAN, code));
+        let path = finding.path.bold();
+        let at = format!(":{}:{}:", finding.span.line, finding.span.column).dimmed();
+        let message = quote(&finding.message, |code| code.cyan().to_string());
         text += &format!("{path}{at} {severity}: {}: {message}\n", finding.code);
     }
     let summary =
         format!("{}, {} in {}", counted(errors, "error"), counted(warnings, "warning"), counted(report.files, "file"));
-    let color = match (errors, warnings) {
-        (0, 0) => style::GREEN,
-        (0, _) => style::YELLOW,
-        _ => style::RED,
-    };
-    text += &styled(color, &summary);
+    text += &match (errors, warnings) {
+        (0, 0) => summary.green(),
+        (0, _) => summary.yellow(),
+        _ => summary.red(),
+    }
+    .to_string();
     Ok(Outcome { text, errors, warnings })
 }
 

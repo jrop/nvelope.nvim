@@ -1,11 +1,13 @@
 --- Runs cases of one spec file in this process, and writes each event to a file, which
 --- `nvl test` reads when the process has ended. So a crash loses nothing that happened before.
+local coverage = require 'nvl.test.coverage'
 local suite = require 'nvl.test.suite'
 
 --- What a host does for each case. An example is Neovim, which reports some errors as a
 --- message, and does not pass them to the case.
 --- @class nvl.test.Host
 --- @field clock? fun(): number  the seconds since some moment
+--- @field cwd? fun(): string?  the working directory, also where Neovim allows few calls
 --- @field before_case? fun()
 --- @field after_case? fun(): string?  what went wrong, if the case does not know it
 
@@ -15,6 +17,7 @@ local suite = require 'nvl.test.suite'
 --- @field filter string  a text in the full name of each case to run
 --- @field id? integer  the only case to run
 --- @field first? boolean  whether to run only the first case that `filter` keeps
+--- @field coverage? string  the file to write the lines to that run
 
 --- `done` is the last event. Without it, the process ended early, also when its status is 0.
 --- @alias nvl.test.Kind 'chosen'|'load_error'|'start'|'pass'|'fail'|'pending'|'done'
@@ -192,6 +195,7 @@ return function(job, host)
     ids = {},
     events = assert(io.open(job.events, 'wb')),
   }, Run)
+  if job.coverage then coverage.start(job.coverage, host.cwd) end
   local root, cases, err = suite.collect(job.path)
   if root then
     run:choose(cases, job)

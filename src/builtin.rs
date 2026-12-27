@@ -27,9 +27,10 @@ const fn of_test(name: &'static str, path: &'static str, source: &'static str) -
 }
 
 /// `nvl.test`, the modules that it is made of, and what the hosts add to it.
-pub const TEST: [Builtin; 6] = [
+pub const TEST: [Builtin; 7] = [
     of_test("nvl.test", "<nvl.test>", include_str!("../lua/nvl/test/init.lua")),
     of_test("nvl.test.assert", "<nvl.test.assert>", include_str!("../lua/nvl/test/assert.lua")),
+    of_test("nvl.test.coverage", "<nvl.test.coverage>", include_str!("../lua/nvl/test/coverage.lua")),
     of_test("nvl.test.inspect", "<nvl.test.inspect>", include_str!("../lua/nvl/test/inspect.lua")),
     of_test("nvl.test.suite", "<nvl.test.suite>", include_str!("../lua/nvl/test/suite.lua")),
     of_test("nvl.test.worker", "<nvl.test.worker>", include_str!("../lua/nvl/test/worker.lua")),

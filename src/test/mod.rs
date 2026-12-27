@@ -3,6 +3,7 @@
 //! This program never runs a spec itself. A worker is the host that the project's code runs
 //! in, such as `nvim --clean -l`, or this program again. It loads one spec file, runs cases of
 //! it, and writes what happens to a file.
+mod coverage;
 mod lowered;
 mod report;
 mod worker;
@@ -11,6 +12,7 @@ use crate::glob::Glob;
 use crate::interpreter::{self, Interpreter};
 use crate::nvim::{self, Neovim};
 use crate::{Error, Result, bail, deps, files, literal};
+use coverage::Coverage;
 use lowered::Lowered;
 use report::Report;
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,9 +40,10 @@ pub struct Options {
     pub host: Option<String>,
     /// The versions of Neovim to run on, in turn.
     pub neovim: Vec<String>,
-    pub has_color: bool,
     /// Whether to run the specs in a copy of the project in Lua 5.1.
     pub lowers: bool,
+    /// Whether to report which lines of `lua/` ran.
+    pub has_coverage: bool,
 }
 
 /// How often to look for a worker that hangs, and for a signal to stop.
@@ -132,14 +135,17 @@ fn run_on(options: &Options, paths: &[String], libs: &[String], neovim: Option<&
             .map_err(|Error(message)| Error(format!("{message}: add --host '<command that runs a Lua file>'")))?,
     };
     let folder = files::TemporaryFolder::new()?;
-    let start = worker::Start::new(&folder.0, libs, interpreter, neovim)?;
+    let ran = folder.0.join("ran");
+    std::fs::create_dir(&ran).map_err(|error| Error(format!("cannot make {}: {error}", ran.display())))?;
+    let start = worker::Start::new(&folder.0, libs, interpreter, neovim, options.has_coverage.then(|| ran.clone()))?;
+    let coverage = if options.has_coverage { Some(Coverage::new(&start)?) } else { None };
 
     let first = if options.isolate == Unit::Case { Which::First } else { Which::All };
     let mut queue: BTreeMap<(usize, usize), Which> = (0..paths.len()).map(|file| ((file, 0), first.clone())).collect();
     let mut found: Vec<SpecFile> = paths.iter().map(|_| SpecFile::default()).collect();
     let mut running: BTreeMap<(usize, usize), Running> = BTreeMap::new();
     let (sender, finished) = mpsc::channel();
-    let mut report = Report::new(options.has_color);
+    let mut report = Report::new();
     let mut printed = 0;
     let stop = worker::StopSignal::listen();
     while printed < paths.len() {
@@ -180,6 +186,9 @@ fn run_on(options: &Options, paths: &[String], libs: &[String], neovim: Option<&
         }
     }
     report.summary();
+    if let Some(coverage) = coverage {
+        println!("{}", coverage.report(&ran)?);
+    }
     if !options.lowers
         && let Some(path) = lowered::refused(&report.messages())?
     {

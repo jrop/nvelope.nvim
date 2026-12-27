@@ -13,6 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+colored = "3.1.1"
 flate2 = "1.1.11"
 # Its version 3 is slower here, and takes more memory.
 mimalloc = { version = "0.1", default-features = false, features = ["v2"] }

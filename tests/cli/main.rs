@@ -82,7 +82,7 @@ fn finish_with(command: &mut Command, stdin: &str) -> Output {
 
 fn nvl_command(arguments: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_nvl"));
-    command.args(arguments);
+    command.args(arguments).env_remove("NO_COLOR").env_remove("CLICOLOR_FORCE");
     command
 }
 

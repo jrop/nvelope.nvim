@@ -9,6 +9,17 @@
 --- `request`), NOT within the same `run` that issued it - the round-trip is the
 --- event-loop flush point.
 
+local coverage = require 'nvl.test.coverage'
+
+--- The arguments that record the lines that another Neovim runs, or none without coverage.
+--- They go before all others, because `--cmd` runs before the user's configuration and before
+--- the first line of a script.
+--- @return string[]
+local function recording()
+  local code = coverage.code_for_child 'vim.uv.cwd'
+  return code and { '--cmd', 'lua ' .. code } or {}
+end
+
 --- @class nvl.test.Nvim
 --- @field chan integer  the job id, which `rpc = true` also makes the channel id
 local Nvim = {}
@@ -43,6 +54,7 @@ function Nvim.start(opts)
 
   --- @type string[]
   local argv = { vim.v.progpath, '--headless', '--embed', '-n', '-u', 'NORC', '-i', 'NONE' }
+  vim.list_extend(argv, recording())
   -- Output that runs past the screen would stop at a "-- More --" prompt that
   -- nothing answers, and the request that printed it would never return.
   vim.list_extend(argv, { '--cmd', 'set nomore' })
@@ -76,7 +88,8 @@ end
 --- @param opts? vim.SystemOpts  passed to `vim.system`; `text` defaults to true
 --- @return vim.SystemCompleted
 function Nvim.script(path, args, opts)
-  local cmd = { vim.v.progpath, '-l', path, unpack(args or {}) }
+  local cmd = vim.list_extend({ vim.v.progpath }, recording())
+  vim.list_extend(cmd, { '-l', path, unpack(args or {}) })
   return vim.system(cmd, vim.tbl_extend('keep', opts or {}, { text = true })):wait()
 end
 
