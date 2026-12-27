@@ -62,8 +62,9 @@ nothing else to run, and these tools for some commands:
 - `nvim` on `PATH`, to check a project that runs in Neovim: `nvl check` reads the
   types of that version
 
-The bundles and vendored files that `nvl` writes are plain Lua 5.1, so they
-load in any build of Neovim 0.10 or newer.
+The bundles, vendored files, and type checks that `nvl` writes are plain Lua 5.1.
+They load in any build of Neovim 0.10 or newer, and need no Neovim. Only the checks
+that decode JSON use the decoder of Neovim.
 
 ## Install
 

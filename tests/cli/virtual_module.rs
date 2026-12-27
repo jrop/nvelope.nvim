@@ -174,6 +174,13 @@ fn generates_and_restores_a_development_module_during_install() {
     assert!(project.has(embed));
     commits_development_files(&project);
     assert_eq!(query(), "development contents\n");
+    let contents = json!({ "query": "development contents\n" });
+    assert_eq!(project.lua("return require 'myplug'"), contents);
+    project.write("run.lua", "package.path = './lua/?.lua;lua/?/init.lua' io.stdout:write(require('myplug').query)");
+    if let Some(output) = run_in_lua51(&project.root, "run.lua", &[]) {
+        assert_eq!(output, "development contents\n");
+    }
+    project.remove("run.lua");
 
     let report = project.nvl(&["bundle", "--out", &project.beside("myplug.lua"), "myplug"]).ok();
     let bundle = Bundle::from_report(&report);

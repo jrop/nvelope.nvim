@@ -6,7 +6,7 @@ use crate::check::relate::Lookup;
 use crate::check::state::{Branches, Dead, State};
 use crate::check::types::{Pack, Type, key_text};
 use crate::literal::Key;
-use crate::parser::{BindingId, Edit, Kind, NodeId, Op};
+use crate::parser::{BindingId, Edit, Kind, NodeId, Op, Tree};
 use crate::types::syntax;
 
 /// What a class calls the operator, as in `@operator add` and `__add`.
@@ -121,8 +121,18 @@ impl Checker {
         (to, branches)
     }
 
-    /// Every value that an expression gives, as alternatives.
+    /// Every value that an expression gives to a `return`, a call, or a table, as
+    /// alternatives. LuaJIT gives those one value of a call after a `?.`.
     pub(super) fn multi(&self, node: NodeId, want: Option<&Type>) -> Vec<Pack> {
+        let packs = self.all_values(node, want);
+        if !self.current().tree().is_guarded(node) {
+            return packs;
+        }
+        packs.iter().map(|pack| Pack::of(vec![self.value_at(pack, 0)])).collect()
+    }
+
+    /// Every value that an expression gives to an assignment or a `for`, as alternatives.
+    fn all_values(&self, node: NodeId, want: Option<&Type>) -> Vec<Pack> {
         let file = self.current();
         let cast = self.cast_after(node);
         match file.tree().kind(node) {
@@ -148,12 +158,27 @@ impl Checker {
         }
     }
 
-    /// Every value that a list of expressions gives. `want` says what each position wants.
+    /// Every value that a list of expressions gives to a `return` or a call. `want` says what
+    /// each position wants.
     pub(super) fn values(&self, nodes: &[NodeId], want: impl Fn(usize) -> Option<Type>) -> Vec<Pack> {
+        self.list(nodes, want, Self::multi)
+    }
+
+    /// Every value that a list of expressions gives to an assignment or a `for`.
+    pub(super) fn assigned_values(&self, nodes: &[NodeId], want: impl Fn(usize) -> Option<Type>) -> Vec<Pack> {
+        self.list(nodes, want, Self::all_values)
+    }
+
+    fn list(
+        &self,
+        nodes: &[NodeId],
+        want: impl Fn(usize) -> Option<Type>,
+        read_last: impl Fn(&Self, NodeId, Option<&Type>) -> Vec<Pack>,
+    ) -> Vec<Pack> {
         let Some((last, others)) = nodes.split_last() else { return vec![Pack::default()] };
         let first: Vec<Type> =
             others.iter().enumerate().map(|(i, node)| self.expr(*node, want(i).as_ref())).collect();
-        let mut packs = self.multi(*last, want(others.len()).as_ref());
+        let mut packs = read_last(self, *last, want(others.len()).as_ref());
         for pack in &mut packs {
             pack.items.splice(0..0, first.iter().cloned());
         }
@@ -261,6 +286,16 @@ impl Checker {
         let name = file.tree().node_text(node);
         let known = self.fact(self.global_place(name));
         known.or_else(|| self.global(&String::from_utf8_lossy(name))).unwrap_or_else(|| self.any())
+    }
+}
+
+/// Whether a condition has a `not`, as in `if not name or name == ''`. When the type of `name`
+/// has no nil, this still guards against a caller without types.
+fn tests_for_nil(tree: &Tree, node: NodeId) -> bool {
+    match tree.kind(tree.strip(node)) {
+        Kind::Unary { op: Op::Not, .. } => true,
+        Kind::Binary { left, op: Op::And, right, .. } => tests_for_nil(tree, *left) || tests_for_nil(tree, *right),
+        _ => false,
     }
 }
 
@@ -391,29 +426,73 @@ impl Checker {
         self.read_key(index, |key| self.look(key)).0
     }
 
-    /// What an index gives. It can skip a base that is nil, as in `a?.b`.
-    fn read_index(&self, node: NodeId, base: &Type, key: &Lookup, skips_base: bool, has_nil_key: bool) -> Type {
+    /// Runs one step of a chain such as `a?.b.c`. A nil on the left of a `?.` skips the rest of
+    /// the chain, so the steps after it run only where that value is not nil. `skipped` is the
+    /// state of the paths that skip.
+    pub(super) fn step(&self, node: NodeId, skipped: &mut Option<State>) -> Type {
+        let file = self.current();
+        let t = match file.tree().kind(node) {
+            Kind::Index { .. } if !self.has_cast(node) => self.index_step(node, skipped),
+            Kind::Call { .. } if !self.has_cast(node) => self.at(&self.call_step(node, None, skipped), 0),
+            _ => return self.expr(node, None),
+        };
+        let t = self.force(&t);
+        self.frame().values.borrow_mut().insert(node, t.clone());
+        t
+    }
+
+    /// What is left of `t`, the value of `node`, after the `?.` that follows it.
+    pub(super) fn skip_nil(&self, node: NodeId, t: &Type, skipped: &mut Option<State>) -> Type {
+        if !self.has_nil(t) {
+            return t.clone();
+        }
+        let state = self.copy_state();
+        *skipped = Some(match skipped.take() {
+            Some(before) => self.join(before, state),
+            None => state,
+        });
+        self.narrow_place(node, false, |t| self.non_nil(t));
+        self.non_nil(t)
+    }
+
+    /// Joins the paths that skipped a part of a chain, and says whether there are any.
+    pub(super) fn end_chain(&self, skipped: Option<State>) -> bool {
+        let Some(skipped) = skipped else { return false };
+        self.swap_state(self.join(self.copy_state(), skipped));
+        true
+    }
+
+    fn read_index(&self, node: NodeId, base: &Type, key: &Lookup, has_nil_key: bool) -> Type {
         let fact = self.place(node).and_then(|place| self.fact(place));
         // Reading with a nil key is allowed, and gives nil.
-        let can_lack = skips_base || has_nil_key && fact.is_none();
+        let can_lack = has_nil_key && fact.is_none();
         self.optional_if(fact.unwrap_or_else(|| self.read_member(node, base, key)), can_lack)
     }
 
     fn index_expr(&self, node: NodeId) -> Type {
+        let mut skipped = None;
+        let t = self.index_step(node, &mut skipped);
+        self.optional_if(t, self.end_chain(skipped))
+    }
+
+    fn index_step(&self, node: NodeId, skipped: &mut Option<State>) -> Type {
         let file = self.current();
         let Kind::Index { left, op, .. } = file.tree().kind(node) else { unreachable!("the node is an index") };
-        let base = self.expr(*left, None);
+        let base = self.step(*left, skipped);
         self.see(*left, &base);
-        let skips_base = matches!(op, Op::Nav | Op::NavBracket) && self.has_nil(&base);
-        let base = if skips_base { self.non_nil(&base) } else { self.need(*left, &base, "index") };
+        let base = if op.is_guarded() {
+            self.skip_nil(*left, &base, skipped)
+        } else {
+            self.need(*left, &base, "index")
+        };
         let (key, has_nil_key) = self.read_key(node, |key| self.expr(key, None));
         self.check_read(node, &base, &key);
-        let mut result = self.read_index(node, &base, &key, skips_base, has_nil_key);
+        let mut result = self.read_index(node, &base, &key, has_nil_key);
         if let (Lookup::Name(name), Some(place)) = (&key, self.place(node))
             && let Some(declared) = self.unset_field(&base, name, place)
         {
             self.report_unset(node, place, &declared);
-            result = self.optional_if(declared, skips_base);
+            result = declared;
         }
         match &key {
             Lookup::Type(key) if key.literal().is_none() => self.record_all(node, &base),
@@ -432,13 +511,9 @@ impl Checker {
             _ if self.has_cast(node) => None,
             Kind::Paren { expression, .. } => return self.look(*expression),
             Kind::Name { .. } => Some(self.variable(node)),
-            Kind::Index { left, op, .. } => {
-                let base = self.look(*left);
-                let skips_base = matches!(op, Op::Nav | Op::NavBracket) && self.has_nil(&base);
-                let rest = self.non_nil(&base);
-                let base = if base.is_unknown() || rest.is_never() { self.any() } else { rest };
-                let (key, has_nil_key) = self.read_key(node, |key| self.look(key));
-                Some(self.quietly(|| self.read_index(node, &base, &key, skips_base, has_nil_key)))
+            Kind::Index { .. } => {
+                let (t, can_skip) = self.look_step(node);
+                Some(self.optional_if(t, can_skip))
             }
             _ => None,
         };
@@ -452,6 +527,27 @@ impl Checker {
             self.swap_state(before);
             t
         })
+    }
+
+    /// The type of one step of a chain where nothing skipped it, and whether a nil before a
+    /// `?.` can skip it.
+    pub(super) fn look_step(&self, node: NodeId) -> (Type, bool) {
+        let file = self.current();
+        let (left, is_guarded) = match file.tree().kind(node) {
+            _ if self.has_cast(node) => return (self.look(node), false),
+            Kind::Index { left, op, .. } => (*left, op.is_guarded()),
+            Kind::Call { left, op, .. } => (*left, op.is_some_and(Op::is_guarded)),
+            _ => return (self.look(node), false),
+        };
+        let (base, can_skip) = self.look_step(left);
+        let can_skip = can_skip || is_guarded && self.has_nil(&base);
+        if matches!(file.tree().kind(node), Kind::Call { .. }) {
+            return (self.look(node), can_skip);
+        }
+        let rest = self.non_nil(&base);
+        let base = if base.is_unknown() || rest.is_never() { self.any() } else { rest };
+        let (key, has_nil_key) = self.read_key(node, |key| self.look(key));
+        (self.quietly(|| self.read_index(node, &base, &key, has_nil_key)), can_skip)
     }
 }
 
@@ -534,14 +630,14 @@ impl Checker {
                 basic.boolean.clone()
             }
             Op::Concat => {
-                self.concatenate(left);
+                self.concatenate(left, &self.expr(left, None));
                 let file = self.current();
                 let mut last = right;
                 while let Kind::Binary { left, op: Op::Concat, right, .. } = file.tree().kind(last) {
-                    self.concatenate(*left);
+                    self.concatenate(*left, &self.expr(*left, None));
                     last = *right;
                 }
-                self.concatenate(last);
+                self.concatenate(last, &self.expr(last, None));
                 basic.string.clone()
             }
             Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual => {
@@ -549,8 +645,19 @@ impl Checker {
                 self.check_order(left, right, &a, &b);
                 basic.boolean.clone()
             }
-            _ => self.arithmetic(op, left, right),
+            _ => self.arithmetic(op, left, &self.expr(left, None), right),
         }
+    }
+
+    /// What `target += value` gives. It runs only where nothing skips the target.
+    pub(super) fn compound(&self, op: Op, target: NodeId, value: NodeId) -> Type {
+        let old = self.step(target, &mut None);
+        if op != Op::Concat {
+            return self.arithmetic(op, target, &old, value);
+        }
+        self.concatenate(target, &old);
+        self.concatenate(value, &self.expr(value, None));
+        self.basic().string.clone()
     }
 
     /// Lua only orders two numbers, or two strings.
@@ -569,21 +676,20 @@ impl Checker {
         }
     }
 
-    fn concatenate(&self, part: NodeId) {
-        let t = self.expr(part, None);
-        if self.overloaded(&t, "concat").is_none() {
-            self.operand(part, &t, &self.basic().text, "concatenate");
+    fn concatenate(&self, part: NodeId, t: &Type) {
+        if self.overloaded(t, "concat").is_none() {
+            self.operand(part, t, &self.basic().text, "concatenate");
         }
     }
 
-    fn arithmetic(&self, op: Op, left: NodeId, right: NodeId) -> Type {
+    fn arithmetic(&self, op: Op, left: NodeId, a: &Type, right: NodeId) -> Type {
         let basic = self.basic();
-        let (a, b) = (self.expr(left, None), self.expr(right, None));
+        let b = self.expr(right, None);
         let name = arithmetic_name(op);
-        if let Some(custom) = name.and_then(|name| self.overloaded(&a, name).or_else(|| self.overloaded(&b, name))) {
+        if let Some(custom) = name.and_then(|name| self.overloaded(a, name).or_else(|| self.overloaded(&b, name))) {
             return custom;
         }
-        let a = self.operand(left, &a, &basic.number, "do arithmetic on");
+        let a = self.operand(left, a, &basic.number, "do arithmetic on");
         let b = self.operand(right, &b, &basic.number, "do arithmetic on");
         if name.is_none() {
             return self.integer();
@@ -627,6 +733,11 @@ impl Checker {
                 (first, branches.yes, branches.no)
             }
         };
+        if op == Op::Or && !first.is_never() && self.truthy(&first).is_never() && !tests_for_nil(tree, left) {
+            self.report(left, "never-true", || {
+                format!("this is always `{}`, so the `or` always gives its right side", self.show(&first))
+            });
+        }
         let is_skipped = goes_on.dead.is_some();
         self.swap_state(goes_on);
         let mut wanted = want.cloned();

@@ -113,12 +113,6 @@ impl Checker {
         let place = self.root(binding);
         self.give_place(place, got.clone());
         self.record(binding, &got);
-        for of in self.frame().loops.borrow().iter() {
-            let writes = file.learned.runs.borrow().loop_writes.get(of).expect("the loop runs");
-            let known = writes.borrow().get(&binding).cloned();
-            let now = known.map_or_else(|| got.clone(), |known| self.either(&known, &got));
-            writes.borrow_mut().insert(binding, now);
-        }
     }
 }
 
@@ -132,9 +126,11 @@ impl Checker {
     fn assign_field(&self, node: NodeId, got: &Type, value: Option<NodeId>, is_stated: bool) {
         let file = self.current();
         let tree = file.tree();
-        let Kind::Index { left, right, .. } = tree.kind(node) else { unreachable!("the target is an index") };
+        let Kind::Index { left, op, right, .. } = tree.kind(node) else { unreachable!("the target is an index") };
         let (left, right) = (*left, *right);
-        let base = self.need(left, &self.expr(left, None), "index");
+        // The statement joins the paths that skip it.
+        let base = self.step(left, &mut None);
+        let base = if op.is_guarded() { self.non_nil(&base) } else { self.need(left, &base, "index") };
         self.see(left, &base);
         let mut key = self.key_of(node);
         if let Lookup::Type(_) = key {
@@ -192,21 +188,18 @@ impl Checker {
         let names = keys.iter().filter_map(Type::string_literal);
         written.extend(names.map(|name| (Step::Field(name.to_vec()), now.clone())));
         {
-            let effects = self.frame().effects.borrow().clone();
+            let effects = self.frame().effects.clone();
             let mut all = effects.take();
             for (step, t) in &written {
                 self.add_written(&mut all, step, t);
             }
             *effects.borrow_mut() = all;
         }
-        let any_field_of = self.place(left).filter(|_| keys.iter().any(|key| key.is_string() && key.literal().is_none()));
         if let Some(place) = place {
             self.add_change(Change::Assigned(place));
         }
         self.add_change(Change::Written(Rc::new(written)));
-        if let Some(table) = any_field_of {
-            self.add_change(Change::WrittenIn(table, now.clone()));
-        }
+        self.write_any_field(left, &key_type, &now);
         if let Some(place) = place.filter(|_| !now.is_any() || value.is_some()) {
             self.know(place, now.clone());
         }

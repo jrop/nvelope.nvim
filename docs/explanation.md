@@ -719,29 +719,36 @@ merge can, and the bundle would otherwise ship it.
 
 A registry file keeps the module's code on its source lines by fitting the
 loader on line 1, before the module's first line: `return __load(<key>,
-function(arg, ...) <first line of the module>`. The module's code is the
-function the loader calls. The loader carries the module's type to callers
+function(__arg, ...) local arg = __arg <first line of the module>`. The
+module's code is the function the loader calls. The local is for Lua 5.1, which
+gives a function with `...` a hidden `arg` that hides a parameter of that name. The loader carries the module's type to callers
 through a generic, and the analyzer drops that type when the function is a
 local variable but keeps it when the function is written inline. A one-line
 loader has no room for `---@generic` lines, so it is cast inline to a generic
 function type instead.
 
-A shim changes nothing when it is required, because the Neovim that requires
-it already has the project on `runtimepath`, so the registry is found. A shim
-run as the script with `nvim --clean -l` has no such path, because `--clean`
-leaves the project off `runtimepath`. So, only when it is the script, the shim
+A shim changes nothing when it is required, because a program that finds the
+shim also finds the registry beside it. A shim run as the script, with
+`nvim --clean -l` or with `luajit`, has no such path, because nothing has
+named the project yet. So, only when it is the script, the shim
 sets `arg[0]` to the entry's registry file and runs that file, so the entry's
 own `is_main` guard passes. That registry file is now the script, so it does
 what a bundle's entry does:
 
-1. It prepends `.` to `runtimepath`, so a run from the project's root finds
-   the rest of the registry. It does so whether the shim started it or a
+1. It prepends `./lua` to `package.path`, so a run from the project's root
+   finds the rest of the registry. In Neovim, it also prepends `.` to
+   `runtimepath`, which finds the files of a plugin that are not modules, such
+   as its queries. It does so whether the shim started it or a
    script started it again through `arg[0]`, as test.nvim's workers do.
 2. A require of the entry while the script still runs it, e.g. a spec that
    requires its own test runner, runs the entry again with an empty `arg`,
    instead of failing as a require cycle. The shim runs the file with
    `dofile`, not `require`, so Lua itself never sees that require as a
    loop.
+
+Nothing else in the written files knows about Neovim, so they also run in plain
+LuaJIT. An example is how a file sees that it is the script: Lua names the chunk
+of a script after `arg[0]`, so the loader compares the two, and resolves no path.
 
 A type checker reads both of the shim's returns, and it types an untyped
 `dofile` as `any`. An example of this is a project that calls `dep.new()`

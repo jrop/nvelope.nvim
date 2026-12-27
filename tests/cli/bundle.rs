@@ -152,6 +152,22 @@ fn keeps_a_nested_bundle_from_running_its_main_guard() {
     assert_eq!(project.bundle(Some("entry"), &["--bin"]).run(&[]), "entry-main\n");
 }
 
+#[test]
+fn runs_the_entry_as_the_script_in_a_lua_without_neovim() {
+    let entry = "\
+local M = {}
+function M.main() io.stdout:write(arg[1], ' ', require 'lib') end
+if arg and arg[0] and debug.getinfo(1, 'S').source == '@' .. arg[0] then M.main() end
+return M
+";
+    let project = Project::new(&[("entry.lua", entry), ("lib.lua", "return 'lib ' .. #arg\n")]);
+    let bundle = project.bundle(Some("entry"), &["--bin"]);
+    assert_eq!(bundle.run(&["x"]), "x lib 0");
+    if let Some(output) = run_in_lua51(Path::new("."), &bundle.path, &["x"]) {
+        assert_eq!(output, "x lib 0");
+    }
+}
+
 /// A registry loads nothing on its own, so a script runs it under its own path, and then loads
 /// the module from it.
 #[test]

@@ -3,6 +3,7 @@ use super::{FieldName, Handoff, field_parts};
 use crate::check::Checker;
 use crate::check::program::constant;
 use crate::check::relate::Lookup;
+use crate::check::state::Change;
 use crate::check::types::{Entry, Field, Kind as TypeKind, Made, Origin, Pack, Shape, Type, key_text};
 use crate::literal::Key;
 use crate::parser::{Kind, NodeId, Tree};
@@ -353,6 +354,20 @@ impl Checker {
             }
         };
         shape.fields.borrow_mut().insert(name.clone(), field);
+    }
+
+    /// Records that the table in `node` got the value `t` at `key`, which can be the name of any
+    /// field when it is a `string`.
+    pub(super) fn write_any_field(&self, node: NodeId, key: &Type, t: &Type) {
+        if !self.members(key).iter().any(|key| key.is_string() && key.literal().is_none()) {
+            return;
+        }
+        let Some(table) = self.place(node) else { return };
+        let effects = self.frame().effects.clone();
+        let mut all = effects.take();
+        self.add_written_in(&mut all, table, t);
+        *effects.borrow_mut() = all;
+        self.add_change(Change::WrittenIn(table, t.clone()));
     }
 
     /// Gives an empty table the items that a function may put in it.

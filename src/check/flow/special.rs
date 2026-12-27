@@ -349,7 +349,7 @@ impl Checker {
         let appends_one = operation == Some("append");
         if !(appends_one && arguments.len() < 3 || operation == Some("append_all")) {
             self.add_change(Change::Removed(list));
-            self.frame().effects.borrow().borrow_mut().shrinks = true;
+            self.frame().effects.borrow_mut().shrinks = true;
         }
         let last = arguments.len() - 1;
         let Some(added) = arguments[last].ty.clone().filter(|_| last != position) else { return };

@@ -14,21 +14,9 @@ const EMBED: &str = r#"local M = {}
 ---@param path string
 ---@return string
 function M.text(path)
-  local info = debug.getinfo(1, 'S')
-  local source = info and info.source or ''
-  local cwd = vim.fn.getcwd()
-  local dir = source:sub(1, 1) == '@' and vim.fs.dirname(source:sub(2)) or cwd
-  local root
-  while dir do
-    if vim.fn.filereadable(dir .. '/nvelope.json') == 1 then
-      root = dir
-      break
-    end
-    local parent = vim.fs.dirname(dir)
-    if parent == dir then break end
-    dir = parent
-  end
-  local file, err = io.open((root or cwd) .. '/' .. path, 'rb')
+  -- The project's folder, with its slash, is what comes before the path of this file in it.
+  local project = debug.getinfo(1, 'S').source:sub(2, -1 - #'@PATH@')
+  local file, err = io.open(project .. path, 'rb')
   if not file then error(('@MODULE@: cannot read %s: %s'):format(path, err), 2) end
   local content = file:read '*a'
   file:close()
@@ -69,8 +57,9 @@ pub fn is_dev_path(path: &str) -> bool {
 /// The file of each virtual module, by path below the project, with its kind.
 pub fn dev_files(project: &str) -> BTreeMap<String, (&'static str, String)> {
     let file = |(kind, source): (&'static str, &str)| {
-        let source = source.replace("@MODULE@", &format!("{project}.vendor.nvl.{kind}"));
-        (format!("lua/{project}/vendor/nvl/{kind}.lua"), (kind, source))
+        let path = format!("lua/{project}/vendor/nvl/{kind}.lua");
+        let module = format!("{project}.vendor.nvl.{kind}");
+        (path.clone(), (kind, source.replace("@MODULE@", &module).replace("@PATH@", &path)))
     };
     KINDS.into_iter().zip([BUILD, EMBED, TYPES]).map(file).collect()
 }

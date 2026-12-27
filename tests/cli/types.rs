@@ -30,7 +30,7 @@ local types = require 'myplug.types'
 
 fn unbuilt(init: &str) -> Project {
     Project::new(&[
-        ("nvelope.json", r#"{ "name": "myplug" }"#),
+        ("nvelope.json", r#"{ "name": "myplug", "libs": ["neovim"] }"#),
         ("lua/myplug/types.build.lua", GENERATE),
         ("lua/myplug/init.lua", init),
     ])
@@ -62,15 +62,15 @@ impl Project {
     }
 }
 
-/// Runs `calls` in development, and then in a bundle without the source.
+/// Runs `calls` in Neovim in development, and then in a bundle without the source.
 #[track_caller]
 fn both(init: &str, calls: &[(&str, &str)]) {
     let project = built(init);
     let code = calls.iter().map(|(call, _)| outcome(call)).collect::<Vec<_>>().join(", ");
     let wanted: Vec<&str> = calls.iter().map(|(_, wanted)| *wanted).collect();
-    assert_eq!(project.lua(&format!("return {{ {code} }}")), json!(wanted), "in development");
+    assert_eq!(project.lua_in_neovim(&format!("return {{ {code} }}")), json!(wanted), "in development");
     project.keep_only_the_bundle();
-    assert_eq!(project.lua(&format!("return {{ {code} }}")), json!(wanted), "in a bundle");
+    assert_eq!(project.lua_in_neovim(&format!("return {{ {code} }}")), json!(wanted), "in a bundle");
 }
 
 #[track_caller]
@@ -316,16 +316,17 @@ fn checks_a_list_in_development_and_in_a_bundle_which_carries_its_class() {
     );
 }
 
-#[test]
-fn decodes_json_in_development_and_in_a_bundle_which_carries_its_classes() {
-    let source = "\
+const JSON: &str = "\
 return {
   one = function(text) return types.check_json(text, 'myplug.Point').x end,
   all = function(text) return #types.check_json_list(text, 'myplug.Point') end,
 }
 ";
+
+#[test]
+fn decodes_json_in_development_and_in_a_bundle_which_carries_its_classes() {
     both(
-        &format!("{POINT}{source}"),
+        &format!("{POINT}{JSON}"),
         &[
             ("require('myplug').one '{\"x\": 1}'", "1"),
             ("require('myplug').all '[{\"x\": 1}, {\"x\": 2}]'", "2"),
@@ -336,6 +337,61 @@ return {
             ),
         ],
     );
+}
+
+const NO_DECODER: &str = "needs a library that decodes JSON: add \"neovim\" to `libs` in nvelope.json, or decode \
+     the text and call `check`";
+
+#[test]
+fn fails_a_build_whose_libraries_decode_no_json_at_each_check_that_needs_one() {
+    let project = unbuilt(&format!("{POINT}{JSON}"));
+    project.write("nvelope.json", r#"{ "name": "myplug" }"#);
+    let output = project.nvl(&["build"]);
+    output.fails(&format!("lua/myplug/init.lua:5: `check_json` {NO_DECODER}"));
+    output.fails(&format!("lua/myplug/init.lua:6: `check_json_list` {NO_DECODER}"));
+}
+
+#[test]
+fn has_no_function_for_json_when_no_library_decodes_it() {
+    let project = unbuilt("local types = require 'myplug.types'\nreturn types\n");
+    project.write("nvelope.json", r#"{ "name": "myplug" }"#);
+    project.nvl(&["build"]).ok();
+    let whole = project.read(TYPES);
+    contains(&whole, "function M.check_list(");
+    assert!(!whole.contains("json"));
+}
+
+/// The project that runs a dependency says where, because an older dependency names no library.
+#[test]
+fn decodes_json_in_a_dependency_with_the_libraries_of_the_project_that_vendors_it() {
+    let dep = Remote::new();
+    let init = "\
+local types = require 'dep.types'
+--- @class dep.Point
+--- @field x number
+return function(text) return types.check_json(text, 'dep.Point').x end
+";
+    let files = [
+        ("nvelope.json", r#"{ "name": "dep" }"#),
+        ("lua/dep/types.build.lua", "return require('dep.vendor.nvl.types').generate()\n"),
+        ("lua/dep/init.lua", init),
+    ];
+    dep.commit(&files, Some("v1.0.0"));
+    let project = Project::neovim(&[]);
+    project.install(&[&dep.at("v1.0.0"), "dep"]);
+    assert_eq!(project.lua_in_neovim("return require 'myplug.vendor.dep' '{\"x\": 2}'"), json!(2));
+
+    let plain = Project::new(&[("nvelope.json", r#"{ "name": "myplug" }"#)]);
+    let output = plain.nvl(&["install", &dep.at("v1.0.0"), "--as", "dep"]);
+    output.fails(&format!("lua/dep/init.lua:4: `check_json` {NO_DECODER}"));
+}
+
+#[test]
+fn bundles_another_project_with_the_libraries_of_that_project() {
+    let project = built(&format!("{POINT}{JSON}"));
+    let elsewhere = Project::new(&[]);
+    let (root, out) = (project.path("lua"), project.beside("myplug.lua"));
+    elsewhere.nvl(&["bundle", "myplug", "--root", &root, "--out", &out]).ok();
 }
 
 #[test]

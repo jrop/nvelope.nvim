@@ -64,8 +64,9 @@ FUZZ_SEED=7 cargo test --test parser fuzz
 SEED=7 EDITS=200 cargo test --test check random_edits
 ```
 
-A push of a `v*` tag publishes a release, which only the user does: CI builds the six
-binaries, tests each one on its own platform, and runs `scripts/release.sh`.
+A push of a `v*` tag publishes a release, which only the user does. CI drafts the
+release, and each of the six platforms tests its binary and adds it to the draft. CI
+publishes the draft when everything passed. `scripts/release.sh` holds these steps.
 
 ### Try an unreleased change in a consumer project
 
@@ -121,12 +122,19 @@ Each module says at its top what it is for. This list says what is not in one fi
 - **`src/check/`** - the type checker. It follows types through each function's body in
   order (`flow/`), keeps what is known at one point (`state.rs`) about numbered places
   (`place.rs`), and says which types fit where (`relate.rs`). What is known is a chain of
-  changes: each one holds for the code after it until a later one undoes it. A new kind of
-  change says what it undoes in `undoes`, and nowhere else. A condition runs once, and
-  `test` gives what holds when it is truthy and when it is not. `look` reads what an
-  expression gave, so a condition does not run it again. `program.rs` reads a source
-  only when something asks for it. Each own file runs twice: the first run learns
-  what later code fills in, and the second one reports.
+  changes, the newest first. A fact about a place, such as `Holds`, hides the older ones
+  about that place, as an inner scope hides a name, and it undoes nothing. What code does
+  can also end facts about other places without a new one to put there: after `t = other`,
+  nothing is known about `t.x`. `undoes` says which facts such a change ends, and nothing
+  else does. Code that runs only on some paths, such as the right side of `and` or the
+  rest of `a?.b.c`, gets no rules of its own: keep the state of the other paths
+  (`copy_state`), add what is known on this one (`narrow_place`), run the code, and `join`
+  both. A loop does the same: a pass starts with the state before the loop, joined with
+  that state plus the changes of the pass before it. A condition runs once, and `test`
+  gives what holds when it is truthy and when it is not. `look` reads what an expression
+  gave, so a condition does not run it again. `program.rs` reads a source only when
+  something asks for it. Each own file runs twice: the first run learns what later code
+  fills in, and the second one reports.
 - **`src/check/std.lua`** and **`libs/`** - what the checker knows. `std.lua` holds the
   types of LuaJIT's library. A folder in `libs/` describes a host, such as Neovim, and the
   `libs` key of a project names the ones that it runs in. These files are plain Lua, which

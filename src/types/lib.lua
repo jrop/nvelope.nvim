@@ -221,7 +221,9 @@ function M.union(...)
         if not rules_out(found, path) then candidates[#candidates + 1] = found end
       end
       if #candidates ~= 1 then return mismatch(problems, path, text, value) end
-      vim.list_extend(problems, candidates[1])
+      for _, problem in ipairs(candidates[1]) do
+        problems[#problems + 1] = problem
+      end
     end,
   }
 end
@@ -310,14 +312,18 @@ local function verify(checker, value, label)
   if #problems > 0 then error(report(label, problems), 3) end
 end
 
+--- How the host of the project decodes JSON, with null as nil. It raises when the text is not JSON.
+--- @alias nvelope.types.DecodeJson fun(text: string): unknown
+
+--- @param decode nvelope.types.DecodeJson
 --- @param text string?
 --- @param label string
 --- @return unknown
-local function parse(text, label)
+local function parse(decode, text, label)
   if type(text) ~= 'string' then
-    error(('%s: expected JSON text, got %s'):format(label, vim.inspect(text)), 3)
+    error(('%s: expected JSON text, got %s'):format(label, describe(text)), 3)
   end
-  local ok, value = pcall(vim.json.decode, text, { luanil = { object = true, array = true } })
+  local ok, value = pcall(decode, text)
   if not ok then error(('%s: invalid JSON: %s'):format(label, value), 3) end
   return value
 end
@@ -353,25 +359,27 @@ function M.check_list(value, name, what)
 end
 
 --- The JSON `text`, with null as nil, checked as `check` does.
+--- @param decode nvelope.types.DecodeJson
 --- @param text string?
 --- @param name string
 --- @param what? string
 --- @return unknown
-function M.check_json(text, name, what)
+function M.check_json(decode, text, name, what)
   local checker, label = resolve(name), what or name
-  local value = parse(text, label)
+  local value = parse(decode, text, label)
   verify(checker, value, label)
   return value
 end
 
 --- The JSON `text`, with null as nil, checked as `check_list` does.
+--- @param decode nvelope.types.DecodeJson
 --- @param text string?
 --- @param name string
 --- @param what? string
 --- @return unknown[]
-function M.check_json_list(text, name, what)
+function M.check_json_list(decode, text, name, what)
   local checker, label = M.array(resolve(name)), what or name .. '[]'
-  local value = parse(text, label)
+  local value = parse(decode, text, label)
   verify(checker, value, label)
   return value --[[@as unknown[] ]]
 end

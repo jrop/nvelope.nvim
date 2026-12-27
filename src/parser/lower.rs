@@ -5,8 +5,10 @@ use super::edit::{Edit, apply_edits};
 use super::grammar::parse;
 use super::lexer::code_point;
 use super::read::number;
+use super::scope::{Scope, scope};
 use super::token::{Span, TokenKind};
 use crate::number::format_g;
+use std::cell::OnceCell;
 
 type Lowered = Result<Option<Vec<Edit>>, Diagnostic>;
 
@@ -72,10 +74,11 @@ struct Suffix<'a> {
 
 struct Lowering<'a> {
     tree: &'a Tree,
+    scope: OnceCell<Scope<'a>>,
 }
 
 fn syntax_edits(tree: &Tree) -> Result<Vec<Edit>, Diagnostic> {
-    let lowering = Lowering { tree };
+    let lowering = Lowering { tree, scope: OnceCell::new() };
     let mut out = Ok(Vec::new());
     tree.visit(tree.root, |visit, node, parent| {
         let Ok(edits) = &mut out else { return Next::Stop };
@@ -129,8 +132,8 @@ impl<'a> Lowering<'a> {
                 self.replace(node, &[b"bit.bnot(", trim_blanks(operand), b")"])
             }
             Kind::Unary { op_token, .. } => Ok(self.standard_spelling(*op_token)),
-            Kind::Index { .. } | Kind::Call { .. } => match self.first_guard(node) {
-                Some(guard) => self.navigation(node, guard, parent),
+            Kind::Index { .. } | Kind::Call { .. } => match self.guards(node).last() {
+                Some(first) => self.navigation(node, first, parent),
                 None => Ok(None),
             },
             Kind::Local { keyword, .. } | Kind::LocalFunction { keyword, .. } => {
@@ -175,6 +178,12 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// A local can be read twice, because a read of one runs no code.
+    fn is_local(&self, node: NodeId) -> bool {
+        matches!(self.tree.kind(node), Kind::Name { .. })
+            && self.scope.get_or_init(|| scope(self.tree, None)).binding_of.contains_key(&node)
+    }
+
     /// Whether the node uses the `...` of the function around it.
     fn uses_vararg(&self, node: NodeId) -> bool {
         let mut found = false;
@@ -193,7 +202,29 @@ impl<'a> Lowering<'a> {
         if self.uses_vararg(node) { b", ..." } else { b"" }
     }
 
+    /// Whether the value is never false or nil, whatever the program does.
+    fn is_always_true(&self, node: NodeId) -> bool {
+        match self.tree.kind(node) {
+            Kind::Number { .. }
+            | Kind::String { .. }
+            | Kind::Table { .. }
+            | Kind::Function { .. } => true,
+            Kind::Boolean { .. } => self.text(node) == b"true",
+            Kind::Paren { expression, .. } => self.is_always_true(*expression),
+            _ => false,
+        }
+    }
+
     fn coalesce(&self, node: NodeId, left: NodeId, right: NodeId) -> Lowered {
+        if self.is_local(left) {
+            let (left, default) = (self.text(left), self.text(right));
+            if self.is_always_true(right) {
+                return self.replace(node, &[b"(", left, b" == nil and ", default, b" or ", left, b")"]);
+            }
+            if default == b"false" {
+                return self.replace(node, &[b"(", left, b" ~= nil and ", left, b")"]);
+            }
+        }
         let value = &self.fresh_name("__nvl_value")[..];
         let varargs = self.varargs(node);
         self.replace(node, &[
@@ -244,10 +275,24 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The `?.` step of a chain that runs before the others.
-    fn first_guard(&self, node: NodeId) -> Option<Suffix<'a>> {
+    /// The `?.` steps of a chain. The last step comes first.
+    fn guards(&self, node: NodeId) -> impl Iterator<Item = Suffix<'a>> {
         let chain = std::iter::successors(self.suffix(node), |suffix| self.suffix(suffix.left));
-        chain.filter(|suffix| suffix.op.is_some_and(Op::is_guarded)).last()
+        chain.filter(|suffix| suffix.op.is_some_and(Op::is_guarded))
+    }
+
+    /// Whether the statement `parent` takes more than one value from the call `node`.
+    /// LuaJIT gives those of a call after a `?.` only to an assignment or a `for`, so a
+    /// `return` or an argument gets one.
+    fn takes_several(&self, node: NodeId, parent: NodeId) -> bool {
+        let (wanted, values) = match self.tree.kind(parent) {
+            Kind::Local { names, values, .. } => (names.items.len(), values),
+            Kind::Assign { targets, values, .. } => (targets.items.len(), values),
+            Kind::GenericFor { values, .. } => (3, values),
+            _ => return false,
+        };
+        let is_call = matches!(self.tree.kind(node), Kind::Call { .. });
+        is_call && values.items.last() == Some(&node) && wanted > values.items.len()
     }
 
     /// The name of the method that a `?.` calls, as in `a:m?.()`, and its object.
@@ -277,7 +322,17 @@ impl<'a> Lowering<'a> {
         if is_blank(text, b" \t\n\r\x0B\x0C") { b"" } else { text }
     }
 
-    fn navigation(&self, node: NodeId, guard: Suffix, parent: Option<NodeId>) -> Lowered {
+    fn navigation(&self, node: NodeId, first: Suffix, parent: Option<NodeId>) -> Lowered {
+        let is_statement =
+            parent.is_some_and(|parent| matches!(self.tree.kind(parent), Kind::CallStatement { .. }));
+        let takes_several = parent.is_some_and(|parent| self.takes_several(node, parent));
+        if !is_statement && !takes_several && self.is_local(first.left) {
+            let base = self.text(first.left);
+            let chain = self.unguarded_chain(first, node);
+            return self.replace(node, &[b"((", base, b" ~= nil or nil) and ", base, &chain, b")"]);
+        }
+        // After the last `?.`, the function returns a plain call, which keeps all its values.
+        let guard = self.guards(node).next().unwrap_or(first);
         let value = &self.fresh_name("__nvl_value")[..];
         let varargs = self.varargs(node);
         let (rest, argument) = if let Some((object, method)) = self.guarded_method(guard) {
@@ -296,9 +351,11 @@ impl<'a> Lowering<'a> {
             (rest.concat(), guard.left)
         };
         // A statement that starts with a parenthesis could go on with the line before.
-        let is_statement =
-            parent.is_some_and(|parent| matches!(self.tree.kind(parent), Kind::CallStatement { .. }));
-        let (open, close): (&[u8], &[u8]) = if is_statement { (b"do ", b" end") } else { (b"", b"") };
+        let (open, close): (&[u8], &[u8]) = match self.tree.kind(node) {
+            _ if is_statement => (b"do ", b" end"),
+            Kind::Call { .. } if !takes_several => (b"(", b")"),
+            _ => (b"", b""),
+        };
         let argument = self.text(argument);
         self.replace(node, &[
             open, b"(function(", value, varargs, b") ", &rest, b" end)(", argument, varargs, b")", close,
@@ -308,7 +365,7 @@ impl<'a> Lowering<'a> {
     /// An assignment through `?.` does nothing when the base is nil, and does not
     /// evaluate the value then.
     fn guarded_assignment(&self, statement: NodeId, target: NodeId) -> Lowered {
-        let Some(guard) = self.first_guard(target) else { return Ok(None) };
+        let Some(guard) = self.guards(target).last() else { return Ok(None) };
         if self.guarded_method(guard).is_some() {
             let span = self.tree.span(guard.node);
             return fail(span, "a ?. method call cannot be part of an assignment target");

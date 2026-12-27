@@ -139,7 +139,7 @@ impl Build {
                 bail!("{}", stale.join("\nnvl: "));
             }
         } else {
-            lines = build::run(Path::new("."), false)?;
+            lines = build::run(Path::new("."), Path::new("."), false)?;
             lines.extend(deps::write_dev_files()?.iter().map(|kind| format!("wrote virtual module {kind}")));
         }
         if lines.is_empty() {
@@ -633,6 +633,7 @@ impl SelfUpdate {
 struct RunBuildScript {
     script: String,
     out: PathBuf,
+    libs: Vec<String>,
 }
 
 /// The versions of this program and of the Neovim on PATH, whose definitions `check` reads.
@@ -722,9 +723,9 @@ fn run() -> Result<Output> {
             Ok(Output { text: include_bytes!("../skills/nvelope/SKILL.md").to_vec(), status: 0 })
         }
         Command::SelfUpdate(_) => SelfUpdate::run(),
-        Command::RunBuildScript(RunBuildScript { script, out }) => {
+        Command::RunBuildScript(RunBuildScript { script, out, libs }) => {
             // The nvl that runs this command reports the message as its own.
-            let result = build::run_script(&script, &out);
+            let result = build::run_script(&script, &out, libs);
             Ok(Output::status(result.map_or_else(|Error(message)| { eprintln!("{message}"); 1 }, |()| 0)))
         }
     }

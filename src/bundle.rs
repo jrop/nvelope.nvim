@@ -107,14 +107,15 @@ fn required_virtual_modules(sources: &[Source], kind: &str) -> BTreeSet<String> 
 }
 
 /// The modules under `root`, read after its project's build scripts ran. No two files
-/// share a module id, and `entry` is among them.
-fn discover(root: &str, exclude: &[String], entry: Option<&str>) -> Result<Vec<Source>> {
+/// share a module id, and `entry` is among them. The modules run in `vendoring`, the project
+/// that vendors them, or in their own.
+fn discover(root: &str, exclude: &[String], entry: Option<&str>, vendoring: Option<&Path>) -> Result<Vec<Source>> {
     let dir = Path::new(root);
     if !dir.exists() {
         bail!("source root not found: {root}");
     }
     let asset_root = virtual_module::asset_root(dir)?;
-    build::run(&asset_root, false)?;
+    build::run(&asset_root, vendoring.unwrap_or(&asset_root), false)?;
     let mut excludes = Vec::new();
     for glob in exclude {
         let invalid = |Error(message)| Error(format!("invalid --exclude glob {}: {message}", quoted(glob)));
@@ -383,15 +384,16 @@ fn generate(sources: &[Source], modules: &HashMap<String, Linked>, options: &Opt
         });
         // The entry's body is a named function, because the bundle's last line calls it
         // without the cache when the file runs again. It takes `arg` as a parameter, so
-        // each caller decides whether the entry is the script.
+        // each caller decides whether the entry is the script. Lua 5.1 gives a function with
+        // `...` a hidden local `arg`, which hides any other `arg`.
         //
         // Every module shares the bundle's source path, so the main guard of a library
         // (its source compared with `arg[0]`) would pass when the bundle runs. So every
         // other module sees `arg` as plain plugin code in Neovim does: an empty table.
         let (before, after) = if entry == Some(&**id) {
-            let load = format!("return __load({key}, (...), __entry, arg, ...)");
+            let load = format!("return __load({key}, (...), __entry, __arg, ...)");
             (
-                "\n---@param arg string[]\nlocal function __entry(arg, ...)\n".to_string(),
+                "\nlocal __arg = arg\n---@param __arg string[]\nlocal function __entry(__arg, ...)\nlocal arg = __arg\n".to_string(),
                 format!("\nend\n__mods._{hash} = function(...) {load} end\n"),
             )
         } else {
@@ -485,7 +487,7 @@ pub fn bundle(options: &Options) -> Result<Bundled> {
         // A registry returns no single module, so its file is named after the package.
         (None, None) => format!("dist/{}.lua", package_name(Path::new(&root), "pass --out")?),
     };
-    let sources = discover(&root, settings.exclude.as_deref().unwrap_or(&[]), entry)?;
+    let sources = discover(&root, settings.exclude.as_deref().unwrap_or(&[]), entry, None)?;
     let below = format!("{}/", files::absolute(Path::new(&root))?);
     if files::absolute(Path::new(&out))?.starts_with(&below) {
         bail!("--out must be outside the source root ({root})");
@@ -520,6 +522,8 @@ pub struct LinkOptions<'a> {
     pub key: &'a str,
     /// The registry name of each vendored module, which is built apart, by module id.
     pub vendored: HashMap<String, String>,
+    /// The folder of the project that vendors the package.
+    pub project: &'a Path,
 }
 
 pub struct LinkedPackage {
@@ -534,7 +538,7 @@ pub struct LinkedPackage {
 /// `<folder>.dep.util`. The result holds what the entry reaches, or every module without
 /// an entry.
 pub fn link(options: LinkOptions) -> Result<LinkedPackage> {
-    let sources = discover(&options.root, &options.exclude, options.entry)?;
+    let sources = discover(&options.root, &options.exclude, options.entry, Some(options.project))?;
     let path = |source: &Source| registry::module_path(options.folder, &source.below);
     let names: BTreeMap<String, String> = sources
         .iter()

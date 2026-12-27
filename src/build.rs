@@ -4,7 +4,7 @@
 use crate::literal::{self, Fields, Key, Value};
 use crate::parser::pretty;
 use crate::types::code;
-use crate::{Error, Result, bail, files, in_parallel, virtual_module};
+use crate::{Error, Result, bail, files, in_parallel, manifest, virtual_module};
 use mlua::Lua;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -70,14 +70,14 @@ fn message(error: &mlua::Error) -> String {
 
 /// Lets the script require `<name>.vendor.nvl.types`, whose `generate` only a build
 /// implements: the source of the types module that the script stands for.
-fn add_types_module(lua: &Lua, script: &str) -> mlua::Result<()> {
+fn add_types_module(lua: &Lua, script: &str, libs: Vec<String>) -> mlua::Result<()> {
     let output = script.strip_prefix("lua/").and_then(|path| path.strip_suffix(".build.lua"));
     let output = output.map(|path| path.strip_suffix("/init").unwrap_or(path).replace('/', "."));
     let generate = lua.create_function(move |lua, ()| {
         let Some(output) = &output else {
             return Err(mlua::Error::runtime("a types module is written by a build script under lua/"));
         };
-        let source = code::module(Path::new("."), output);
+        let source = code::module(Path::new("."), output, &libs);
         lua.create_string(source.map_err(|Error(message)| mlua::Error::runtime(message))?)
     })?;
     let types = lua.create_table_from([("generate", generate)])?;
@@ -91,14 +91,14 @@ fn add_types_module(lua: &Lua, script: &str) -> mlua::Result<()> {
 
 /// Runs a build script of the project in the working directory, and returns the Lua
 /// source that it stands for. The script can require the project's modules.
-fn source_of(script: &str) -> Result<Vec<u8>> {
+fn source_of(script: &str, libs: Vec<String>) -> Result<Vec<u8>> {
     // A build script is code of the project, so it gets every library of Lua.
     let lua = unsafe { Lua::unsafe_new() };
     let result = || -> mlua::Result<mlua::Value> {
         let package: mlua::Table = lua.globals().get("package")?;
         let path: String = package.get("path")?;
         package.set("path", format!("./lua/?.lua;./lua/?/init.lua;{path}"))?;
-        add_types_module(&lua, script)?;
+        add_types_module(&lua, script, libs)?;
         lua.load(Path::new(script)).eval()
     };
     let result = result().map_err(|error| Error(message(&error)))?;
@@ -112,20 +112,21 @@ fn source_of(script: &str) -> Result<Vec<u8>> {
 }
 
 /// The hidden command: what the script prints is apart from its result, which goes to
-/// the file `out`.
-pub fn run_script(script: &str, out: &Path) -> Result<()> {
-    files::write(out, &source_of(script)?)
+/// the file `out`. `libs` are the libraries where the project's code runs.
+pub fn run_script(script: &str, out: &Path, libs: Vec<String>) -> Result<()> {
+    files::write(out, &source_of(script, libs)?)
 }
 
 /// The file that a script stands for. The script runs in a process of its own, in the
 /// folder of its project, so it can neither end this program nor change its state.
-fn output_of(dir: &Path, script: &str) -> Result<Vec<u8>> {
+fn output_of(dir: &Path, script: &str, libs: &[String]) -> Result<Vec<u8>> {
     let folder = files::TemporaryFolder::new()?;
     let result = folder.0.join("result.lua");
     let run = || {
         Command::new(std::env::current_exe()?)
             .args([COMMAND, script])
             .arg(&result)
+            .args(libs)
             .current_dir(dir)
             .stdin(Stdio::null())
             .output()
@@ -147,12 +148,21 @@ fn output_of(dir: &Path, script: &str) -> Result<Vec<u8>> {
     Ok([header.as_bytes(), &formatted, b"-- stylua: ignore end\n"].concat())
 }
 
+fn libs_of(project: &Path) -> Result<Vec<String>> {
+    const WHAT: &str = "nvelope.json";
+    match files::read(&project.join(WHAT))? {
+        Some(text) => manifest::libs(&manifest::decode(&text, WHAT)?, WHAT),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// Each output of a build script under `dir` that differs from its file, by path below
-/// `dir`.
-fn plan(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+/// `dir`. The code runs where the libraries of `project` are.
+fn plan(dir: &Path, project: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let libs = libs_of(project)?;
     let mut scripts = files::own_lua(dir)?;
     scripts.retain(|path| path.ends_with(".build.lua"));
-    let outputs = in_parallel(&scripts, |script| output_of(dir, script))?;
+    let outputs = in_parallel(&scripts, |script| output_of(dir, script, &libs))?;
     let mut changed = BTreeMap::new();
     for (script, content) in scripts.iter().zip(outputs) {
         let output = script.replace(".build.lua", ".lua");
@@ -164,9 +174,10 @@ fn plan(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
 }
 
 /// Runs every build script under `dir`, writes what changed, and returns one line per
-/// file. When `frozen`, a change is an error instead.
-pub fn run(dir: &Path, frozen: bool) -> Result<Vec<String>> {
-    let changed = plan(dir)?;
+/// file. When `frozen`, a change is an error instead. The code runs where the libraries of
+/// `project` are, which is `dir` or the project that vendors it.
+pub fn run(dir: &Path, project: &Path, frozen: bool) -> Result<Vec<String>> {
+    let changed = plan(dir, project)?;
     if frozen && !changed.is_empty() {
         let outputs: Vec<String> = changed.into_keys().collect();
         bail!("install --frozen: would write {}", outputs.join(", would write "));
@@ -181,5 +192,5 @@ pub fn run(dir: &Path, frozen: bool) -> Result<Vec<String>> {
 
 /// One line per file under `dir` that `run` would write.
 pub fn check(dir: &Path) -> Result<Vec<String>> {
-    Ok(plan(dir)?.into_keys().map(|path| format!("{path} is stale: run nvl build")).collect())
+    Ok(plan(dir, dir)?.into_keys().map(|path| format!("{path} is stale: run nvl build")).collect())
 }

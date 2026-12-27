@@ -6,7 +6,7 @@ use crate::check::lua_pattern::{self, Capture};
 use crate::check::place::{Place, Step};
 use crate::check::program::File;
 use crate::check::relate::{Solver, Subst};
-use crate::check::state::{Change, Dead};
+use crate::check::state::{Change, Dead, State};
 use crate::check::types::{BodyKey, Function, Kind as TypeKind, Pack, Type};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op, Tree};
@@ -160,6 +160,9 @@ impl Checker {
         for (step, t) in &effects.fields {
             self.add_written(out, step, t);
         }
+        for (table, t) in &effects.tables {
+            self.add_written_in(out, *table, t);
+        }
         for callee in &effects.calls {
             if out.unknown {
                 break;
@@ -171,6 +174,11 @@ impl Checker {
     pub(super) fn add_written(&self, effects: &mut Effects, step: &Step, t: &Type) {
         let written = effects.fields.get(step).map_or_else(|| t.clone(), |known| self.either(known, t));
         effects.fields.insert(step.clone(), written);
+    }
+
+    pub(super) fn add_written_in(&self, effects: &mut Effects, table: Place, t: &Type) {
+        let written = effects.tables.get(&table).map_or_else(|| t.clone(), |known| self.either(known, t));
+        effects.tables.insert(table, written);
     }
 
     /// Forgets what a call may have changed. Without a callee, nothing describes the code that
@@ -187,7 +195,7 @@ impl Checker {
         }
         frame.calls.list.borrow_mut().extend(calls);
         {
-            let effects = frame.effects.borrow().clone();
+            let effects = frame.effects.clone();
             let mut effects = effects.borrow_mut();
             for callee in &callees {
                 match callee.function() {
@@ -243,6 +251,9 @@ impl Checker {
             self.add_change(Change::AllWritten);
         } else if !effects.fields.is_empty() {
             self.add_change(Change::Written(Rc::new(effects.fields.clone())));
+        }
+        if !effects.unknown {
+            effects.tables.iter().for_each(|(table, t)| self.add_change(Change::WrittenIn(*table, t.clone())));
         }
         if effects.shrinks {
             self.add_change(Change::Removed(None));
@@ -661,6 +672,15 @@ impl Checker {
 /// Calls
 impl Checker {
     pub(super) fn call(&self, node: NodeId, want: Option<&Type>) -> Vec<Pack> {
+        let mut skipped = None;
+        let mut results = self.call_step(node, want, &mut skipped);
+        if self.end_chain(skipped) {
+            results.insert(0, Pack::of(vec![self.nil()]));
+        }
+        results
+    }
+
+    pub(super) fn call_step(&self, node: NodeId, want: Option<&Type>, skipped: &mut Option<State>) -> Vec<Pack> {
         let file = self.current();
         let tree = file.tree();
         let Kind::Call { left, op, arguments: list, .. } = tree.kind(node) else { unreachable!("the node is a call") };
@@ -674,15 +694,13 @@ impl Checker {
                 return result;
             }
         }
-        let mut is_optional = false;
         let mut receiver = None;
         let mut callee;
         if let Kind::Index { left: object, op: colon @ (Op::Colon | Op::NavColon), .. } = tree.kind(callee_node) {
-            let t = self.expr(*object, None);
+            let t = self.step(*object, skipped);
             self.see(*object, &t);
             let t = if *colon == Op::NavColon {
-                is_optional = self.has_nil(&t);
-                self.non_nil(&t)
+                self.skip_nil(*object, &t, skipped)
             } else {
                 self.need(*object, &t, "call a method of")
             };
@@ -692,12 +710,11 @@ impl Checker {
             self.record_read(callee_node, &callee);
             receiver = Some(Argument { node: *object, ty: Some(t) });
         } else {
-            callee = self.expr(callee_node, None);
+            callee = self.step(callee_node, skipped);
         }
         self.see(callee_node, &callee);
         if *op == Some(Op::NavParen) {
-            is_optional |= self.has_nil(&callee);
-            callee = self.non_nil(&callee);
+            callee = self.skip_nil(callee_node, &callee, skipped);
         } else if !callee.is_any() {
             callee = self.need(callee_node, &callee, "call");
         }
@@ -712,9 +729,6 @@ impl Checker {
         let site = Site { node, callee: callee_node, is_method: receiver.is_some() };
         arguments.list.splice(0..0, receiver);
         let mut results = Vec::new();
-        if is_optional {
-            results.push(Pack::of(vec![self.nil()]));
-        }
         for given in self.combinations(&callee, arguments) {
             results.extend(self.invoke(site, &callee, given, want));
         }

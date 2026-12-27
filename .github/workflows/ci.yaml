@@ -12,13 +12,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
 jobs:
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
@@ -33,13 +32,33 @@ jobs:
           key: ci-${{ hashFiles('mise.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml') }}
       - run: cargo run --release --locked -- run ci
 
+  # The release of a tag is a draft, which only maintainers see, until every file is in it.
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh scripts/release.sh draft "$GITHUB_REF_NAME"
+
   # The file of each platform. The Linux ones are static, so they run on any distribution, and
   # Alpine builds static programs by default. Only a build of a tag knows its version, and the
   # tests run on a build without one.
   build:
     name: build ${{ matrix.name }}
+    needs: draft
+    # Only a tag has a draft to wait for.
+    if: ${{ !cancelled() && needs.draft.result != 'failure' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    # The last step writes to the draft. The steps that run the code of the crates do not get
+    # the token.
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -64,6 +83,8 @@ jobs:
       # Some tests compare the bytes of a source.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Read the version of Rust
         id: rust
@@ -95,6 +116,8 @@ jobs:
       # Some cases check what Neovim does with the output of nvl.
       - name: Install Neovim
         if: runner.os != 'Linux'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           case "${{ matrix.name }}" in
             macos-x64) asset=nvim-macos-x86_64.tar.gz ;;
@@ -148,17 +171,22 @@ jobs:
           name: nvl-${{ matrix.name }}
           path: nvl-${{ matrix.name }}*
 
-  release:
+      - name: Add the file to the draft
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh scripts/release.sh add "$GITHUB_REF_NAME" nvl-${{ matrix.name }}*
+
+  # Runs only when the checks and all six builds passed.
+  publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [ci, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: release
-          merge-multiple: true
-      - run: sh scripts/release.sh "$GITHUB_REF_NAME" release
+      - run: sh scripts/release.sh publish "$GITHUB_REF_NAME"

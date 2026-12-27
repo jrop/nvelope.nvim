@@ -1,16 +1,15 @@
 //! Statements, loops, and what comments say about them.
 use super::functions::Owner;
-use super::{Block, Effects, FieldName, field_parts};
+use super::{Block, FieldName, field_parts};
 use crate::check::Checker;
 use crate::check::place::Place;
 use crate::check::program::{File, constant};
 use crate::check::relate::Lookup;
-use crate::check::state::{Change, Condition, Dead, State, Told};
+use crate::check::state::{Branches, Change, Condition, Dead, State, Told};
 use crate::check::types::{Kind as TypeKind, Pack, Type, Vars};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op, Tree};
 use crate::types::docs::{Doc, DocCast, without_comment};
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -173,8 +172,17 @@ impl Checker {
             if self.is_dead() && !file.is_own && frame.found.borrow().is_empty() {
                 self.set_dead(None);
             }
+            let is_target = |statement: &NodeId| match tree.kind(*statement) {
+                Kind::Label { name, .. } => frame.gotos.borrow().contains_key(&file.text(*name)),
+                _ => false,
+            };
             let dead = frame.state.borrow().dead;
-            if dead.is_some() {
+            // A `goto` can lead past the end of a path, to a label below it.
+            if dead.is_some() && tree.statements(block)[i..].iter().any(is_target) {
+                if !is_target(statement) {
+                    continue;
+                }
+            } else if dead.is_some() {
                 self.set_dead(None);
                 // Someone may still write the rest of a file that does not parse, such as a
                 // line below a `return`.
@@ -208,10 +216,16 @@ impl Checker {
             Kind::FunctionStatement { target, is_method, body, .. } => {
                 self.function_statement(node, *target, *is_method, *body);
             }
-            Kind::Assign { targets, values, .. } => self.assign_statement(node, &targets.items, &values.items),
+            Kind::Assign { targets, values, .. } => {
+                self.where_target_exists(targets.items[0], || {
+                    self.assign_statement(node, &targets.items, &values.items);
+                });
+            }
             Kind::CompoundAssign { target, op, value, .. } => {
-                let t = self.binary(*op, *target, *value, None);
-                self.assign(*target, &t, Some(*value), false);
+                self.where_target_exists(*target, || {
+                    let t = self.compound(*op, *target, *value);
+                    self.assign(*target, &t, Some(*value), false);
+                });
             }
             Kind::CallStatement { expression } => {
                 self.call(*expression, None);
@@ -242,7 +256,20 @@ impl Checker {
                 self.frame().breaks.borrow_mut().push(state);
                 self.set_dead(Some(Dead::Stopped));
             }
-            Kind::Continue { .. } | Kind::Goto { .. } => self.set_dead(Some(Dead::Stopped)),
+            Kind::Continue { .. } => {
+                let state = self.copy_state();
+                self.frame().continues.borrow_mut().push(state);
+                self.set_dead(Some(Dead::Stopped));
+            }
+            Kind::Goto { label, .. } => {
+                let (label, state) = (file.text(*label), self.copy_state());
+                self.frame().gotos.borrow_mut().entry(label).or_default().push(state);
+                self.set_dead(Some(Dead::Stopped));
+            }
+            Kind::Label { name, .. } => {
+                let states = self.frame().gotos.borrow_mut().remove(&file.text(*name));
+                self.join_all(states.unwrap_or_default());
+            }
             _ => {}
         }
     }
@@ -294,7 +321,7 @@ impl Checker {
                 told = Some(self.tell(&before, branches));
                 vec![Pack::of(vec![t])]
             }
-            _ => self.values(values, |i| declared.get(i).cloned()),
+            _ => self.assigned_values(values, |i| declared.get(i).cloned()),
         };
         self.check_count_of_results(names, values, &packs);
         let mut places = Vec::new();
@@ -440,6 +467,25 @@ impl Checker {
         self.assign(target, &made, Some(node), doc.is_some_and(|doc| doc.has_signature));
     }
 
+    /// Runs the assignment to `target`. After a nil on the left of a `?.` in the target, Lua
+    /// skips the whole statement, also the value.
+    fn where_target_exists(&self, target: NodeId, assign: impl FnOnce()) {
+        let file = self.current();
+        let Kind::Index { left, op, .. } = file.tree().kind(target) else { return assign() };
+        if !file.tree().is_guarded(target) {
+            return assign();
+        }
+        let mut skipped = None;
+        self.quietly(|| {
+            let base = self.step(*left, &mut skipped);
+            if op.is_guarded() {
+                self.skip_nil(*left, &base, &mut skipped);
+            }
+        });
+        assign();
+        self.end_chain(skipped);
+    }
+
     fn assign_statement(&self, node: NodeId, targets: &[NodeId], values: &[NodeId]) {
         let (file, frame) = (self.current(), self.frame());
         let tree = file.tree();
@@ -458,7 +504,7 @@ impl Checker {
             vec![Pack::of(vec![self.closure_of(values[0], body, doc, None, owner)])]
         } else {
             let mut packs = self.while_assigning(targets, || {
-                self.values(values, |i| match types.get(i) {
+                self.assigned_values(values, |i| match types.get(i) {
                     Some(read) => Some(self.resolve(read, &frame.vars)),
                     None => self.wanted(*targets.get(i)?),
                 })
@@ -553,75 +599,71 @@ impl Checker {
 
 /// Loops
 impl Checker {
-    /// Runs a loop's body. What the body assigns is forgotten first, because a later pass
-    /// starts with it. `enter` makes what holds at the start of each pass. It gives what holds
-    /// when the loop ends by itself, unless that is what held before the loop. `until` is the
-    /// condition of a `repeat`.
-    fn run_loop(&self, node: NodeId, body: NodeId, until: Option<NodeId>, enter: impl FnOnce() -> Option<State>) {
-        let (file, frame) = (self.current(), self.frame());
-        let runs = file.learned.runs.borrow().clone();
-        let writes = runs.loop_writes.get(&node);
-        if writes.is_none() {
-            runs.loop_writes.set(node, Rc::default());
-        }
-        for binding in &file.source.usage.writes_in[&node] {
-            let is_visible = frame.visible.borrow().contains(binding);
-            if !is_visible {
-                continue;
-            }
-            let place = self.root(*binding);
-            let now = self.fact(place).unwrap_or_else(|| self.binding_type(*binding));
-            // The first pass saw everything that the body assigns, except from a nested
-            // function.
-            let seen = writes.as_ref().filter(|_| !self.has_closure_writes(*binding));
-            let later = seen.and_then(|writes| writes.borrow().get(binding).cloned());
-            let later = later.unwrap_or_else(|| self.binding_type(*binding));
-            self.give_place(place, self.either(&now, &later));
-        }
-        let outer = frame.effects.replace(Rc::default());
-        let calls_before = frame.calls.list.borrow().len();
-        if let Some(known) = runs.loop_effects.get(&node) {
-            self.forget_effects(&known);
-        }
+    /// Runs a loop. A pass starts with what held before the loop, or with what the pass before
+    /// it changed. `enter` makes what holds in the body. It gives what holds when the loop ends
+    /// by itself, unless that is what held at the start of the pass. `until` is the condition of
+    /// a `repeat`.
+    fn run_loop(&self, node: NodeId, body: NodeId, until: Option<NodeId>, enter: impl Fn() -> Option<State>) {
+        let runs = self.current().learned.runs.borrow().clone();
         let before = self.copy_state();
-        let breaks = frame.breaks.take();
+        if runs.passes.get(&node).is_none() {
+            self.forget_assigned(node);
+            // The next pass finds these again, and more exactly.
+            let (found, gotos) = (self.frame().found.borrow().clone(), self.frame().gotos.borrow().clone());
+            self.quietly(|| self.run_pass(node, body, until, &enter));
+            *self.frame().found.borrow_mut() = found;
+            *self.frame().gotos.borrow_mut() = gotos;
+        }
+        let mut after = before.clone();
+        let changes = runs.passes.get(&node).expect("a pass ran");
+        changes.iter().for_each(|change| after.add(change.clone()));
+        self.swap_state(self.join(before, after));
+        self.run_pass(node, body, until, &enter);
+    }
+
+    /// The first pass does not know yet what the body gives the variables that it assigns.
+    fn forget_assigned(&self, node: NodeId) {
+        for binding in &self.current().source.usage.writes_in[&node] {
+            let is_visible = self.frame().visible.borrow().contains(binding);
+            if is_visible {
+                let place = self.root(*binding);
+                let now = self.fact(place).unwrap_or_else(|| self.binding_type(*binding));
+                self.give_place(place, self.either(&now, &self.binding_type(*binding)));
+            }
+        }
+    }
+
+    /// Runs a loop's body once, and keeps what it changed for the pass after it.
+    fn run_pass(&self, node: NodeId, body: NodeId, until: Option<NodeId>, enter: &impl Fn() -> Option<State>) {
+        let frame = self.frame();
+        let start = self.copy_state();
+        let (breaks, continues) = (frame.breaks.take(), frame.continues.take());
         frame.depth.set(frame.depth.get() + 1);
         frame.loops.borrow_mut().push(node);
-        let end = enter().unwrap_or(before);
+        let end = enter().unwrap_or_else(|| start.clone());
         self.block(body);
-        let end = match until {
-            None => end,
-            Some(_) if self.is_dead() => self.copy_state(),
-            Some(until) => self.test(until, None).1.yes,
+        self.join_all(frame.continues.replace(continues));
+        let (end, next) = match until {
+            Some(until) if !self.is_dead() => {
+                let Branches { yes, no } = self.test(until, None).1;
+                (yes, no)
+            }
+            Some(_) => (self.copy_state(), self.copy_state()),
+            None => (end, self.copy_state()),
         };
         frame.loops.borrow_mut().pop();
         frame.depth.set(frame.depth.get() - 1);
+        let changes = if next.dead.is_some() { Vec::new() } else { next.changes_after(&start) };
+        self.current().learned.runs.borrow().passes.set(node, changes.into());
         self.swap_state(end);
-        for state in frame.breaks.replace(breaks) {
+        self.join_all(frame.breaks.replace(breaks));
+    }
+
+    fn join_all(&self, states: Vec<State>) {
+        for state in states {
             let now = self.copy_state();
             self.swap_state(self.join(now, state));
         }
-        self.keep_effects(node, outer, calls_before);
-    }
-
-    /// `calls_before` is how many calls the body made before the loop.
-    fn keep_effects(&self, node: NodeId, outer: Rc<RefCell<Effects>>, calls_before: usize) {
-        let frame = self.frame();
-        let inner = frame.effects.replace(outer.clone()).borrow().clone();
-        let mut total = Effects { calls: Default::default(), ..inner.clone() };
-        let mut around = outer.take();
-        for (step, t) in &inner.fields {
-            self.add_written(&mut around, step, t);
-        }
-        around.calls.extend(inner.calls.iter().cloned());
-        around.unknown |= inner.unknown;
-        around.shrinks |= inner.shrinks;
-        *outer.borrow_mut() = around;
-        for callee in &inner.calls {
-            self.effects_of(callee, &mut HashSet::new(), &mut total);
-        }
-        total.unknown = total.unknown || self.any_suspends(calls_before);
-        self.current().learned.runs.borrow().loop_effects.set(node, Rc::new(total));
     }
 
     fn numeric_for(&self, node: NodeId, name: NodeId, range: (NodeId, NodeId, Option<NodeId>), body: NodeId) {
@@ -670,7 +712,7 @@ impl Checker {
     }
 
     fn generic_for(&self, node: NodeId, names: &[NodeId], values: &[NodeId], body: NodeId) {
-        let packs = self.values(values, |_| None);
+        let packs = self.assigned_values(values, |_| None);
         let iterated = values[0];
         let mut iterator = self.at(&packs, 0);
         if !iterator.is_any() {

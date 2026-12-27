@@ -40,6 +40,7 @@ pub use finding::Finding;
 pub use highlight::Highlight;
 use program::File;
 use reach::Reachable;
+pub use libraries::json_decoder;
 pub use shake::shake;
 pub use signature::{Signature, SignatureHelp};
 use std::cell::{Cell, RefCell};

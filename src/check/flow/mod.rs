@@ -30,6 +30,8 @@ use std::rc::Rc;
 pub struct Effects {
     /// By the step that leads to them.
     fields: BTreeMap<Step, Type>,
+    /// What it writes with a computed key, which can be any field of the table.
+    tables: BTreeMap<Place, Type>,
     /// The functions it calls.
     calls: BTreeSet<Type>,
     /// Whether it calls code that nothing describes.
@@ -145,7 +147,7 @@ struct Frame {
     want: Option<Rc<Vec<Pack>>>,
     found: RefCell<Vec<Pack>>,
     vararg: Option<Type>,
-    effects: RefCell<Rc<RefCell<Effects>>>,
+    effects: Rc<RefCell<Effects>>,
     calls: Rc<Calls>,
     handoffs: RefCell<Vec<Handoff>>,
     /// The functions whose bodies are still to check.
@@ -153,6 +155,10 @@ struct Frame {
     /// How many branches and loops enclose this point.
     depth: Cell<u32>,
     breaks: RefCell<Vec<State>>,
+    /// The states that go on with the next pass of the loop before the end of its body.
+    continues: RefCell<Vec<State>>,
+    /// The states that go on at a label, by its name.
+    gotos: RefCell<HashMap<String, Vec<State>>>,
     loops: RefCell<Vec<NodeId>>,
     params: Rc<Params>,
     given: GivenTo,
@@ -189,16 +195,14 @@ pub struct Info {
     pub class: Option<Type>,
 }
 
-type LoopWrites = Rc<RefCell<BTreeMap<BindingId, Type>>>;
-
 /// What the last run of each function and each loop found. A trial has its own.
 #[derive(Default)]
 struct Runs {
     effects: Rc<Layer<NodeId, Rc<RefCell<Effects>>>>,
     calls: Rc<Layer<NodeId, Rc<Calls>>>,
     given: Rc<Layer<NodeId, GivenTo>>,
-    loop_effects: Rc<Layer<NodeId, Rc<Effects>>>,
-    loop_writes: Rc<Layer<NodeId, LoopWrites>>,
+    /// What the last pass of each loop changed.
+    passes: Rc<Layer<NodeId, Rc<[Change]>>>,
 }
 
 impl Runs {
@@ -207,8 +211,7 @@ impl Runs {
             effects: Rc::new(Layer::over(&below.effects)),
             calls: Rc::new(Layer::over(&below.calls)),
             given: Rc::new(Layer::over(&below.given)),
-            loop_effects: Rc::new(Layer::over(&below.loop_effects)),
-            loop_writes: Rc::new(Layer::over(&below.loop_writes)),
+            passes: Rc::new(Layer::over(&below.passes)),
         }
     }
 }
@@ -314,12 +317,14 @@ impl Checker {
             want: None,
             found: RefCell::default(),
             vararg: Some(self.any()),
-            effects: RefCell::default(),
+            effects: Rc::default(),
             calls: Rc::default(),
             handoffs: RefCell::default(),
             pending: RefCell::default(),
             depth: Cell::new(0),
             breaks: RefCell::default(),
+            continues: RefCell::default(),
+            gotos: RefCell::default(),
             loops: RefCell::default(),
             unset: RefCell::default(),
             params: Rc::new(Params { own: RefCell::default(), outer: None }),

@@ -96,31 +96,33 @@ pub struct Module {
 /// points `arg[0]` at its entry's file, and a script that starts itself again, as
 /// test.nvim's workers do, runs that file directly. Only the script receives `arg`.
 /// Every other module receives an empty table, as plugin code in Neovim does, so a
-/// library's main guard never passes. The script's loader also does two things that a
-/// bundle does:
-/// 1. It puts `.` on the runtimepath, so `require` finds the other registry files under
-///    `./lua`.
+/// library's main guard never passes. Lua names a script's chunk after `arg[0]`, so the two
+/// are equal only for the script. Its loader also does two things that a bundle does:
+/// 1. It makes `require` find the other registry files under `./lua`. Neovim also gets `.`
+///    on the runtimepath, for the files of a plugin that are not modules, e.g. its queries.
 /// 2. A require of the module while the script still runs it, e.g. a spec that requires
 ///    its own test runner, runs the body again with an empty `arg`, instead of failing
-///    as a require cycle.
-///
-/// `vim.uv.fs_realpath` returns nil for a path that does not exist, so the file's own
-/// path must resolve, or two missing paths would compare equal.
+///    as a require cycle. That require loads the file under another chunk name, so
+///    `__loading` holds the key of the script.
 const LOADER: &[&str] = &[
     "local __loading = package.loaded['nvelope/2'] or {}",
     "package.loaded['nvelope/2'] = __loading",
-    "local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2))",
-    "local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path",
+    "local __arg = arg",
+    "local __main = __arg ~= nil and __arg[0] ~= nil and debug.getinfo(1, 'S').source == '@' .. __arg[0]",
     "local __load = (function(key, body, ...)",
     "local cached = package.loaded[key]",
     "if cached == __loading then",
-    "if __main then return body({}, ...) end",
+    "if __loading.script == key then return body({}, ...) end",
     r#"error("loop or previous error loading module '" .. key .. "'", 2)"#,
     "end",
     "if cached ~= nil then return cached end",
     "package.loaded[key] = __loading",
-    "if __main then vim.opt.rtp:prepend '.' end",
-    "local value = body(__main and arg or {}, ...)",
+    "if __main then",
+    "__loading.script = key",
+    "package.path = './lua/?.lua;./lua/?/init.lua;' .. package.path",
+    "if vim then vim.opt.rtp:prepend '.' end",
+    "end",
+    "local value = body(__main and __arg or {}, ...)",
     "if value == nil then value = true end",
     "package.loaded[key] = value",
     "return value",
@@ -131,13 +133,21 @@ fn quoted(text: &str) -> String {
     String::from_utf8_lossy(&literal::quote(text.as_bytes())).into_owned()
 }
 
+/// What comes before the source in a registry file. Lua 5.1 gives a function with `...` a
+/// hidden local `arg`, which hides any other `arg`. So the source gets a local of its own,
+/// and the loader reads the global before its first function.
+const START: &str = ", function(__arg, ...) local arg = __arg ";
+
+/// The same, as nvl up to 0.8 wrote it.
+const OLD_START: &str = ", function(arg, ...) ";
+
 /// What follows the source in a registry file.
 const END: &[u8] = b"end, ...)\n---@diagnostic disable\n";
 
 /// The registry file for `module` in a registry whose requires start with `prefix`.
 pub fn render(module: &Module, prefix: &str) -> Vec<u8> {
     let key = quoted(&format!("nvelope/2:{}", module.key));
-    let mut out = format!("{} return __load({key}, function(arg, ...) ", LOADER.join(" ")).into_bytes();
+    let mut out = format!("{} return __load({key}{START}", LOADER.join(" ")).into_bytes();
     out.extend_from_slice(&render_text(&module.text, |name, _| require_text(prefix, name)));
     out.extend_from_slice(END);
     out
@@ -145,9 +155,11 @@ pub fn render(module: &Module, prefix: &str) -> Vec<u8> {
 
 /// The source of a module, from its registry file. Each line keeps its number.
 pub fn source_of(file: &[u8]) -> Option<&[u8]> {
-    const START: &[u8] = b", function(arg, ...) ";
-    let start = file.windows(START.len()).position(|part| part == START)? + START.len();
-    file[start..].strip_suffix(END)
+    let after = |start: &str| {
+        let at = file.windows(start.len()).position(|part| part == start.as_bytes())?;
+        file[at + start.len()..].strip_suffix(END)
+    };
+    after(START).or_else(|| after(OLD_START))
 }
 
 /// The text of a dependency's table of loaders, keyed by module id, as a registry
@@ -187,14 +199,8 @@ pub fn shim(prefix: &str, module: &Module) -> String {
 ---@param _ fun(): T
 ---@return T
 local function __as(_, value) return value end
-local __source = debug.getinfo(1, 'S').source
-if
-  arg
-  and arg[0]
-  and __source:sub(1, 1) == '@'
-  and vim.fn.fnamemodify(__source:sub(2), ':p') == vim.fn.fnamemodify(arg[0], ':p')
-then
-  arg[0] = vim.fs.dirname(__source:sub(2)) .. '/{path}'
+if arg and arg[0] and debug.getinfo(1, 'S').source == '@' .. arg[0] then
+  arg[0] = arg[0]:gsub('[^/\\\\]*$', '') .. '{path}'
   return __as(function() return {require} end, dofile(arg[0]))
 end
 return {require}

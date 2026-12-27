@@ -337,6 +337,18 @@ fn run_script(dir: &Path, script: &str, arguments: &[&str]) -> String {
     neovim_output(nvim.current_dir(dir).args(["--clean", "-l", script]).args(arguments))
 }
 
+/// Runs a script in Lua 5.1 itself, in the folder `dir`. Nothing when this machine has no
+/// Lua 5.1.
+#[track_caller]
+fn run_in_lua51(dir: &Path, script: &str, arguments: &[&str]) -> Option<String> {
+    if Command::new("lua5.1").arg("-v").output().is_err() {
+        eprintln!("skipped a check, because lua5.1 is not installed");
+        return None;
+    }
+    let mut lua = Command::new("lua5.1");
+    Some(finish(lua.current_dir(dir).arg(script).args(arguments)).ok())
+}
+
 impl Project {
     /// Runs `code` in Neovim, as a plugin that is installed there.
     #[track_caller]
@@ -346,12 +358,22 @@ impl Project {
         neovim_output(Command::new("nvim").args(["--clean", "--cmd", &runtime, "-l", &script]))
     }
 
-    /// Runs `code` where `require` finds the project's modules, and returns what it returns.
-    /// This needs Neovim, because the loader of the vendored files calls `vim.uv`.
+    /// Runs `code` in Neovim, and returns what it returns.
     #[track_caller]
-    fn lua(&self, code: &str) -> Json {
+    fn lua_in_neovim(&self, code: &str) -> Json {
         let run = format!("io.stdout:write(vim.json.encode((function() {code}\nend)()))");
         serde_json::from_str(&self.in_neovim(&run)).unwrap()
+    }
+
+    /// Runs `code` where `require` finds the project's modules, and returns what it returns. This
+    /// is LuaJIT without a host, so what `nvl` writes must not use `vim`.
+    #[track_caller]
+    fn lua(&self, code: &str) -> Json {
+        // SAFETY: the tests write all the code that runs in it. Some of it reads `debug.getinfo`.
+        let lua = unsafe { mlua::Lua::unsafe_new() };
+        let modules = format!("{0}/lua/?.lua;{0}/lua/?/init.lua", self.root());
+        lua.globals().get::<mlua::Table>("package").unwrap().set("path", modules).unwrap();
+        to_json(&lua.load(code).set_name("@run.lua").eval().unwrap_or_else(|error| panic!("{error}")))
     }
 }
 
@@ -425,8 +447,8 @@ fn run_entry(source: &str, defines: &[(&str, &str)], files: &[(&str, &str)]) -> 
 
     let text = bundle.text();
     let lines: Vec<&str> = text.split('\n').collect();
-    let header = lines.iter().position(|line| *line == "local function __entry(arg, ...)").unwrap();
-    let is_wrapper = |line: &&str| line.starts_with("__mods._") && line.ends_with("__entry, arg, ...) end");
+    let header = lines.iter().position(|line| *line == "local arg = __arg").unwrap();
+    let is_wrapper = |line: &&str| line.starts_with("__mods._") && line.ends_with("__entry, __arg, ...) end");
     let length = lines[header..].iter().position(is_wrapper).unwrap();
     // The line before the wrapper is the `end` of the module.
     let module = lines[header + 1..header + length - 1].join("\n");

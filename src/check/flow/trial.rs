@@ -177,6 +177,7 @@ impl Checker {
 
     pub(super) fn put(&self, argument: &Argument, step: &Step, key: &Type, val: &Type) {
         self.give(argument.node, step, key, val);
+        self.write_any_field(argument.node, key, val);
         for member in self.members(&self.type_of(argument)) {
             if member.open_shape().is_some() {
                 self.widen_shape(&member, step, key, val);

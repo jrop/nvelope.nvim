@@ -641,7 +641,14 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-CI then runs the `ci` script, and builds and tests `nvl` on each platform. When all of
-that passes, it publishes the six files with their checksums and `install.sh`. Each file
-reports the version of the tag. A run that fails publishes nothing, so fix the problem and
-push a new tag.
+CI then makes the release in three steps:
+
+1. It creates the release as a draft, which only maintainers see.
+2. It runs the `ci` script, and builds and tests `nvl` on each platform. Each platform adds
+   its file to the draft when its tests pass. Each file reports the version of the tag.
+3. When all of that passed, it adds the checksums and `install.sh`, and publishes the draft.
+
+A run that fails leaves the draft. When the cause was not the code, such as a job that
+timed out, choose "Re-run failed jobs" on GitHub: only those platforms build again, and the
+draft is then published. When the code is wrong, delete the draft, fix the problem, and push
+a new tag.

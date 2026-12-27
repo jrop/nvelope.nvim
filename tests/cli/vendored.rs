@@ -134,6 +134,13 @@ fn leaves_a_string_of_a_vendored_module_alone_whatever_it_says() {
     );
 }
 
+/// A project keeps the files that an older nvl wrote until something changes them.
+#[test]
+fn reads_the_source_from_a_registry_file_that_nvl_0_8_wrote() {
+    let file = b"local __load = 1 return __load(\"key\", function(arg, ...) return {}\nend, ...)\n---@diagnostic disable\n";
+    assert_eq!(nvelope::registry::source_of(file), Some(&b"return {}\n"[..]));
+}
+
 #[test]
 fn lowers_each_vendored_module_to_lua_5_1_keeping_its_lines() {
     let dep = Remote::new();
@@ -141,7 +148,7 @@ fn lowers_each_vendored_module_to_lua_5_1_keeping_its_lines() {
     let project = with_dep(&dep);
     let text = project.read(&format!("{VENDOR}{}", project.registry_files()[0]));
     let lines: Vec<&str> = text.lines().collect();
-    contains(lines[0], "function(arg, ...) local  t={n=1}");
+    contains(lines[0], "function(__arg, ...) local arg = __arg local  t={n=1}");
     assert_eq!(lines[1], "do local __nvl_object = t; __nvl_object.n = __nvl_object.n + (2) end");
     contains(lines[2], "error((function(__nvl_value)");
     let error = project.lua(ERROR_OF_DEP);
@@ -172,6 +179,37 @@ fn lets_the_script_require_its_own_shim_while_it_is_still_running() {
     let dep = Remote::new();
     dep.commit(&[("lua/dep/init.lua", &entry)], Some("v1.0.0"));
     assert_eq!(run_script(&with_dep(&dep).root, SHIM, &[]), "main dep");
+}
+
+/// The entry of a tool that runs in any Lua.
+const PLAIN_TOOL: &str = "\
+local M = { name = 'dep' }
+function M.main() io.stdout:write('main ', require 'dep.util', ' ', require('myplug.vendor.dep').name) end
+if arg and arg[0] and debug.getinfo(1, 'S').source == '@' .. arg[0] then M.main() end
+return M
+";
+
+#[test]
+fn runs_the_entry_as_the_script_in_a_lua_without_neovim() {
+    let dep = Remote::new();
+    dep.commit(
+        &[("lua/dep/init.lua", PLAIN_TOOL), ("lua/dep/util.lua", "return 'util ' .. #arg\n")],
+        Some("v1.0.0"),
+    );
+    let project = with_dep(&dep);
+    let vendor = project.root.join(VENDOR);
+    let absolute = project.path(SHIM);
+    for (dir, shim) in [(&project.root, SHIM), (&project.root, "./lua/myplug/vendor/dep.lua"), (&project.root, &absolute)] {
+        assert_eq!(run_script(dir, shim, &["extra"]), "main util 0 dep", "{shim} in Neovim");
+        if let Some(output) = run_in_lua51(dir, shim, &["extra"]) {
+            assert_eq!(output, "main util 0 dep", "{shim} in Lua 5.1");
+        }
+    }
+    // From here, the script is its file name alone, and it finds its entry before it fails to
+    // find `myplug`.
+    let mut nvim = Command::new("nvim");
+    let output = finish(nvim.current_dir(vendor).args(["--clean", "-l", "dep.lua"]));
+    contains(&output.stderr, "module 'myplug.vendor.");
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! `t.optional(t.union(t.literal 'n', t.literal 'v'))`.
 use super::annotations::{Alias, Class, Index, scan};
 use super::syntax::{Field, FieldKey, Literal, Type, TypeKind};
-use crate::check::shake;
+use crate::check::{json_decoder, shake};
 use crate::literal::{self, Key, is_list, is_name};
 use crate::parser::ast::{Kind, Next, NodeId, Op, Tree, Visit};
 use crate::parser::parse;
@@ -36,27 +36,6 @@ function M.check(value, name, what) return t.check(value, name, what) end
 ---@return T[]
 function M.check_list(value, name, what) return t.check_list(value, name, what) end
 
---- The JSON `text`, with null as nil, when it matches the LuaCATS class or
---- alias `name`. Otherwise raise an error that lists each mismatch, or
---- says why `text` is not JSON.
----@generic T
----@param text string?
----@param name `T`
----@param what? string names the value in the error, in place of `name`
----@return T
-function M.check_json(text, name, what) return t.check_json(text, name, what) end
-
---- The JSON `text`, with null as nil, when each of its items matches the
---- LuaCATS class or alias `name`. Otherwise raise as `check_json` does.
----@generic T
----@param text string?
----@param name `T`
----@param what? string names the value in the error, in place of `name[]`
----@return T[]
-function M.check_json_list(text, name, what)
-  return t.check_json_list(text, name, what)
-end
-
 --- Refine the LuaCATS class or alias `name` with `predicate`, for what its
 --- type cannot say, such as a range. A refined alias checks its type first,
 --- then calls `predicate`. A refined class is an object, so `predicate`
@@ -67,7 +46,29 @@ end
 ---@param expects string how an error names what passes, such as `a number in 0..1`
 function M.refine(name, predicate, expects) return t.refine(name, predicate, expects) end
 
-return M
+"#;
+/// The functions that need a decoder for JSON.
+const JSON_API: &str = r#"--- The JSON `text`, with null as nil, when it matches the LuaCATS class or
+--- alias `name`. Otherwise raise an error that lists each mismatch, or
+--- says why `text` is not JSON.
+---@generic T
+---@param text string?
+---@param name `T`
+---@param what? string names the value in the error, in place of `name`
+---@return T
+function M.check_json(text, name, what) return t.check_json(decode_json, text, name, what) end
+
+--- The JSON `text`, with null as nil, when each of its items matches the
+--- LuaCATS class or alias `name`. Otherwise raise as `check_json` does.
+---@generic T
+---@param text string?
+---@param name `T`
+---@param what? string names the value in the error, in place of `name[]`
+---@return T[]
+function M.check_json_list(text, name, what)
+  return t.check_json_list(decode_json, text, name, what)
+end
+
 "#;
 
 /// The built-in types, each of which has a checker of that name in `lib.lua`.
@@ -359,8 +360,13 @@ pub struct Uses {
 
 /// A types module with the checkers of the classes that `uses` names and of those they
 /// reach, and why each name that is not in it cannot be checked. It holds only the
-/// combinators and the functions that it needs.
-pub fn source(index: &Index, uses: &Uses) -> Result<(Vec<u8>, BTreeMap<String, Problem>)> {
+/// combinators and the functions that it needs. The ones for JSON use `json_decoder`, a Lua
+/// function, and are left out without one.
+pub fn source(
+    index: &Index,
+    uses: &Uses,
+    json_decoder: Option<&str>,
+) -> Result<(Vec<u8>, BTreeMap<String, Problem>)> {
     let mut checkers =
         Checkers { index, refined: &uses.refined, built: BTreeMap::new(), building: HashSet::new() };
     let mut problems = BTreeMap::new();
@@ -379,6 +385,10 @@ pub fn source(index: &Index, uses: &Uses) -> Result<(Vec<u8>, BTreeMap<String, P
     }
     checks.extend(b"\n");
     checks.extend(API.as_bytes());
+    if let Some(decoder) = json_decoder {
+        checks.extend(format!("local decode_json = {decoder}\n\n{JSON_API}").as_bytes());
+    }
+    checks.extend(b"return M\n");
     let read = match &uses.functions {
         Some(functions) => functions.iter().map(|name| format!("types.{name}")).collect::<Vec<_>>().join(", "),
         None => "types".to_string(),
@@ -416,14 +426,15 @@ fn name_argument(function: &str) -> Option<usize> {
 }
 
 /// How the sources of a project, by path below `lua/`, use the types module `module`, and a
-/// line for each check whose class the build cannot tell.
-fn uses_of(sources: &BTreeMap<String, Vec<u8>>, module: &str) -> (Uses, Vec<Problem>) {
+/// line for each check whose class the build cannot tell, or which needs to decode JSON when
+/// `has_decoder` is false.
+fn uses_of(sources: &BTreeMap<String, Vec<u8>>, module: &str, has_decoder: bool) -> (Uses, Vec<Problem>) {
     let mut uses = Uses { functions: Some(BTreeSet::new()), ..Uses::default() };
     let mut problems = Vec::new();
     for (path, source) in sources {
         let tree = parse(source);
-        let mut file =
-            FileUses { path, tree: &tree, requires: Requires::new(&tree), module, followed: HashSet::new() };
+        let requires = Requires::new(&tree);
+        let mut file = FileUses { path, tree: &tree, requires, module, has_decoder, followed: HashSet::new() };
         tree.visit(tree.root, |visit, node, _| {
             if visit == Visit::Enter {
                 file.visit(node, &mut uses, &mut problems);
@@ -439,6 +450,7 @@ struct FileUses<'a> {
     tree: &'a Tree,
     requires: Requires<'a>,
     module: &'a str,
+    has_decoder: bool,
     /// The uses of the module that this walk understands.
     followed: HashSet<NodeId>,
 }
@@ -485,6 +497,13 @@ impl FileUses<'_> {
                 let Some(function) = self.types_function(node) else { return };
                 self.followed.insert(self.tree.strip(*left));
                 self.expect_followed(node, &function, problems);
+                if !self.has_decoder && matches!(&*function, "check_json" | "check_json_list") {
+                    problems.push(format!(
+                        "{}: `{function}` needs a library that decodes JSON: add \"neovim\" to `libs` in \
+                         nvelope.json, or decode the text and call `check`",
+                        self.place(node)
+                    ));
+                }
                 if let Some(functions) = &mut uses.functions {
                     functions.insert(function);
                 }
@@ -544,16 +563,18 @@ impl FileUses<'_> {
 
 /// The types module `module`, such as `myplugin.types`, of the project in the folder `dir`:
 /// the checkers of the classes that the checks through `module` name. It fails with the
-/// location of each check that it cannot write a checker for.
-pub fn module(dir: &Path, module: &str) -> Result<Vec<u8>> {
+/// location of each check that it cannot write a checker for. The code runs in a host with
+/// the libraries `libs`.
+pub fn module(dir: &Path, module: &str, libs: &[String]) -> Result<Vec<u8>> {
     let root = dir.join("lua");
     let mut sources = BTreeMap::new();
     for path in files::lua_files(&root, |_| true)? {
         let source = files::read(&root.join(&path))?.unwrap_or_default();
         sources.insert(path, source);
     }
-    let (uses, mut problems) = uses_of(&sources, module);
-    let (source, unchecked) = source(&scan(&sources), &uses)?;
+    let decoder = json_decoder(libs);
+    let (uses, mut problems) = uses_of(&sources, module, decoder.is_some());
+    let (source, unchecked) = source(&scan(&sources), &uses, decoder)?;
     problems.extend(unchecked.iter().map(|(name, problem)| format!("{}: {problem}", uses.names[name])));
     if problems.is_empty() { Ok(source) } else { Err(Error(problems.join("\n"))) }
 }

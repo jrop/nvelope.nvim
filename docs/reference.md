@@ -854,6 +854,11 @@ These rules use the types:
 - `never-equal` reports an `==` or a `~=` whose two sides have no value in common. An
   example is `mode == 'nn'` where `mode` is `'n'|'v'`. A comparison with nil is never
   reported, because a caller without types can still pass nil.
+- `never-true` reports an `or` whose left side is always false or nil, so that the result is
+  always the right side. An example is `ok and nil or message`: it never gives nil. Write an
+  `if` in its place. A left side with a `not`, as in `not name or name == ''`, is never
+  reported, because it can test for a nil that the type does not have. `--fix` leaves the
+  code alone, because only its author knows what it was to give.
 - `operand-type-mismatch` also reports an order comparison that fails when it runs, such
   as `1 < '2'`.
 - `zero-step` reports a `for` loop whose step is 0.
@@ -962,7 +967,7 @@ comment is there. A comment inside a string or a `--[[ ]]` comment has no effect
 The codes are those of `emmylua_check` where both report the same mistake, so
 one `--- @diagnostic disable-next-line: need-check-nil` comment serves both.
 `explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
-`never-equal`, `not-yieldable`, `operand-type-mismatch`, `override-type-mismatch`,
+`never-equal`, `never-true`, `not-yieldable`, `operand-type-mismatch`, `override-type-mismatch`,
 `require-cycle`, `use-before-assign`, `zero-step`, and the codes of the rules about how the code is written exist only here. Of those rules, `duplicate-index`,
 `duplicate-doc-param`, `redefined-local`, and `unreachable-code` have the names that emmylua
 gives them.
@@ -984,7 +989,7 @@ but needs a cleanup. These codes are warnings, and all others are errors:
 - `else-after-return`, `if-wraps-function-body`, `nesting-depth`, and `no-goto`
 - `unused-local`, `unused-function`, `unused-disable`, `redefined-local`, and
   `unreachable-code`
-- `access-invisible`, `deprecated`, and `discard-returns`
+- `access-invisible`, `deprecated`, `discard-returns`, and `never-true`
 - `explicit-any`, `implicit-any`, `redundant-cast`, and `missing-async`
 
 `check` exits with status 1 when it finds an error, and with status 0 otherwise.
@@ -1348,8 +1353,9 @@ The layout has two parts:
    `<folder>/@index.lua`, a table of loaders, as a registry bundle does. A
    shim executed as the script, e.g. with
    `nvim -l lua/<name>/vendor/<alias>.lua`, runs the entry's registry file as
-   the script, and that file prepends `.` to `runtimepath`, so a run from the
-   project's root can find the rest of the registry.
+   the script, and that file prepends `./lua` to `package.path`, and in Neovim
+   also `.` to `runtimepath`, so a run from the project's root can find the rest
+   of the registry. `luajit` runs a shim in the same way.
 
 A registry module's requires of other modules name their registry files,
 e.g. `require '<name>.vendor.github+com.jrop.img+nvim@701d339208b7.img.util'`.
@@ -1477,7 +1483,8 @@ libraries whose names [`check`](#check) and [`lsp`](#lsp) know:
 ```
 
 Without `libs`, the check knows only the library of LuaJIT, so `vim` is an
-`undefined-global` error. An entry is one of these:
+`undefined-global` error, and the build has no [`check_json`](#type-checks)
+to write. An entry is one of these:
 
 | Entry            | Library                                                                     |
 | ---------------- | --------------------------------------------------------------------------- |
@@ -1759,6 +1766,14 @@ error reads `gh output: expected JSON text, got nil`.
 `types.check_json_list(text, name, what)` does the same and checks the result
 as `check_list` does, so a `null` item is reported as a hole.
 
+Both functions decode with the host that the code runs in, so they need the
+library `neovim` in [`libs`](#libraries). The decoder is then
+`vim.json.decode`. Without that library, `nvl build` writes neither function,
+and it fails at each check that calls one. Such a project decodes the text with
+a library of its own, and gives the result to `check`. When `install` builds a
+dependency, the `libs` of your project decide, because the dependency runs where
+your project runs.
+
 A mismatch error starts with the location of the call, then the type name. One
 problem fits on one line. Several problems are sorted by path, one per line:
 
@@ -1927,8 +1942,15 @@ named module's value or, with no module, a registry table keyed by module id.
   ternaries, `??`, `?.`, `&&`, `||`, `!=`, `!`, bitwise operators (to the
   `bit` module, which every Neovim build has), `const`, binary literals,
   number underscores, and the `\x`, `\z`, and `\u{}` escapes. The rest of the
-  module keeps the layout its author gave it, and every line break stays, so an
-  error's line still names the source line.
+  module keeps the layout its author gave it. Lowering can put an expression that
+  spans several lines on fewer lines.
+  After a local, `?.` and `??` become a plain `and`: `a?.b.c` is written as
+  `((a ~= nil or nil) and a.b.c)`, and `a ?? 80` as `(a == nil and 80 or a)`. The
+  `??` form needs a default that is `false` or can only be true, such as a number, a
+  string, or a table. Any other left side or default, such as `t.x ?? 80` or
+  `a ?? f()`, becomes a function that is called at once. So does a call that gives
+  several values, as in `local a, b = t?.f()`, or that is a statement. This function costs more in a
+  loop that runs often, so give the value a name first: `local x = t.x`.
 - Each module is stored as a function named after a hash of its code,
   `__mods._<hash>`, where `<hash>` is 32 hex digits. Identical modules of one
   package share one function; see

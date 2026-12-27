@@ -114,6 +114,13 @@ impl State {
         self.links().take_while(move |link| link.count > count).map(|link| &link.change)
     }
 
+    /// The changes that this state has after `base`, the oldest first.
+    pub fn changes_after(&self, base: &State) -> Vec<Change> {
+        let mut out: Vec<Change> = self.since(base).cloned().collect();
+        out.reverse();
+        out
+    }
+
     /// The point where two states went apart.
     fn fork(&self, other: &State) -> State {
         let (mut a, mut b) = (self.last.as_ref(), other.last.as_ref());
@@ -188,7 +195,16 @@ impl Checker {
         for change in state.changes() {
             match change {
                 Change::Holds(other, t) if *other == place => {
-                    return (!later.iter().any(|change| self.undoes(change, place, Some(t)))).then(|| t.clone());
+                    let mut now = vec![t.clone()];
+                    for change in later.into_iter().filter(|change| self.undoes(change, place, Some(t))) {
+                        // The field has this value, or still the one it had.
+                        let Change::WrittenIn(_, value) = change else { return None };
+                        if value.is_any() || value.is_unknown() {
+                            return None;
+                        }
+                        now.push(value.clone());
+                    }
+                    return Some(self.union(now));
                 }
                 Change::Written(_) | Change::WrittenIn(..) if self.undoes(change, place, None) => later.push(change),
                 Change::Written(_) | Change::WrittenIn(..) => {}

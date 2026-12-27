@@ -14,13 +14,22 @@ struct Shipped {
     manifest: &'static str,
     /// The file that describes the host, and the name that stands for its path.
     file: (&'static str, &'static str),
+    /// A Lua function of the host that decodes a JSON text, with null as nil.
+    json_decoder: &'static str,
 }
 
 const SHIPPED: [Shipped; 1] = [Shipped {
     name: "neovim",
     manifest: include_str!("../../libs/neovim/nvelope.json"),
     file: ("<neovim>", include_str!("../../libs/neovim/neovim.lua")),
+    json_decoder: "function(text) return vim.json.decode(text, { luanil = { object = true, array = true } }) end",
 }];
+
+/// The Lua function that decodes JSON where the libraries `libs` are.
+pub fn json_decoder(libs: &[String]) -> Option<&'static str> {
+    let mut shipped = SHIPPED.into_iter();
+    shipped.find(|shipped| libs.iter().any(|name| name == shipped.name)).map(|shipped| shipped.json_decoder)
+}
 
 /// The files that say what the libraries of a project are, by path.
 type Inputs = BTreeMap<String, Option<Arc<[u8]>>>;

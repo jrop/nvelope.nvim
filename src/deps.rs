@@ -385,6 +385,7 @@ fn link(
         folder,
         key,
         vendored,
+        project: Path::new("."),
     })?;
     modules.extend(linked.modules);
     let main = if let Some(entry) = entry {
@@ -1015,7 +1016,7 @@ pub fn sync(options: SyncOptions) -> Result<Vec<String>> {
     let (built, restored) = project.finish_change()?;
     changes.extend(built.iter().map(|alias| format!("built {alias} from {LOCAL_MANIFEST}")));
     changes.extend(restored.iter().map(|kind| format!("restored virtual module {kind}")));
-    changes.extend(build::run(Path::new("."), options.is_frozen)?);
+    changes.extend(build::run(Path::new("."), Path::new("."), options.is_frozen)?);
     let name = project.name()?;
     let dir = vendor_dir(&name);
     let tracked = git::tracked_ignored(&dir).len();

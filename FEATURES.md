@@ -121,6 +121,10 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   Neovim package manager copies the repository and runs no build).
 - What nvelope writes loads in every Neovim build (hard constraint: a build
   without LuaJIT has only Lua 5.1).
+- What nvelope writes runs without Neovim (owner: jrop, 2026-12-27. nvelope is to
+  serve any LuaJIT program, and until then a vendored library failed on its first
+  line outside Neovim). The exception is a check that decodes JSON: it uses the
+  decoder of the host, and a build fails when the project names no host with one.
 - An error in a bundle or a vendored file is on the line that the source has it
   on, counted from where its module starts (without this, an error in a
   library points at code that its author does not have).

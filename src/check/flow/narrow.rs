@@ -110,7 +110,17 @@ impl Checker {
 impl Checker {
     /// `may_be_absent` says whether the place can be empty in spite of its type.
     pub(super) fn refine(&self, place: Place, node: NodeId, t: Type, may_be_absent: bool) {
-        self.know(place, t.clone());
+        let file = self.current();
+        let node = file.tree().strip(node);
+        // The nil in `a?.b` can stand for the one in `a`, which says nothing about the field.
+        let is_skip = self.has_nil(&t) && file.tree().is_guarded(node) && {
+            let (value, can_skip) = self.look_step(node);
+            can_skip && !self.has_nil(&value)
+        };
+        let held = if is_skip { self.non_nil(&t) } else { t.clone() };
+        if !is_skip || !held.is_never() {
+            self.know(place, held);
+        }
         if t.is_never() {
             // No value is left, as after a branch for each tag of a union. The first pass does
             // not know every type yet, so it goes on.
@@ -122,8 +132,6 @@ impl Checker {
         if let Some(group) = self.group_in(&self.copy_state(), place) {
             self.refine_group(place, &group, &t);
         }
-        let file = self.current();
-        let node = file.tree().strip(node);
         let Kind::Index { left, .. } = file.tree().kind(node) else { return };
         let key = self.key_of(node);
         if matches!(key, Lookup::Name(Key::Number(i)) if i >= 1.0)

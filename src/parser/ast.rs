@@ -512,7 +512,28 @@ impl std::ops::Index<TokenId> for Tree {
     }
 }
 
+/// Whether the access or call `node`, or any below it in the chain, starts with `?.`. A
+/// parenthesis ends the chain, because `(a?.b).c` always indexes its result.
+pub(super) fn is_guarded(nodes: &[Node], mut node: NodeId) -> bool {
+    loop {
+        let (left, op) = match &nodes[node.0 as usize].kind {
+            Kind::Index { left, op, .. } => (*left, Some(*op)),
+            Kind::Call { left, op, .. } => (*left, *op),
+            _ => return false,
+        };
+        if op.is_some_and(Op::is_guarded) {
+            return true;
+        }
+        node = left;
+    }
+}
+
 impl Tree {
+    /// Whether nil on the left of a `?.` in the chain `node` skips the rest of it.
+    pub fn is_guarded(&self, node: NodeId) -> bool {
+        is_guarded(&self.nodes, node)
+    }
+
     pub fn kind(&self, node: NodeId) -> &Kind {
         &self[node].kind
     }

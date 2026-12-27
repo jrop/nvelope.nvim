@@ -2,7 +2,7 @@ use crate::parser::{Edit, Span};
 
 /// The codes about code that works but needs a cleanup. Every other finding is an error: the
 /// program may do the wrong thing, or the checker cannot tell.
-const WARNINGS: [&str; 16] = [
+const WARNINGS: [&str; 17] = [
     "access-invisible",
     "deprecated",
     "discard-returns",
@@ -12,6 +12,7 @@ const WARNINGS: [&str; 16] = [
     "implicit-any",
     "missing-async",
     "nesting-depth",
+    "never-true",
     "no-goto",
     "redefined-local",
     "redundant-cast",

@@ -981,3 +981,182 @@ for key in pairs(u) do u[key] = nil end -- expect: assign-type-mismatch
 "#,
     );
 }
+
+#[test]
+fn a_pass_of_a_loop_starts_with_what_the_pass_before_it_changed() {
+    expects(
+        r#"
+--- @class demo.N
+--- @field v integer?
+--- @field next demo.N?
+
+--- @return boolean
+local function coin() return math.random() > 0.5 end
+--- @param n demo.N
+local function wipe(n) n.v = nil end
+
+--- @param n demo.N
+local function by_continue(n)
+  if not n.v then return end
+  for _ = 1, 3 do
+    print(n.v + 1) -- expect: need-check-nil
+    if coin() then n.v = nil continue end
+    n.v = 2
+  end
+end
+--- @param n demo.N
+local function by_break(n)
+  if not n.v then return end
+  for _ = 1, 3 do
+    print(n.v + 1)
+    if coin() then n.v = nil break end
+  end
+  print(n.v + 1) -- expect: need-check-nil
+end
+--- @param n demo.N
+local function by_return(n)
+  if not n.v then return end
+  while coin() do
+    print(n.v + 1)
+    if coin() then n.v = nil return end
+  end
+  print(n.v + 1)
+end
+--- @param n demo.N
+local function by_call(n)
+  if not n.v then return end
+  while coin() do
+    print(n.v + 1) -- expect: need-check-nil
+    if coin() then wipe(n) end
+  end
+  print(n.v + 1) -- expect: need-check-nil
+end
+--- @param n demo.N
+local function nested(n)
+  if not n.v then return end
+  for _ = 1, 2 do
+    print(n.v + 1)
+    for _ = 1, 2 do
+      print(n.v + 1) -- expect: need-check-nil
+      for _ = 1, 2 do if coin() then wipe(n) end end
+    end
+    n.v = 1
+  end
+  print(n.v + 1)
+end
+--- @param n demo.N
+local function outer_goto(n)
+  if not n.v then return end
+  for _ = 1, 2 do
+    print(n.v + 1) -- expect: need-check-nil
+    for _ = 1, 2 do
+      if coin() then n.v = nil goto next_outer end -- expect: no-goto
+    end
+    ::next_outer:: -- expect: no-goto
+  end
+end
+local function repeated()
+  local x = nil --- @type integer?
+  repeat x = coin() and 1 or nil until x
+  print(x + 1)
+  local y = 1 --- @type integer?
+  repeat
+    print(y + 1) -- expect: need-check-nil
+    y = nil
+  until coin()
+  print(y + 1) -- expect: need-check-nil
+end
+--- @param n demo.N
+local function left_by_goto(n)
+  while n.v == nil do
+    if coin() then goto done end -- expect: no-goto
+    n.v = 1
+  end
+  print(n.v + 1)
+  ::done:: -- expect: no-goto
+  print(n.v + 1) -- expect: need-check-nil
+end
+local function by_closure()
+  local v = 1 --- @type integer?
+  local function clear() v = nil end
+  for _ = 1, 3 do
+    print(v + 1) -- expect: need-check-nil
+    clear()
+  end
+end
+by_continue({}) by_break({}) by_return({}) by_call({})
+nested({}) outer_goto({}) left_by_goto({}) repeated() by_closure()
+"#,
+    );
+}
+
+#[test]
+fn a_goto_goes_on_at_its_label() {
+    expects(
+        r#"
+--- @class demo.N
+--- @field v integer?
+
+--- @return boolean
+local function coin() return math.random() > 0.5 end
+
+--- @param n demo.N
+local function skip(n)
+  if not n.v then goto done end -- expect: no-goto
+  print(n.v + 1)
+  do return end
+  print(n.v + 1)
+  ::done:: -- expect: no-goto
+  print(n.v + 1) -- expect: need-check-nil
+end
+
+--- @param n demo.N
+local function pass(n)
+  if not n.v then return end
+  for _ = 1, 3 do
+    print(n.v + 1) -- expect: need-check-nil
+    if coin() then n.v = nil goto continue end -- expect: no-goto
+    n.v = 2
+    ::continue:: -- expect: no-goto
+  end
+end
+
+skip({}) pass({})
+"#,
+    );
+}
+
+#[test]
+fn a_function_returns_what_the_last_look_at_its_loop_shows() {
+    expects(
+        r#"
+--- @return boolean
+local function coin() return math.random() > 0.5 end
+
+local function by_return()
+  local out = 1 --- @type integer?
+  for _ = 1, 3 do
+    if coin() then return out end
+    out = 2
+  end
+  return 0
+end
+
+local function by_goto()
+  local out = 1 --- @type integer?
+  for _ = 1, 3 do
+    if coin() then goto done end -- expect: no-goto
+    out = 2
+  end
+  ::done:: -- expect: no-goto
+  return out
+end
+
+local a, b = by_return(), by_goto()
+local function add() a, b = a + 1, b + 1 end
+local function show() print(a + 1, b + 1) end
+add()
+show()
+"#,
+    );
+}

@@ -126,7 +126,7 @@ local M = {}
 M.a = M.b + 1 -- expect: need-check-nil
 M.b = 1
 M.c = M.b + 1
-M.cache = M.cache or {}
+M.cache = M.cache or {} -- expect: never-true
 M.started = vim.g.demo and M.started
 --- @return integer
 function M.sum() return M.a + M.d end

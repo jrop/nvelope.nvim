@@ -1,6 +1,6 @@
 //! A recursive-descent parser for LuaJIT and its nightly extensions. It always
 //! gives a tree, and reports what is wrong with the source beside it.
-use super::ast::{Diagnostic, Kind, List, Node, NodeId, Op, Params, Part, TokenId, Tree};
+use super::ast::{Diagnostic, Kind, List, Node, NodeId, Op, Params, Part, TokenId, Tree, is_guarded};
 use super::lexer::Lexer;
 use super::token::{Span, Token, TokenKind};
 use TokenKind as T;
@@ -582,7 +582,7 @@ impl Parser<'_> {
         if !targets.items.iter().all(|target| self.is_assignable(*target)) {
             self.report(equal, "cannot assign to this expression");
         }
-        if targets.items.len() > 1 && targets.items.iter().any(|target| self.is_guarded(*target)) {
+        if targets.items.len() > 1 && targets.items.iter().any(|target| is_guarded(&self.nodes, *target)) {
             self.report(equal, "safe navigation is incompatible with parallel assignment");
         }
         let values = self.expressions()?;
@@ -591,22 +591,6 @@ impl Parser<'_> {
 
     fn is_assignable(&self, node: NodeId) -> bool {
         matches!(self.kind(node), Kind::Name { .. } | Kind::Index { .. })
-    }
-
-    /// Whether the access, or any below it in the chain, starts with `?.`. A
-    /// parenthesis ends the chain, because `(a?.b).c` always indexes its result.
-    fn is_guarded(&self, mut node: NodeId) -> bool {
-        loop {
-            let (left, op) = match self.kind(node) {
-                Kind::Index { left, op, .. } => (*left, Some(*op)),
-                Kind::Call { left, op, .. } => (*left, *op),
-                _ => return false,
-            };
-            if op.is_some_and(Op::is_guarded) {
-                return true;
-            }
-            node = left;
-        }
     }
 
     /// Reads names up to a closing delimiter, and leaves that one to the caller.

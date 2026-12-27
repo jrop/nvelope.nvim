@@ -2,7 +2,11 @@
 use super::*;
 
 /// The module that checks every class and alias of some annotations.
-struct Checks(Project);
+struct Checks {
+    project: Project,
+    /// What runs the code of a test.
+    lua: fn(&Project, &str) -> Json,
+}
 
 /// The class or the alias that a line of annotations declares.
 fn declared(line: &str) -> Option<&str> {
@@ -21,7 +25,7 @@ fn project_of(files: &[(&str, &str)], refined: &[&str]) -> Project {
     let refines = refined.iter().map(|name| format!("types.refine('{name}', print, '')\n"));
     let uses: String = checks.chain(refines).collect();
     let project = Project::new(files);
-    project.write("nvelope.json", r#"{ "name": "my" }"#);
+    project.write("nvelope.json", r#"{ "name": "my", "libs": ["neovim"] }"#);
     project.write("lua/my/checks.build.lua", "return require('my.vendor.nvl.types').generate()\n");
     project.write("lua/my/uses.lua", &format!("local types = require 'my.checks'\n{uses}return types\n"));
     project
@@ -35,7 +39,12 @@ impl Checks {
     fn refined(annotations: &str, names: &[&str]) -> Checks {
         let project = project_of(&[("lua/my/types.lua", annotations)], names);
         project.nvl(&["build"]).ok();
-        Checks(project)
+        Checks { project, lua: Project::lua }
+    }
+
+    /// The same checks in Neovim, which decodes JSON.
+    fn in_neovim(self) -> Checks {
+        Checks { lua: Project::lua_in_neovim, ..self }
     }
 
     /// Runs `code`, whose first line is line 1, with the module as `t` and the error of a call
@@ -43,7 +52,7 @@ impl Checks {
     #[track_caller]
     fn run(&self, code: &str) -> Json {
         let failure = "local function failure(f) local ok, e = pcall(f) assert(not ok, 'no error') return e end";
-        self.0.lua(&format!("local t = require 'my.checks' {failure} {code}"))
+        (self.lua)(&self.project, &format!("local t = require 'my.checks' {failure} {code}"))
     }
 
     /// The check takes `value`, and returns the same value.
@@ -145,7 +154,7 @@ fn reports_a_hole_in_a_list_up_to_its_largest_index() {
 
 #[test]
 fn decodes_json_text_reading_null_as_nil_and_checks_the_value() {
-    let opts = opts();
+    let opts = opts().in_neovim();
     let decoded = opts.run("return t.check_json('{\"name\": \"a\", \"level\": null}', 'my.Opts')");
     assert_eq!(decoded, json!({ "name": "a" }));
     opts.names_the_line(
@@ -156,7 +165,7 @@ fn decodes_json_text_reading_null_as_nil_and_checks_the_value() {
 
 #[test]
 fn reports_text_that_is_not_json_or_no_text_like_a_mismatch() {
-    let opts = opts();
+    let opts = opts().in_neovim();
     opts.names_the_line(
         "t.check_json('{x', 'my.Opts')",
         "my.Opts: invalid JSON: Expected object key string but found invalid token at character 2",
@@ -169,7 +178,7 @@ fn reports_text_that_is_not_json_or_no_text_like_a_mismatch() {
 
 #[test]
 fn decodes_a_json_list_and_checks_each_item_reporting_a_null_item() {
-    let opts = opts();
+    let opts = opts().in_neovim();
     let decoded = opts.run("return t.check_json_list('[{\"name\": \"a\"}]', 'my.Opts')");
     assert_eq!(decoded, json!([{ "name": "a" }]));
     contains(
@@ -492,7 +501,7 @@ fn merges_the_fields_of_a_class_declared_in_two_files() {
         &[],
     );
     project.nvl(&["build"]).ok();
-    Checks(project).rejects(
+    Checks { project, lua: Project::lua }.rejects(
         "{}",
         "my.Split",
         &[".a: expected string, got nil", ".b: expected integer, got nil"],
@@ -540,7 +549,7 @@ fn names_the_field_and_where_it_is_declared_when_its_type_cannot_be_checked() {
 fn writes_each_class_as_the_combinator_calls_that_make_its_checker() {
     let checks = Checks::of("---@class (exact) my.Opts\n---@field mode? 'n'|'v'\n---@field [\"end\"] my.Opts");
     contains(
-        &checks.0.read("lua/my/checks.lua"),
+        &checks.project.read("lua/my/checks.lua"),
         "\
 entries['my.Opts'] = t.record('my.Opts', {
   ['end'] = t.ref 'my.Opts',

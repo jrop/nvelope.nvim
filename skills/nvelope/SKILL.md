@@ -215,7 +215,8 @@ to get the error in place of a raise. `(exact)` classes reject unknown keys.
 the editor types its result as `myplugin.Item[]`.
 `types.check_json(text, 'myplugin.Opts')` and
 `types.check_json_list(text, 'myplugin.Item')` decode JSON, with `null` as
-nil, then check the result the same way.
+nil, then check the result the same way. They need `"libs": ["neovim"]` in
+`nvelope.json`. Without it, decode the text and call `types.check`.
 
 ```lua
 --- @class (exact) myplugin.Opts

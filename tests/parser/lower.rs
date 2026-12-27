@@ -81,13 +81,16 @@ pub fn lua51(script: &str, stdin: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// What the lowered source returns, in LuaJIT and in Lua 5.1.
+/// What the lowered source returns, in LuaJIT and in Lua 5.1. LuaJIT also runs the source
+/// itself, which has to return the same.
 fn run(source: &str) -> String {
     let compiled = compile(source);
     let lua = mlua::Lua::new();
     let describe: mlua::Function = lua.load(format!("{DESCRIBE_RESULTS} return describe")).eval().unwrap();
     let results: mlua::MultiValue = lua.load(&compiled).eval().unwrap();
     let results: String = describe.call(results).unwrap();
+    let native: mlua::MultiValue = lua.load(source).eval().unwrap();
+    assert_eq!(describe.call::<String>(native).unwrap(), results, "LuaJIT's own syntax gives other results");
     let harness = format!(
         "{BIT_LIBRARY}{DESCRIBE_RESULTS} local chunk, message = loadstring(io.read '*a') \
          if not chunk then error(message, 0) end io.write(describe(chunk()))"
@@ -180,6 +183,27 @@ return r, calls, f(1, 2, 3)";
 }
 
 #[test]
+fn turns_a_default_for_a_local_into_an_and_or_when_the_default_is_known_to_be_true_or_false() {
+    let source = "local a, b = nil, 1; return a ?? 80, a ?? { b }, a ?? false, a ?? b";
+    let wanted = "local a, b = nil, 1; return (a == nil and 80 or a), (a == nil and { b } or a), \
+        (a ~= nil and a), (function(__nvl_value) if __nvl_value == nil then return (b) end \
+        return __nvl_value end)(a)";
+    assert_eq!(compile(source), wanted);
+    let source = "local none, no, five, t = nil, false, 5, {}
+local function pick(v) return v ?? 'd', v ?? ('p'), v ?? true, v ?? false, v ?? no, v ?? none end
+local out = {}
+local function add(...) for i = 1, select('#', ...) do out[#out + 1] = tostring((select(i, ...))) end end
+add(pick(none)) add(pick(no)) add(pick(five))
+add((none ?? function() return 'f' end)(), (none ?? x -> x)(3), none ?? 1 + 1, none ?? no ?? 4, 1 + (none ?? 2))
+add(five ?? x -> x, (none ?? (x -> x and nil))(3))
+add(t.x?.y ?? 'far', t?.x ?? 'near', none ?? t?.x ?? 'last')
+return table.concat(out, ' ')";
+    let wanted = "string d p true false false nil false false false false false false 5 5 5 5 5 5 \
+        f 3 2 false 3 5 nil far near last";
+    assert_eq!(run(source), wanted);
+}
+
+#[test]
 fn turns_a_nav_chain_into_a_closure_that_stops_at_nil() {
     let wanted = "return (function(__nvl_value) if __nvl_value == nil then return nil end \
         return __nvl_value.b.c end)(a)";
@@ -197,6 +221,71 @@ local y = 1
 t?.f(y)
 return table.concat(results, \",\")";
     assert_eq!(run(source), "string 1,nil,5,nil,1,nil,s,4,nil,5,nil,4,9");
+}
+
+#[test]
+fn reads_a_field_of_a_local_with_an_and() {
+    let source = "local a = { b = { c = 1 } }; local c, d = a?.b.c; return c";
+    let wanted = "local a = { b = { c = 1 } }; local c, d = ((a ~= nil or nil) and a.b.c); return c";
+    assert_eq!(compile(source), wanted);
+    assert_eq!(run(source), "number 1");
+}
+
+#[test]
+fn navigates_from_a_local_as_luajit_does() {
+    let source = "local none, no, t = nil, false, { b = { c = false }, f = function(...) return ... end }
+local calls = 0; local function key() calls = calls + 1; return \"b\" end
+local out = {}
+local function add(...) for i = 1, select(\"#\", ...) do out[#out + 1] = tostring((select(i, ...))) end end
+add(none?.b, none?.[key()], none?.b.c.d, none?.f(key()), calls)
+add(t?.b?.c, t.x?.y, t?.x?.y, t?.[key()].c, calls)
+add((pcall(function() return no?.b end)))
+add((pcall(function() return t?.x.y end)))
+if t?.b?.c then add(\"yes\") elseif t?.b then add(\"b\") end
+while none?.b do add(\"never\") end
+local swapped, other = { b = 1 }, { b = 2 }
+local function swap() swapped = other; return \"b\" end
+add(swapped?.[swap()])
+local later = { b = 1 }
+add(later?.[(function() later = other; return \"b\" end)()])
+function t:own() return self?.b.c end
+add(t:own())
+add(select(\"#\", t?.f(1, 2)), select(\"#\", none?.f(1, 2)))
+return table.concat(out, \" \")";
+    let wanted = run(source);
+    assert!(wanted.starts_with("string nil nil nil nil 0 false"), "{wanted}");
+}
+
+#[test]
+fn gives_an_assignment_and_a_for_loop_each_value_of_a_call_after_a_nav_as_luajit_does() {
+    let source = "local none, t = nil, { f = function(...) return ... end }
+function t:m(...) return ... end
+t.g = t
+local function get() return t end
+local out = {}
+local function add(...) for i = 1, 3 do out[#out + 1] = tostring((select(i, ...))) end end
+do local a, b, c = t?.f(1, 2, 3) add(a, b, c) end
+local a, b, c = 0, t?.f(1, 2, 3) add(a, b, c)
+a, b, c = t?.f(1, 2), 9 add(a, b, c)
+a, b, c = none?.f(1, 2, 3) add(a, b, c)
+a, b, c = get()?.f(1, 2, 3) add(a, b, c)
+a, b, c = t.f?.(1, 2, 3) add(a, b, c)
+a, b, c = get():m?.(1, 2, 3) add(a, b, c)
+a, b, c = t?.g?.g.f(1, 2, 3) add(a, b, c)
+a, b, c = t?.none?.f(1, 2, 3) add(a, b, c)
+a, b, c = (t?.f(1, 2, 3)) add(a, b, c)
+for x, y in t?.f(next, { k = 5 }) do add(x, y, 0) end
+return table.concat(out, ' ')";
+    let wanted = "string 1 2 3 0 1 2 1 9 nil nil nil nil 1 2 3 1 2 3 1 2 3 1 2 3 nil nil nil 1 nil nil k 5 0";
+    assert_eq!(run(source), wanted);
+}
+
+#[test]
+fn gives_one_value_for_a_call_after_a_nav_anywhere_else_as_luajit_does() {
+    let source = "local t = { f = function(...) return ... end }; function t:m(...) return ... end
+local function both() return t end
+return select(\"#\", t?.f(1, 2)), select(\"#\", both()?.f(1, 2)), select(\"#\", both():m?.(1, 2))";
+    assert_eq!(run(source), "number 1, number 1, number 1");
 }
 
 #[test]
