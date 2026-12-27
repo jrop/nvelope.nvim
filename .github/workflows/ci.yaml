@@ -22,6 +22,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
+      # The compiled crates. The key says what they depend on, and a run saves them only when
+      # there are none for its key.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          key: ci-${{ hashFiles('mise.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml') }}
       - run: cargo run --release --locked -- run ci
 
   # The file of each platform. The Linux ones are static, so they run on any distribution, and
@@ -44,6 +53,9 @@ jobs:
     defaults:
       run:
         shell: bash
+    # Only a release needs the smallest and fastest program, which takes minutes more to build.
+    env:
+      PROFILE: ${{ startsWith(github.ref, 'refs/tags/v') && 'dist' || 'release' }}
     steps:
       - name: Read the version of the tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -53,15 +65,32 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
 
+      - name: Read the version of Rust
+        id: rust
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then rust="docker run --rm rust:1-alpine"; fi
+          echo "version=$(${rust:-} rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+      # The compiled crates. The key says what they depend on, and a run saves them only when
+      # there are none for its key.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          key: ${{ matrix.name }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml') }}
+
       - name: Build and test (Linux)
         if: runner.os == 'Linux'
         run: |
-          docker run --rm -e NVL_RELEASE -v "$PWD:/nvl" -w /nvl rust:1-alpine sh -c '
+          mkdir -p ~/.cargo/registry
+          docker run --rm -e NVL_RELEASE -e PROFILE -v "$PWD:/nvl" -w /nvl \
+            -v "$HOME/.cargo/registry:/usr/local/cargo/registry" rust:1-alpine sh -c '
             apk add --no-cache musl-dev make git lua5.1 neovim &&
-            cargo build --profile dist --locked &&
+            cargo build --profile "$PROFILE" --locked &&
             unset NVL_RELEASE &&
             cargo test --release --locked'
-          file target/dist/nvl | grep -E 'static(-pie|ally) linked'
+          file "target/$PROFILE/nvl" | grep -E 'static(-pie|ally) linked'
 
       # Some cases check what Neovim does with the output of nvl.
       - name: Install Neovim
@@ -86,15 +115,18 @@ jobs:
       - name: Build and test
         if: runner.os != 'Linux'
         run: |
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo build --profile dist --locked
+          # LuaJIT's build script asks this variable of a Visual Studio prompt for the platform.
+          # Without it, the script builds for x64, and says nothing when that fails.
+          if [ "${{ matrix.name }}" = windows-arm64 ]; then export VSCMD_ARG_TGT_ARCH=arm64; fi
+          cargo clippy --release --all-targets --locked -- -D warnings
+          cargo build --profile "$PROFILE" --locked
           unset NVL_RELEASE
           cargo test --release --locked
 
       # `--version` only starts the program. A build script also starts LuaJIT.
       - name: Run it
         run: |
-          nvl="$PWD/target/dist/nvl"
+          nvl="$PWD/target/$PROFILE/nvl"
           "$nvl" --version
           mkdir -p "$RUNNER_TEMP/project/lua/my" && cd "$RUNNER_TEMP/project"
           echo '{ "name": "my" }' > nvelope.json
@@ -106,8 +138,9 @@ jobs:
       # A release holds the files under these names, such as `nvl-linux-x64`.
       - name: Name the file
         run: |
-          for file in target/dist/nvl target/dist/nvl.exe; do
-            if [ -f "$file" ]; then cp "$file" "nvl-${{ matrix.name }}${file#target/dist/nvl}"; fi
+          for end in "" .exe; do
+            file="target/$PROFILE/nvl$end"
+            if [ -f "$file" ]; then cp "$file" "nvl-${{ matrix.name }}$end"; fi
           done
 
       - uses: actions/upload-artifact@v4
