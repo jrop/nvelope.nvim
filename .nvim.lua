@@ -1,4 +1,5 @@
--- In this folder, Neovim checks Lua with the `nvl lsp` of the checkout.
+-- In this folder, Neovim checks Lua with the `nvl lsp` of the checkout,
+-- which `cargo build --release` makes.
 -- `vim.o.exrc` makes Neovim read this file, and `:trust` allows it.
 
 -- A config may enable these servers after it reads this file, so
@@ -10,7 +11,7 @@ end
 local root = vim.fs.dirname(vim.fs.normalize(assert(debug.getinfo(1, 'S')).source:sub(2)))
 
 vim.lsp.config('nvl', {
-  cmd = { vim.v.progpath, '--clean', '-l', root .. '/lua/nvelope.lua', 'lsp' },
+  cmd = { root .. '/target/release/nvl', 'lsp' },
   filetypes = { 'lua' },
   root_dir = root,
 })

@@ -1,0 +1,452 @@
+//! The module that `nvl build` writes from `generate()`: checks that run with the program.
+use super::*;
+
+const GENERATE: &str = "return require('myplug.vendor.nvl.types').generate()\n";
+const TYPES: &str = "lua/myplug/types.lua";
+
+const SETUP: &str = "\
+local types = require 'myplug.types'
+
+---@class (exact) myplug.Opts
+---@field name string
+---@field mode? 'n'|'v'
+
+local M = {}
+
+---@param opts myplug.Opts
+function M.setup(opts)
+  opts = types.check(opts, 'myplug.Opts')
+  return opts.name
+end
+
+return M
+";
+
+const POINT: &str = "\
+local types = require 'myplug.types'
+---@class myplug.Point
+---@field x number
+";
+
+fn unbuilt(init: &str) -> Project {
+    Project::new(&[
+        ("nvelope.json", r#"{ "name": "myplug" }"#),
+        ("lua/myplug/types.build.lua", GENERATE),
+        ("lua/myplug/init.lua", init),
+    ])
+}
+
+fn built(init: &str) -> Project {
+    let project = unbuilt(init);
+    project.install(&[]);
+    project
+}
+
+/// An expression that is what `call` returns, or its error without the place.
+fn outcome(call: &str) -> String {
+    format!("(tostring(select(2, pcall(function() return {call} end))):gsub('^[^ ]*:%d+: ', ''))")
+}
+
+impl Project {
+    fn outcome(&self, call: &str) -> String {
+        self.lua(&format!("return {}", outcome(call))).as_str().unwrap().to_string()
+    }
+
+    /// Replaces the sources with their bundle, so nothing can read the annotations.
+    fn keep_only_the_bundle(&self) -> Bundle {
+        let out = self.beside("myplug.lua");
+        let bundle = Bundle::from_report(&self.nvl(&["bundle", "--out", &out, "myplug"]).ok());
+        std::fs::remove_dir_all(self.root.join("lua")).unwrap();
+        self.write("lua/myplug.lua", &bundle.text());
+        bundle
+    }
+}
+
+/// Runs `calls` in development, and then in a bundle without the source.
+#[track_caller]
+fn both(init: &str, calls: &[(&str, &str)]) {
+    let project = built(init);
+    let code = calls.iter().map(|(call, _)| outcome(call)).collect::<Vec<_>>().join(", ");
+    let wanted: Vec<&str> = calls.iter().map(|(_, wanted)| *wanted).collect();
+    assert_eq!(project.lua(&format!("return {{ {code} }}")), json!(wanted), "in development");
+    project.keep_only_the_bundle();
+    assert_eq!(project.lua(&format!("return {{ {code} }}")), json!(wanted), "in a bundle");
+}
+
+#[track_caller]
+fn build_fails(init: &str, message: &str) {
+    unbuilt(init).nvl(&["build"]).fails(message);
+}
+
+// ----------------------------------------------------------------------------
+// In development
+// ----------------------------------------------------------------------------
+
+#[test]
+fn checks_a_value_against_the_annotations_in_the_source() {
+    let project = built(SETUP);
+    let setup = |value: &str| {
+        let answer = project.lua(&format!("return select(2, pcall(require('myplug').setup, {value}))"));
+        answer.as_str().unwrap().to_string()
+    };
+    assert_eq!(setup("{ name = 'a', mode = 'v' }"), "a");
+    let error = setup("{ name = 1, color = 'red' }");
+    let wanted =
+        "init.lua:11: myplug.Opts: 2 problems:\n  .color: unexpected key\n  .name: expected string, got 1";
+    assert!(error.ends_with(wanted), "{error}");
+}
+
+#[test]
+fn holds_only_the_validators_and_the_functions_that_the_project_uses() {
+    let types =
+        |code: &str| built(&format!("--- @alias myplug.Name string\n{code}")).read(TYPES);
+    let small = types("local types = require 'myplug.types'\nreturn types.check(arg, 'myplug.Name')\n");
+    contains(&small, "M.string = basic 'string'");
+    contains(&small, "function M.check(");
+    for unused in ["M.number", "M.record", "M.union", "M.refine", "check_list", "json"] {
+        assert!(!small.contains(unused), "{unused}");
+    }
+    assert!(small.len() < 5000, "{} bytes", small.len());
+
+    let direct = types("return require('myplug.types').check_json(arg, 'myplug.Name')\n");
+    contains(&direct, "function M.check_json(");
+    assert!(!direct.contains("check_list"));
+
+    let whole = types("local types = require 'myplug.types'\nreturn types\n");
+    contains(&whole, "function M.check_list(");
+    contains(&whole, "function M.refine(");
+}
+
+#[test]
+fn says_to_run_a_build_for_a_check_that_it_does_not_have_yet() {
+    let project = built(SETUP);
+    let later = "\
+local types = require 'myplug.types'
+---@class myplug.Later
+---@field at integer
+return function(value) return types.check(value, 'myplug.Later') end
+";
+    project.write("lua/myplug/later.lua", later);
+    let call = "require 'myplug.later' { at = 'x' }";
+    contains(
+        &project.outcome(call),
+        "unknown class or alias 'myplug.Later': run `nvl build` after adding a check",
+    );
+    contains(&project.nvl(&["build"]).ok(), "built lua/myplug/types.lua");
+    assert_eq!(project.outcome(call), "myplug.Later: .at: expected integer, got \"x\"");
+}
+
+#[test]
+fn ignores_the_annotations_of_a_class_that_no_check_names() {
+    let project = unbuilt(SETUP);
+    project.write("lua/myplug/broken.lua", "---@class myplug.Broken\n---@field a string|\n");
+    project.install(&[]);
+    assert_eq!(project.outcome("require('myplug').setup { name = 'a' }"), "a");
+}
+
+#[test]
+fn holds_only_the_classes_that_checks_through_this_module_name() {
+    let project = built(SETUP);
+    let dep = "\
+local types = require 'dep.types'
+---@class dep.Thing
+---@field a string
+return types.check({ a = '' }, 'dep.Thing')
+";
+    project.write("lua/myplug/vendor/dep/init.lua", dep);
+    project.nvl(&["build"]).ok();
+    let types = project.read(TYPES);
+    contains(&types, "entries['myplug.Opts'] = ");
+    assert!(!types.contains("entries['dep.Thing']"), "{types}");
+}
+
+#[test]
+fn leaves_a_variable_alone_that_only_has_the_name_of_the_one_that_holds_the_types() {
+    let other = "function M.other(types, name) return types.check({}, name) end\n\nreturn M\n";
+    let project = unbuilt(&SETUP.replace("return M\n", other));
+    project.nvl(&["build"]).ok();
+    contains(&project.read(TYPES), "entries['myplug.Opts'] = ");
+}
+
+#[test]
+fn fails_the_build_on_a_check_of_an_unknown_class_naming_the_check() {
+    build_fails(
+        "local types = require 'myplug.types'\n\nreturn types.check_list({}, 'myplug.Nope')\n",
+        "nvl: lua/myplug/types.build.lua failed: lua/myplug/init.lua:3: unknown class or alias 'myplug.Nope'",
+    );
+    build_fails(
+        "local types = require 'myplug.types'\nreturn pcall(types.check, {}, 'myplug.Nope')\n",
+        "lua/myplug/init.lua:2: unknown class or alias 'myplug.Nope'",
+    );
+}
+
+#[test]
+fn finds_a_check_through_a_variable_or_a_protected_call() {
+    for (line, code) in [
+        (3, "local check = types.check\nreturn check({}, 'myplug.Nope')"),
+        (2, "return xpcall(types.check, print, {}, 'myplug.Nope')"),
+        (3, "local try = pcall\nreturn try(types.check, {}, 'myplug.Nope')"),
+    ] {
+        build_fails(
+            &format!("local types = require 'myplug.types'\n{code}\n"),
+            &format!("lua/myplug/init.lua:{line}: unknown class or alias 'myplug.Nope'"),
+        );
+    }
+}
+
+#[test]
+fn fails_the_build_on_a_use_of_a_check_that_does_not_say_which_class_it_names() {
+    for code in ["return { types.check }", "local check = types.check; print(check)"] {
+        build_fails(
+            &format!("local types = require 'myplug.types'\n{code}\n"),
+            "lua/myplug/init.lua:2: call `check` here with a class name, because the build cannot follow it elsewhere",
+        );
+    }
+}
+
+#[test]
+fn fails_the_build_on_a_refine_of_an_unknown_class_naming_the_call() {
+    build_fails(
+        "local types = require 'myplug.types'\n\ntypes.refine('myplug.Nope', function() return true end, 'x')\n",
+        "lua/myplug/init.lua:3: unknown class or alias 'myplug.Nope'",
+    );
+}
+
+#[test]
+fn refines_a_class_through_the_built_module_with_no_check_of_its_fields() {
+    let project = built(
+        "\
+local types = require 'myplug.types'
+---@class myplug.Handle
+---@field _ptr ffi.cdata*
+---@class (exact) myplug.Opts
+---@field handle myplug.Handle
+local Handle = {}
+types.refine('myplug.Handle', function(v) return getmetatable(v) == Handle end, 'a handle')
+return function(opts) return types.check(opts, 'myplug.Opts') end
+",
+    );
+    contains(&project.outcome("require 'myplug' { handle = {} }"), ".handle: expected a handle, got table");
+}
+
+#[test]
+fn fails_the_build_on_a_class_it_cannot_check_naming_the_check_and_the_annotation() {
+    build_fails(
+        "\
+local types = require 'myplug.types'
+---@class myplug.Bad
+---@field inner myplug.Missing
+return types.check({}, 'myplug.Bad')
+",
+        "lua/myplug/init.lua:4: myplug/init.lua:3: field 'inner' of myplug.Bad: unknown type 'myplug.Missing'",
+    );
+}
+
+#[test]
+fn fails_the_build_on_a_class_name_that_is_not_a_literal() {
+    build_fails(
+        "local types = require 'myplug.types'\nreturn function(name, v) return types.check(v, name) end\n",
+        "lua/myplug/init.lua:2: the class name of a check must be a string literal",
+    );
+}
+
+#[test]
+fn fails_a_frozen_install_when_an_annotation_changed_after_the_build() {
+    let project = built(SETUP);
+    git(&project.root, &["init", "-q"]);
+    git(&project.root, &["add", "-f", TYPES]);
+    project.write("lua/myplug/init.lua", &SETUP.replace("name string", "name integer"));
+    project.nvl(&["install", "--frozen"]).fails("would write lua/myplug/types.lua");
+}
+
+#[test]
+fn installs_a_build_time_stub_whose_generate_only_a_build_implements() {
+    contains(
+        &built(SETUP).outcome("require('myplug.vendor.nvl.types').generate()"),
+        "myplug.vendor.nvl.types.generate runs only inside nvl build",
+    );
+}
+
+#[test]
+fn writes_the_parts_of_the_runtime_that_it_holds_with_their_comments() {
+    let runtime = read("src/types/lib.lua");
+    let start = runtime.find("--- `T?`: nil").unwrap();
+    let length = runtime[start..].find("\nend\n").unwrap();
+    contains(&built(SETUP).read(TYPES).replace("\n  ", "\n"), &runtime[start..start + length]);
+}
+
+// ----------------------------------------------------------------------------
+// In a bundle
+// ----------------------------------------------------------------------------
+
+#[test]
+fn checks_values_in_a_bundle_as_development_does_without_the_source() {
+    both(
+        SETUP,
+        &[
+            ("require('myplug').setup { name = 'a' }", "a"),
+            (
+                "require('myplug').setup { name = 1, color = 'red' }",
+                "myplug.Opts: 2 problems:\n  .color: unexpected key\n  .name: expected string, got 1",
+            ),
+        ],
+    );
+    assert_eq!(built(SETUP).keep_only_the_bundle().modules, 2);
+}
+
+#[test]
+fn names_the_value_as_the_third_argument_says_in_development_and_in_a_bundle() {
+    both(
+        &SETUP.replace("(opts, 'myplug.Opts')", "(opts, 'myplug.Opts', 'opts')"),
+        &[("require('myplug').setup { name = 1 }", "opts: .name: expected string, got 1")],
+    );
+}
+
+#[test]
+fn checks_a_list_in_development_and_in_a_bundle_which_carries_its_class() {
+    both(
+        &SETUP.replace("types.check(opts, 'myplug.Opts')", "types.check_list(opts, 'myplug.Opts')[1]"),
+        &[
+            ("require('myplug').setup { { name = 'a' } }", "a"),
+            (
+                "require('myplug').setup { { name = 'a' }, { name = 1 } }",
+                "myplug.Opts[]: [2].name: expected string, got 1",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn decodes_json_in_development_and_in_a_bundle_which_carries_its_classes() {
+    let source = "\
+return {
+  one = function(text) return types.check_json(text, 'myplug.Point').x end,
+  all = function(text) return #types.check_json_list(text, 'myplug.Point') end,
+}
+";
+    both(
+        &format!("{POINT}{source}"),
+        &[
+            ("require('myplug').one '{\"x\": 1}'", "1"),
+            ("require('myplug').all '[{\"x\": 1}, {\"x\": 2}]'", "2"),
+            ("require('myplug').one '{\"x\": \"a\"}'", "myplug.Point: .x: expected number, got \"a\""),
+            (
+                "require('myplug').all '[{\"x\": 1}, {\"x\": \"b\"}]'",
+                "myplug.Point[]: [2].x: expected number, got \"b\"",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn checks_a_call_through_pcall_which_reports_no_location() {
+    let check = "return function(value) return pcall(types.check, value, 'myplug.Point', 'point') end\n";
+    let project = built(&format!("{POINT}{check}"));
+    project.keep_only_the_bundle();
+    assert_eq!(project.lua("return (require 'myplug' { x = 1 })"), json!(true));
+    assert_eq!(
+        project.lua("return { require 'myplug' { x = 'a' } }"),
+        json!([false, "point: .x: expected number, got \"a\""])
+    );
+}
+
+#[test]
+fn carries_a_registry_of_the_checked_classes_and_of_no_other_class() {
+    let source = "\
+---@field mode myplug.Mode
+---@alias myplug.Mode 'n'|'v'
+---@class myplug.Unused
+---@field a string
+return types.check({ x = 1, mode = 'n' }, 'myplug.Point')
+";
+    let project = built(&format!("{POINT}{source}"));
+    let bundle = project.keep_only_the_bundle().text();
+    contains(&bundle, "local entries = t.entries");
+    contains(&bundle, "entries['myplug.Point'] = t.record('myplug.Point', { mode = t.ref 'myplug.Mode'");
+    contains(&bundle, "entries['myplug.Mode'] = t.union(t.literal 'n', t.literal 'v')");
+    assert!(!bundle.contains("entries['myplug.Unused']"));
+}
+
+#[test]
+fn carries_the_parents_of_a_checked_class() {
+    let source = "\
+local types = require 'myplug.types'
+---@class myplug.Item : myplug.Base
+---@field name string
+return function(value) return types.check(value, 'myplug.Item').id end
+";
+    let project = unbuilt(source);
+    project.write("lua/myplug/base.lua", "---@class myplug.Base\n---@field id integer\nreturn {}\n");
+    project.install(&[]);
+    project.keep_only_the_bundle();
+    assert_eq!(project.outcome("require 'myplug' { id = 1, name = 'a' }"), "1");
+    assert_eq!(
+        project.outcome("require 'myplug' { id = 'x', name = 'a' }"),
+        "myplug.Item: .id: expected integer, got \"x\""
+    );
+}
+
+// ----------------------------------------------------------------------------
+// Elsewhere
+// ----------------------------------------------------------------------------
+
+#[test]
+fn checks_values_in_a_dependency_that_install_vendored() {
+    let source = "\
+local types = require 'dep.types'
+---@class dep.Point
+---@field x number
+return { point = function(p) return types.check(p, 'dep.Point').x end }
+";
+    let dep = Remote::new();
+    dep.commit(
+        &[
+            ("lua/dep/init.lua", source),
+            ("lua/dep/types.build.lua", "return require('dep.vendor.nvl.types').generate()\n"),
+        ],
+        Some("v1.0.0"),
+    );
+    let project =
+        Project::new(&[("nvelope.json", r#"{ "name": "myplug" }"#), ("lua/myplug/init.lua", "return {}\n")]);
+    project.install(&[&dep.at("v1.0.0"), "dep"]);
+    assert_eq!(project.outcome("require('myplug.vendor.dep').point { x = 1 }"), "1");
+    assert_eq!(
+        project.outcome("require('myplug.vendor.dep').point { x = 'a' }"),
+        "dep.Point: .x: expected number, got \"a\""
+    );
+}
+
+#[test]
+fn refuses_a_module_that_requires_the_build_time_types_module() {
+    let project = Project::new(&[
+        ("nvelope.json", r#"{ "name": "myplug" }"#),
+        ("lua/myplug/init.lua", "return require 'myplug.vendor.nvl.types'\n"),
+    ]);
+    project
+        .nvl(&["bundle", "--out", &project.beside("myplug.lua")])
+        .fails("myplug.vendor.nvl.types exists only in a build script");
+}
+
+#[test]
+fn gives_a_type_checker_the_checked_class_as_the_type_of_the_result() {
+    let project = built(SETUP);
+    let source = "\
+local types = require 'myplug.types'
+---@param raw unknown
+return function(raw)
+  local opts = types.check(raw, 'myplug.Opts')
+  local checked = opts.missing
+end
+";
+    project.write("lua/myplug/use.lua", source);
+    let report = project.nvl(&["check"]).stdout;
+    contains(&report, "undefined-field: `myplug.Opts` has no field `missing`");
+    assert!(!report.contains("vendor/nvl/types.lua"), "{report}");
+}
+
+#[test]
+fn lets_a_type_checker_check_a_build_script_against_the_stub() {
+    let project = built(SETUP);
+    project.write("lua/myplug/other.build.lua", "return require('myplug.vendor.nvl.types').generat()\n");
+    contains(&project.nvl(&["check"]).stdout, "has no field `generat`");
+}

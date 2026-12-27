@@ -1,0 +1,11 @@
+{
+  "lib": {
+    "application": "plugin",
+    "called": {
+      "health.lua": ["check"],
+      "health/init.lua": ["check"]
+    },
+    "sources": ["${VIMRUNTIME}/lua"]
+  },
+  "name": "neovim"
+}

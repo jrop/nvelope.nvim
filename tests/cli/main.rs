@@ -1,0 +1,442 @@
+//! Runs `nvl` as a person does: as a program, in small projects.
+mod arguments;
+mod build;
+mod bundle;
+mod check;
+mod checks;
+mod dead_code;
+mod define;
+mod deps;
+mod fix;
+mod fmt;
+mod fold;
+mod init;
+mod libs;
+mod lsp;
+mod lower;
+mod project_files;
+mod require;
+mod types;
+mod vendored;
+mod virtual_module;
+#[cfg(unix)]
+mod nvim;
+#[cfg(unix)]
+mod releases;
+#[cfg(unix)]
+mod run;
+
+use nvelope::files::{TemporaryFolder, write};
+use serde_json::{Value as Json, json};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+// ----------------------------------------------------------------------------
+// Programs
+// ----------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct Output {
+    /// Nothing when a signal ended the program.
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Output {
+    /// What a program that must succeed printed.
+    #[track_caller]
+    fn ok(self) -> String {
+        assert_eq!(self.code, Some(0), "{self:#?}");
+        self.stdout
+    }
+
+    #[track_caller]
+    fn fails(&self, message: &str) {
+        assert_eq!(self.code, Some(1), "{self:#?}");
+        contains(&self.stderr, message);
+    }
+}
+
+#[track_caller]
+fn contains(text: &str, part: &str) {
+    assert!(text.contains(part), "no {part:?} in:\n{text}");
+}
+
+fn finish(command: &mut Command) -> Output {
+    finish_with(command, "")
+}
+
+fn finish_with(command: &mut Command, stdin: &str) -> Output {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap_or_else(|error| panic!("cannot start {command:?}: {error}"));
+    // A program that fails early does not read it.
+    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    let output = child.wait_with_output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    Output { code: output.status.code(), stdout: text(output.stdout), stderr: text(output.stderr) }
+}
+
+fn nvl_command(arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nvl"));
+    command.args(arguments);
+    command
+}
+
+fn nvl(arguments: &[&str]) -> Output {
+    finish(&mut nvl_command(arguments))
+}
+
+fn git(dir: &Path, arguments: &[&str]) -> String {
+    let own = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+    finish(Command::new("git").current_dir(dir).args(own).args(arguments)).ok().trim().to_string()
+}
+
+// ----------------------------------------------------------------------------
+// Projects
+// ----------------------------------------------------------------------------
+
+/// A project in a temporary folder, with a place beside it for what `nvl` writes elsewhere.
+struct Project {
+    folder: TemporaryFolder,
+    root: PathBuf,
+}
+
+/// The way `nvl` writes a path.
+fn slashed(path: &Path) -> String {
+    path.to_str().unwrap().replace('\\', "/")
+}
+
+impl Project {
+    fn new(files: &[(&str, &str)]) -> Project {
+        Project::named("project", files)
+    }
+
+    /// A project whose folder has the name `folder`.
+    fn named(folder: &str, files: &[(&str, &str)]) -> Project {
+        let temporary = TemporaryFolder::new().unwrap();
+        let project = Project { root: temporary.0.join(folder), folder: temporary };
+        std::fs::create_dir_all(&project.root).unwrap();
+        for (path, text) in files {
+            project.write(path, text);
+        }
+        project
+    }
+
+    /// A project whose code runs in Neovim.
+    fn neovim(files: &[(&str, &str)]) -> Project {
+        let project = Project::new(files);
+        project.write("nvelope.json", r#"{ "name": "myplug", "libs": ["neovim"] }"#);
+        project
+    }
+
+    fn root(&self) -> String {
+        slashed(&self.root)
+    }
+
+    /// A path beside the project.
+    fn beside(&self, name: &str) -> String {
+        slashed(&self.folder.0.join("out").join(name))
+    }
+
+    /// Writes a file beside the project, and returns its path.
+    fn write_beside(&self, name: &str, text: &str) -> String {
+        let path = self.beside(name);
+        write(Path::new(&path), text.as_bytes()).unwrap();
+        path
+    }
+
+    fn path(&self, path: &str) -> String {
+        slashed(&self.root.join(path))
+    }
+
+    fn read(&self, path: &str) -> String {
+        read(&self.path(path))
+    }
+
+    fn json(&self, path: &str) -> Json {
+        serde_json::from_str(&self.read(path)).unwrap()
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        write(&self.root.join(path), text.as_bytes()).unwrap();
+    }
+
+    fn remove(&self, path: &str) {
+        std::fs::remove_file(self.root.join(path)).unwrap();
+    }
+
+    fn has(&self, path: &str) -> bool {
+        self.root.join(path).exists()
+    }
+
+    fn nvl_command(&self, arguments: &[&str]) -> Command {
+        let mut command = nvl_command(&["-C", &self.root()]);
+        command.args(arguments);
+        command
+    }
+
+    /// Runs `nvl` in the project.
+    fn nvl(&self, arguments: &[&str]) -> Output {
+        finish(&mut self.nvl_command(arguments))
+    }
+
+    #[track_caller]
+    fn install(&self, arguments: &[&str]) {
+        self.nvl(&[&["install"], arguments].concat()).ok();
+    }
+
+    /// Bundles the project's folder, which is the source root, with `entry` or as a registry.
+    #[track_caller]
+    fn bundle(&self, entry: Option<&str>, options: &[&str]) -> Bundle {
+        self.bundle_root("", entry, options)
+    }
+
+    /// Bundles the folder `root` of the project.
+    #[track_caller]
+    fn bundle_root(&self, root: &str, entry: Option<&str>, options: &[&str]) -> Bundle {
+        let out = self.beside(&format!("{}.lua", entry.unwrap_or("registry")));
+        let root = self.path(root);
+        let mut arguments = vec!["bundle", "--root", root.trim_end_matches('/'), "--out", &out];
+        arguments.extend(options);
+        arguments.extend(entry);
+        Bundle::from_report(&nvl(&arguments).ok())
+    }
+
+    /// Bundles the project's folder with the entry `entry`, which must fail.
+    #[track_caller]
+    fn bundle_fails(&self, options: &[&str], message: &str) {
+        let (root, out) = (self.root(), self.beside("entry.lua"));
+        let arguments = [&["bundle", "--root", &root, "--out", &out], options, &["entry"]].concat();
+        nvl(&arguments).fails(message);
+    }
+}
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("cannot read {path}: {error}"))
+}
+
+/// A repository that a dependency comes from.
+struct Remote(Project);
+
+impl Remote {
+    fn new() -> Remote {
+        Remote::of(Project::new(&[]))
+    }
+
+    fn of(project: Project) -> Remote {
+        git(&project.root, &["init", "-q", "-b", "main"]);
+        Remote(project)
+    }
+
+    /// Commits `files` on top of the files that are there, and returns the commit.
+    fn commit(&self, files: &[(&str, &str)], tag: Option<&str>) -> String {
+        for (path, text) in files {
+            self.0.write(path, text);
+        }
+        let git = |arguments: &[&str]| git(&self.0.root, arguments);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "--allow-empty", "-m", tag.unwrap_or("commit")]);
+        if let Some(tag) = tag {
+            git(&["tag", "-f", "-a", tag, "-m", tag]);
+        }
+        git(&["rev-parse", "HEAD"])
+    }
+
+    fn url(&self) -> String {
+        let root = self.0.root();
+        format!("file://{}{root}", if root.starts_with('/') { "" } else { "/" })
+    }
+
+    /// The path of the repository from the root of another project.
+    fn relative(&self) -> String {
+        let folder = self.0.folder.0.file_name().unwrap().to_str().unwrap();
+        format!("../../{folder}/{}", self.0.root.file_name().unwrap().to_str().unwrap())
+    }
+
+    fn at(&self, reference: &str) -> String {
+        format!("{}@{reference}", self.url())
+    }
+}
+
+/// Makes git read each repository of GitHub that `command` names from the folder `dir`.
+fn github_at<'a>(command: &'a mut Command, dir: &Path) -> &'a mut Command {
+    command
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", format!("url.file://{}/.insteadOf", slashed(dir)))
+        .env("GIT_CONFIG_VALUE_0", "https://github.com/")
+}
+
+// ----------------------------------------------------------------------------
+// What the written Lua does
+// ----------------------------------------------------------------------------
+
+/// A Lua state like the one that loads a bundle. A host also has globals of its own, so there
+/// is a table `vim.g`.
+fn lua() -> mlua::Lua {
+    // SAFETY: the tests write all the code that runs in it. Some of it reads `debug.getinfo`.
+    let lua = unsafe { mlua::Lua::unsafe_new() };
+    lua.load("vim = { g = {} }").exec().unwrap();
+    lua
+}
+
+/// The Lua value as JSON. An empty table is an object.
+fn to_json(value: &mlua::Value) -> Json {
+    let mlua::Value::Table(table) = value else {
+        return match value {
+            mlua::Value::Nil => Json::Null,
+            mlua::Value::Boolean(value) => json!(value),
+            mlua::Value::Integer(value) => json!(value),
+            mlua::Value::Number(value) => json!(value),
+            mlua::Value::String(value) => json!(value.to_str().unwrap().to_string()),
+            other => panic!("a {} is no data", other.type_name()),
+        };
+    };
+    if table.raw_len() > 0 {
+        return table.sequence_values().map(|value| to_json(&value.unwrap())).collect();
+    }
+    let pairs = table.pairs::<String, mlua::Value>().map(|pair| pair.unwrap());
+    Json::Object(pairs.map(|(key, value)| (key, to_json(&value))).collect())
+}
+
+/// Runs `code`, in which `...` is the function that the Lua file `path` holds.
+#[track_caller]
+fn ask(lua: &mlua::Lua, path: &str, code: &str) -> Json {
+    let chunk = lua.load(read(path)).set_name(format!("@{path}")).into_function().unwrap();
+    to_json(&lua.load(code).call(chunk).unwrap_or_else(|error| panic!("{error}")))
+}
+
+/// A script that starts `main` only when it is the script, as tools do.
+fn main_guarded(body: &str) -> String {
+    format!(
+        "\
+{body}
+local info = debug.getinfo(1, 'S')
+local argv0 = arg and arg[0]
+if info and argv0 and info.source:sub(1, 1) == '@' then
+  local this = vim.fs.normalize(vim.fn.fnamemodify(info.source:sub(2), ':p'))
+  local invoked = vim.fs.normalize(vim.fn.fnamemodify(argv0, ':p'))
+  if this == invoked then M.main() end
+end
+return M
+"
+    )
+}
+
+/// Runs a script in Neovim, in the folder `dir`.
+#[track_caller]
+fn run_script(dir: &Path, script: &str, arguments: &[&str]) -> String {
+    let mut nvim = Command::new("nvim");
+    finish(nvim.current_dir(dir).args(["--clean", "-l", script]).args(arguments)).ok()
+}
+
+impl Project {
+    /// Runs `code` in Neovim, as a plugin that is installed there.
+    #[track_caller]
+    fn in_neovim(&self, code: &str) -> String {
+        let script = self.write_beside("run.lua", code);
+        let runtime = format!("set rtp^={}", self.root());
+        finish(Command::new("nvim").args(["--clean", "--cmd", &runtime, "-l", &script])).ok()
+    }
+
+    /// Runs `code` where `require` finds the project's modules, and returns what it returns.
+    /// This needs Neovim, because the loader of the vendored files calls `vim.uv`.
+    #[track_caller]
+    fn lua(&self, code: &str) -> Json {
+        let run = format!("io.stdout:write(vim.json.encode((function() {code}\nend)()))");
+        serde_json::from_str(&self.in_neovim(&run)).unwrap()
+    }
+}
+
+/// What `nvl bundle` wrote.
+struct Bundle {
+    path: String,
+    modules: usize,
+    /// The id of the entry, or `registry`.
+    returns: String,
+}
+
+impl Bundle {
+    #[track_caller]
+    fn from_report(stdout: &str) -> Bundle {
+        let read = || {
+            let (modules, rest) = stdout.strip_prefix("bundled ")?.split_once(" modules into ")?;
+            let (path, shape) = rest.trim_end().strip_suffix(')')?.rsplit_once('(')?;
+            let returns = shape.strip_prefix("returns ").unwrap_or(shape).to_string();
+            Some(Bundle { path: path.trim_end().to_string(), modules: modules.parse().ok()?, returns })
+        };
+        read().unwrap_or_else(|| panic!("unexpected output: {stdout:?}"))
+    }
+
+    fn text(&self) -> String {
+        read(&self.path)
+    }
+
+    /// What the bundle returns.
+    #[track_caller]
+    fn value(&self) -> Json {
+        self.ask("return (...)()")
+    }
+
+    /// Runs `code`, in which `...` is the function that the bundle holds.
+    #[track_caller]
+    fn ask(&self, code: &str) -> Json {
+        ask(&lua(), &self.path, code)
+    }
+
+    /// Runs the bundle as a script in Neovim.
+    #[track_caller]
+    fn run(&self, arguments: &[&str]) -> String {
+        run_script(Path::new("."), &self.path, arguments)
+    }
+}
+
+/// What a bundled module does and holds.
+struct Entry {
+    /// What the module returns, or the message of its error.
+    result: Result<Json, String>,
+    /// The module's source in the bundle.
+    module: String,
+    /// The line of an error in the module.
+    line: Option<usize>,
+}
+
+impl Entry {
+    #[track_caller]
+    fn value(&self) -> &Json {
+        self.result.as_ref().unwrap()
+    }
+}
+
+/// Bundles `source` as the entry `entry`, with `files` beside it, and runs it.
+#[track_caller]
+fn run_entry(source: &str, defines: &[(&str, &str)], files: &[(&str, &str)]) -> Entry {
+    let project = Project::new(&[&[("entry.lua", source)], files].concat());
+    let defines: Vec<String> = defines.iter().map(|(key, value)| format!("--define={key}={value}")).collect();
+    let options: Vec<&str> = defines.iter().map(String::as_str).collect();
+    let bundle = project.bundle(Some("entry"), &options);
+
+    let text = bundle.text();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let header = lines.iter().position(|line| *line == "local function __entry(arg, ...)").unwrap();
+    let is_wrapper = |line: &&str| line.starts_with("__mods._") && line.ends_with("__entry, arg, ...) end");
+    let length = lines[header..].iter().position(is_wrapper).unwrap();
+    // The line before the wrapper is the `end` of the module.
+    let module = lines[header + 1..header + length - 1].join("\n");
+
+    let lua = lua();
+    let run = "local ok, value = pcall(...); return ok, ok and value or not ok and tostring(value)";
+    // A short name, because Lua cuts the start of a long one in its messages.
+    let chunk = lua.load(&text).set_name("@bundle.lua").into_function().unwrap();
+    let (is_ok, value): (bool, mlua::Value) = lua.load(run).call(chunk).unwrap();
+    if is_ok {
+        return Entry { result: Ok(to_json(&value)), module, line: None };
+    }
+    let message = value.to_string().unwrap();
+    let after_path = message.strip_prefix("bundle.lua:").unwrap_or(&message);
+    let line = after_path.split(':').next().and_then(|line| line.parse::<usize>().ok());
+    // An error in the loader, before the entry, has no line in the entry.
+    let line = line.and_then(|line| line.checked_sub(header + 1));
+    Entry { result: Err(message), module, line }
+}

@@ -29,22 +29,22 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 ### Bundles
 
 - A plugin or a library becomes one Lua file, which returns one module or a
-  table of loaders (consumer: nvelope's own release).
-- A command-line program becomes one file that Neovim runs (consumer:
-  nvelope's own release).
+  table of loaders (consumer: none since nvelope is no longer Lua, 2026-12-26).
+- A command-line program becomes one file that Neovim runs (consumer: none since
+  nvelope is no longer Lua, 2026-12-26).
 - A bundle can fix the value of a global when it is built, and the code that
-  the value makes unreachable is left out (consumer: nvelope's own release, for
-  its version).
+  the value makes unreachable is left out (consumer: none since nvelope is no
+  longer Lua, 2026-12-26).
 - A module can read a file of the project as text, from disk during
-  development and from inside the bundle after it (consumer: nvelope's own
-  release).
+  development and from inside the bundle after it (consumer: none since nvelope is
+  no longer Lua, 2026-12-26).
 
 ### Generated code
 
 - A project writes a Lua module from a script, and the result is an ordinary
   file that the project commits (consumers: canvas.nvim, hot.nvim, img.nvim,
   minimap.nvim, mise.nvim, morph.nvim, range.nvim, screenshot.nvim, test.nvim,
-  tuis.nvim, nvelope).
+  tuis.nvim).
 - A project checks a value at run time against a type that its annotations
   already declare, with an error that names the wrong field (consumers: the
   same plugins).
@@ -73,6 +73,18 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   consumer: the author's editor).
 - An author sees the other uses of a variable or a field in the file, and which of
   them write it (owner: jrop, 2026-12-25, consumer: the author's editor).
+- An author gives a variable, a global, a field, or a type another name in every file and
+  comment that uses it, unless the new name is taken (owner: jrop, 2026-12-26,
+  consumer: the author's editor).
+- An author formats the file in the editor before it is saved, and sees a list of the
+  functions, types, and fields in it (owner: jrop, 2026-12-26, consumer: the author's
+  editor).
+- An author sees code that runs but cannot mean what it says, such as a comparison that is
+  always false or code that never runs, and uses of what a type marks as private or
+  deprecated (owner: jrop, 2026-12-26, consumers: the sibling plugins).
+- An author's findings and formatting leave out the folders that other tools fill,
+  such as `target/` and `node_modules/` (owner: jrop, 2026-12-26, consumer:
+  nvelope, whose Rust build holds Lua files of LuaJIT).
 - An author gets the names that fit at the cursor while the line is still
   incomplete: fields, methods, variables, and globals (owner: jrop, 2026-12-25,
   consumer: nvelope's own `.nvim.lua`).
@@ -93,8 +105,12 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   several (consumers: the sibling plugins, and their CI).
 - An author installs and runs an exact Neovim release or the nightly
   (consumers: the sibling plugins, for their specs).
-- nvelope is one file that needs only Neovim, and it can replace itself with
-  the newest release (consumer: jrop).
+- nvelope is one program for Linux, macOS, and Windows, on x64 and arm64, that needs
+  nothing else to start, and it can replace itself with the newest release (owner:
+  jrop, 2026-12-26, consumer: jrop).
+- A project says which hosts its code runs in, such as Neovim, and the check knows the
+  names of those hosts and no others (owner: jrop, 2026-12-26, consumers: the sibling
+  plugins).
 - A coding agent can ask nvelope how to use it (consumer: jrop's agents).
 
 ## Engineering features
@@ -144,13 +160,15 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   takes one argument in 0.10 and up to five in 0.11).
 - A check that starts from what an earlier one knows says the same as a new check
   (without this, the editor shows findings that `nvl check` does not. On
-  2026-12-25, both agreed after each of about 400 random edits).
+  2026-12-26, both agreed after each of 600 random edits of Neovim's own sources).
 - After an edit, the type of a name in most files is known in about a tenth of a
   second (on 2026-12-25, reading `check.lua` again took 3.5 s without this, and
   0.05 s with it).
-- A check of a project of about 110 files takes under 10 seconds (on
-  2026-12-22, the check of nvelope's 111 files took 10.4 s with LuaJIT's
-  compiler on, and 7.0 s with it off).
+- A check of a project of about 130 files takes about a second (on 2026-12-26, the
+  check of nvelope's 129 Lua files took 1.2 s, and 10 s before nvelope was a Rust
+  program).
+- A check ends, whatever the code (on 2026-12-26, the check of Neovim's own `health.lua`
+  did not, because its generic methods call each other).
 
 ### How the source is read
 

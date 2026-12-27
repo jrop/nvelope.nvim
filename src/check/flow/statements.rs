@@ -1,0 +1,693 @@
+//! Statements, loops, and what comments say about them.
+use super::functions::Owner;
+use super::{Block, Effects, FieldName, field_parts};
+use crate::check::Checker;
+use crate::check::place::Place;
+use crate::check::program::{File, constant};
+use crate::check::relate::Lookup;
+use crate::check::state::{Condition, Dead, State};
+use crate::check::types::{Kind as TypeKind, Pack, Type, Vars};
+use crate::literal::Key;
+use crate::parser::{BindingId, Kind, NodeId, Op};
+use crate::types::docs::{Doc, DocCast, without_comment};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
+/// The value at `i`, or the last one, which may give several.
+fn value_for(values: &[NodeId], i: usize) -> Option<NodeId> {
+    values.get(i).or(values.last()).copied()
+}
+
+/// Comments
+impl Checker {
+    fn report_cast(&self, cast: &DocCast, t: &Type) {
+        let file = self.current();
+        let fix = || Some(vec![without_comment(&file.docs.source, file.docs.comments[cast.comment].span)]);
+        let message = || format!("`{}` already has the type `{}`", cast.name.name, self.show(t));
+        self.report_at(file.position(cast.name.start), "redundant-cast", message, fix);
+    }
+
+    fn apply_casts(&self, statement: NodeId) {
+        let (file, frame) = (self.current(), self.frame());
+        let span = file.tree().span(statement);
+        for cast in file.doc_above(span).map(|doc| &doc.casts[..]).unwrap_or_default() {
+            let mut names = cast.name.name.split('.');
+            let first = names.next().unwrap_or_default();
+            let Some(binding) = frame.names.borrow().get(first.as_bytes()) else { continue };
+            let mut place = self.root(binding);
+            let mut is_field = false;
+            for name in names {
+                (place, is_field) = (self.field_place(place, &Key::String(name.into())), true);
+            }
+            let known = self.fact(place).or_else(|| (!is_field).then(|| self.binding_type(binding)));
+            let current = known.unwrap_or_else(|| self.any());
+            let mut result = current.clone();
+            for step in &cast.steps {
+                let t = step.value.as_ref().map_or_else(|| self.nil(), |value| self.resolve(value, &frame.vars));
+                result = match step.sign {
+                    Some(b'+') => self.either(&result, &t),
+                    Some(b'-') => self.filter(&result, |member| !self.is_sub(member, &t)),
+                    _ => t,
+                };
+            }
+            if result == current {
+                self.report_cast(cast, &current);
+            }
+            let is_replaced = cast.steps.iter().all(|step| step.sign.is_none());
+            // The code can know which alternative of its type a variable holds now, and the cast
+            // can name another one.
+            let declared = self.info(binding).declared.filter(|_| !is_field);
+            let may_be = |from: &Type| self.may_cast(from, &result);
+            if is_replaced && !may_be(&current) && !declared.as_ref().is_some_and(may_be) {
+                let message = || self.cast_mismatch(&current, &result);
+                self.report_at(file.position(cast.name.start), "cast-type-mismatch", message, || None);
+            }
+            self.know(place, result);
+        }
+    }
+
+    /// The annotations about a statement, above it or after it on its last line.
+    fn doc_for<'a>(&self, file: &'a File, statement: NodeId) -> Option<&'a Doc> {
+        let span = file.tree().span(statement);
+        let doc = file.doc_above(span);
+        let says_type = |doc: &Doc| {
+            !doc.types.is_empty() || !doc.classes.is_empty() || doc.has_signature || doc.enumeration.is_some()
+        };
+        if doc.is_some_and(says_type) {
+            return doc;
+        }
+        file.trailing_doc(span).filter(|doc| !doc.types.is_empty()).or(doc)
+    }
+
+    /// The class whose table a statement makes.
+    fn class_for(&self, doc: Option<&Doc>, values: &[NodeId]) -> Option<Type> {
+        let class = doc?.classes.last()?;
+        // A class comment above a `require` is about the file, not the variable.
+        if values.first().is_some_and(|value| self.call_to(*value, "require").is_some()) {
+            return None;
+        }
+        let decl = self.declarations(&class.name).class.borrow().clone()?;
+        Some(self.class(&decl, decl.params.clone()))
+    }
+
+    fn define_class(&self, class: &Type, value: Option<NodeId>) {
+        let Some(value) = value else { return };
+        let decl = class.class().expect("a class comment declares a class");
+        let file = self.current();
+        let tree = file.tree();
+        let mut table = tree.strip(value);
+        if let Some(arguments) = self.call_to(table, "setmetatable")
+            && let Some(target) = arguments.first()
+        {
+            if let Some(meta) = arguments.get(1) {
+                self.expr(*meta, None);
+            }
+            table = tree.strip(*target);
+        }
+        let Kind::Table { fields, .. } = tree.kind(table) else {
+            self.expr(table, None);
+            return;
+        };
+        self.see(table, class);
+        for field in &fields.items {
+            let (written, value) = field_parts(tree, *field);
+            let name = self.field_name(written);
+            let is_declared = name.as_ref().is_some_and(|name| decl.declared.borrow().contains_key(name));
+            let wanted = name.as_ref().filter(|_| is_declared);
+            let wanted = wanted.and_then(|name| self.member_type(class, &Lookup::Name(name.clone())));
+            let (t, is_stated) = self.field_value(table, *field, wanted.as_ref());
+            if let FieldName::Named(key) = written {
+                self.see(key, &t);
+            }
+            if let Some(name) = &name {
+                self.provide(decl, name);
+            }
+            if let Some(wanted) = wanted {
+                self.fit(value, &t, &wanted, "assign-type-mismatch", None);
+            } else if let (Some(name), FieldName::Named(key) | FieldName::Computed(key)) = (name, written) {
+                self.add_member(decl, &name, &t, is_stated, key);
+            }
+        }
+    }
+}
+
+/// Statements
+impl Checker {
+    /// Reports a call that only makes sense for its result, in a statement that drops it.
+    fn check_result_is_used(&self, call: NodeId) {
+        let file = self.current();
+        let Kind::Call { left, .. } = file.tree().kind(call) else {
+            return;
+        };
+        let callee = file.learned.names.borrow().get(left).cloned().filter(|_| !self.is_quiet());
+        if callee.is_some_and(|callee| callee.function().is_some_and(|function| function.is_nodiscard)) {
+            self.report(call, "discard-returns", || "this call does nothing but return a value: use it".into());
+        }
+    }
+
+    /// Reports the first of `rest`, unless a `goto` may lead into it.
+    fn report_unreachable(&self, rest: &[NodeId]) {
+        let file = self.current();
+        let has_label = rest.iter().any(|statement| matches!(file.tree().kind(*statement), Kind::Label { .. }));
+        if !has_label && !self.is_quiet() {
+            self.report(rest[0], "unreachable-code", || {
+                "no run gets here: the code above never ends, or leaves".into()
+            });
+        }
+    }
+
+    pub(super) fn block(&self, block: NodeId) {
+        let (file, frame) = (self.current(), self.frame());
+        let tree = file.tree();
+        let outer = frame.names.borrow().clone();
+        *frame.names.borrow_mut() = Block::inside(&outer);
+        let mut end = None;
+        for (i, statement) in tree.statements(block).iter().enumerate() {
+            // Neovim's stubs start with an error(), so that nobody requires them.
+            if self.is_dead() && !file.is_own && frame.found.borrow().is_empty() {
+                self.set_dead(None);
+            }
+            let dead = frame.state.borrow().dead;
+            if dead.is_some() {
+                self.set_dead(None);
+                // Someone may still write the rest of a file that does not parse, such as a
+                // line below a `return`.
+                if tree.errors.is_empty() {
+                    if dead == Some(Dead::Stopped) && i > 0 {
+                        self.report_unreachable(&tree.statements(block)[i..]);
+                    }
+                    if dead == Some(Dead::NoValue) {
+                        // The code that this skips may hold a `break`, so the loop can end.
+                        frame.breaks.borrow_mut().push(State { dead, ..State::default() });
+                    }
+                    self.set_dead(dead);
+                    break;
+                }
+                end = dead;
+            }
+            self.apply_casts(*statement);
+            self.statement(*statement);
+        }
+        if end.is_some() {
+            self.set_dead(end);
+        }
+        *frame.names.borrow_mut() = outer;
+    }
+
+    fn statement(&self, node: NodeId) {
+        let file = self.current();
+        match file.tree().kind(node) {
+            Kind::Local { names, values, .. } => self.local(node, &names.items, &values.items),
+            Kind::LocalFunction { name, body, .. } => self.local_function(node, *name, *body),
+            Kind::FunctionStatement { target, is_method, body, .. } => {
+                self.function_statement(node, *target, *is_method, *body);
+            }
+            Kind::Assign { targets, values, .. } => self.assign_statement(node, &targets.items, &values.items),
+            Kind::CompoundAssign { target, op, value, .. } => {
+                let t = self.binary(*op, *target, *value, None);
+                self.assign(*target, &t, Some(*value), false);
+            }
+            Kind::CallStatement { expression } => {
+                self.call(*expression, None);
+                self.check_result_is_used(*expression);
+            }
+            Kind::Do { body, .. } => self.block(*body),
+            Kind::If { clauses, else_body, .. } => self.if_statement(clauses, *else_body),
+            Kind::While { condition, body, .. } => {
+                let enter = || {
+                    self.expr(*condition, None);
+                    self.narrow(*condition, true);
+                };
+                let leave = || {
+                    self.quietly(|| self.expr(*condition, None));
+                    self.narrow(*condition, false);
+                };
+                self.run_loop(node, *body, None, enter, leave);
+            }
+            Kind::Repeat { body, condition, .. } => {
+                self.run_loop(node, *body, Some(*condition), || {}, || self.narrow(*condition, true));
+            }
+            Kind::NumericFor { name, from, to, step, body, .. } => {
+                self.numeric_for(node, *name, (*from, *to, *step), *body);
+            }
+            Kind::GenericFor { names, values, body, .. } => {
+                self.generic_for(node, &names.items, &values.items, *body);
+            }
+            Kind::Return { values, .. } => self.return_statement(node, &values.items),
+            Kind::Break { .. } => {
+                let state = self.copy_state();
+                self.frame().breaks.borrow_mut().push(state);
+                self.set_dead(Some(Dead::Stopped));
+            }
+            Kind::Continue { .. } | Kind::Goto { .. } => self.set_dead(Some(Dead::Stopped)),
+            _ => {}
+        }
+    }
+
+    /// The function that an assignment's only value writes out, when a comment describes it.
+    fn described_function(&self, doc: Option<&Doc>, values: &[NodeId]) -> Option<NodeId> {
+        let file = self.current();
+        let [only] = values else { return None };
+        match file.tree().kind(*only) {
+            Kind::Function { body, .. } if doc.is_some_and(|doc| doc.has_signature) => Some(*body),
+            _ => None,
+        }
+    }
+
+    /// Reports the first of `targets` that is always nil, because the call that ends `values`
+    /// gives no result for it.
+    fn check_count_of_results(&self, targets: &[NodeId], values: &[NodeId], packs: &[Pack]) {
+        let file = self.current();
+        let is_call = values.last().is_some_and(|last| matches!(file.tree().kind(*last), Kind::Call { .. }));
+        let gives = |i: usize| packs.iter().any(|pack| pack.rest.is_some() || pack.items.len() > i);
+        let missing = (values.len()..targets.len()).find(|i| !gives(*i)).filter(|_| is_call);
+        if let Some(i) = missing {
+            self.report(targets[i], "unbalanced-assignments", || {
+                format!("`{}` is always nil: the call has no result for it", file.text(targets[i]))
+            });
+        }
+    }
+
+    fn local(&self, node: NodeId, names: &[NodeId], values: &[NodeId]) {
+        let (file, frame) = (self.current(), self.frame());
+        let doc = self.doc_for(&file, node);
+        if let Some(class) = self.class_for(doc, values).filter(|_| doc.is_some_and(|doc| doc.types.is_empty())) {
+            let binding = self.declared_by(names[0]);
+            self.change_info(binding, |info| {
+                (info.class, info.declared) = (Some(class.clone()), Some(class.clone()));
+            });
+            self.define_class(&class, values.first().copied());
+            return self.declare(binding, &class, true);
+        }
+        let types = doc.map(|doc| &doc.types[..]).unwrap_or_default();
+        let declared: Vec<Type> = types.iter().map(|read| self.resolve(read, &frame.vars)).collect();
+        let packs = match self.described_function(doc, values) {
+            Some(body) => vec![Pack::of(vec![self.closure(values[0], body, doc, None)])],
+            None => self.values(values, |i| declared.get(i).cloned()),
+        };
+        self.check_count_of_results(names, values, &packs);
+        let mut places = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let Some(binding) = self.binding(*name) else { continue };
+            let mut t = if values.is_empty() { self.nil() } else { self.at(&packs, i) };
+            if let Some(wanted) = declared.get(i) {
+                self.change_info(binding, |info| info.declared = Some(wanted.clone()));
+                // A variable without a value is one that later code fills in.
+                if let Some(value) = value_for(values, i) {
+                    self.fit(value, &t, wanted, "assign-type-mismatch", None);
+                    t = self.assigned(&t, wanted);
+                } else if !self.has_nil(wanted) {
+                    t = wanted.clone();
+                }
+            }
+            // After `ok` in `local ok, value = pcall(fn)` is tested, `value` has the type that
+            // belongs to that result, so one known type is enough.
+            if packs.iter().all(|pack| self.at(std::slice::from_ref(pack), i).is_any()) {
+                self.check_implicit(binding, &t, *name, value_for(values, i));
+            }
+            let is_global =
+                !self.has_writes(binding) && values.get(i).is_some_and(|value| self.is_global(*value));
+            self.change_info(binding, |info| info.is_global = is_global);
+            self.declare(binding, &t, true);
+            places.push((i, self.root(binding)));
+            if let ([only], 0) = (values, i) {
+                self.follow_coroutine(binding, *only, &t);
+            }
+        }
+        self.remember(names, values, &packs, places);
+    }
+
+    /// Keeps what new variables say about each other and about other places.
+    fn remember(&self, names: &[NodeId], values: &[NodeId], packs: &[Pack], places: Vec<(usize, Place)>) {
+        let file = self.current();
+        let tree = file.tree();
+        let ([_], [value], [(_, place)]) = (names, values, &places[..]) else {
+            if names.len() > 1 && values.len() < 2 {
+                self.link(places, packs);
+            }
+            return;
+        };
+        let (value, place) = (tree.strip(*value), *place);
+        if let Kind::Unary { op: Op::Length, right, .. } = tree.kind(value)
+            && let Some(list) = self.place(*right)
+            && let Some(last) = self.fact(self.last_place(list))
+        {
+            self.know(self.place_of_item(list, place), last);
+        }
+        let can_test = match tree.kind(value) {
+            Kind::Unary { .. } | Kind::Binary { .. } | Kind::Index { .. } => true,
+            Kind::Call { .. } => self.call_to(value, "type").is_some(),
+            _ => false,
+        };
+        let mut uses = Vec::new();
+        if can_test {
+            self.places_in(value, &mut uses);
+        }
+        if !uses.is_empty() {
+            let condition = Rc::new(Condition { node: value, uses });
+            self.frame().state.borrow_mut().conditions.insert(place, condition);
+        }
+    }
+
+    fn local_function(&self, node: NodeId, name: NodeId, body: NodeId) {
+        let file = self.current();
+        let doc = file.doc_above(file.tree().span(node));
+        let binding = self.declared_by(name);
+        self.declare(binding, &self.any(), false);
+        let made = self.closure(node, body, doc, None);
+        let place = self.root(binding);
+        let is_constant = !self.has_writes(binding);
+        {
+            let mut function = made.function_mut().expect("a closure is a function");
+            // The body can call the function itself.
+            let env = function.env.as_mut().expect("a closure has a place");
+            Rc::make_mut(&mut env.state).facts.insert(place, made.clone());
+            function.name_of = is_constant.then_some(binding);
+        }
+        self.know(place, made.clone());
+        self.see(name, &made);
+        if is_constant {
+            self.change_info(binding, |info| info.recorded = Some(made));
+        } else {
+            self.record(binding, &made);
+        }
+    }
+
+    /// The type that a comment, not an assignment, gives a field of `base`.
+    fn declared_field(&self, base: &Type, name: Key) -> Option<Type> {
+        let is_declared = match &base.kind {
+            TypeKind::Map(..) => true,
+            TypeKind::Class(decl, _) => decl.declared.borrow().contains_key(&name),
+            _ => false,
+        };
+        if is_declared { self.member_type(base, &Lookup::Name(name)) } else { None }
+    }
+
+    fn function_statement(&self, node: NodeId, target: NodeId, is_method: bool, body: NodeId) {
+        let (file, frame) = (self.current(), self.frame());
+        let doc = file.doc_above(file.tree().span(node));
+        let mut owner = Owner::default();
+        let want;
+        if let Kind::Index { left, right, .. } = file.tree().kind(target) {
+            let base = self.look(*left);
+            want = if is_method {
+                None
+            } else {
+                self.declared_field(&base, Key::String(file.tree().node_text(*right).to_vec()))
+            };
+            if let Some(class) = base.class() {
+                let mut vars = (*class.vars).clone();
+                for (name, var) in frame.vars.iter() {
+                    vars.entry(name.clone()).or_insert_with(|| var.clone());
+                }
+                owner.vars = Some(Vars::new(vars));
+                if !is_method {
+                    owner.class_params.clone_from(&class.params);
+                }
+            }
+            owner.this = is_method.then(|| self.receiver_of(base));
+        } else {
+            want = self.wanted(target);
+        }
+        let made = self.closure_of(node, body, doc, want.as_ref(), owner);
+        self.assign(target, &made, Some(node), doc.is_some_and(|doc| doc.has_signature));
+    }
+
+    fn assign_statement(&self, node: NodeId, targets: &[NodeId], values: &[NodeId]) {
+        let (file, frame) = (self.current(), self.frame());
+        let tree = file.tree();
+        let doc = self.doc_for(&file, node);
+        let types = doc.map(|doc| &doc.types[..]).unwrap_or_default();
+        let packs = if let Some(class) = self.class_for(doc, values) {
+            let single = if let [only] = values { Some(*only) } else { None };
+            self.define_class(&class, single);
+            vec![Pack::of(vec![class])]
+        } else if let Some(body) = self.described_function(doc, values) {
+            let vars = match tree.kind(tree.strip(targets[0])) {
+                Kind::Index { left, .. } => self.look(*left).class().map(|class| class.vars.clone()),
+                _ => None,
+            };
+            let owner = Owner { vars, ..Owner::default() };
+            vec![Pack::of(vec![self.closure_of(values[0], body, doc, None, owner)])]
+        } else {
+            let mut packs = self.while_assigning(targets, || {
+                self.values(values, |i| match types.get(i) {
+                    Some(read) => Some(self.resolve(read, &frame.vars)),
+                    None => self.wanted(*targets.get(i)?),
+                })
+            });
+            self.check_count_of_results(targets, values, &packs);
+            for (i, read) in types.iter().enumerate() {
+                let t = self.resolve(read, &frame.vars);
+                let value = values.get(i).copied().unwrap_or(node);
+                self.fit(value, &self.at(&packs, i), &t, "assign-type-mismatch", None);
+                for pack in &mut packs {
+                    while pack.items.len() <= i {
+                        pack.items.push(self.value_at(pack, pack.items.len()));
+                    }
+                    pack.items[i] = t.clone();
+                }
+            }
+            packs
+        };
+        for (i, target) in targets.iter().enumerate() {
+            let is_stated = types.len() > i || doc.is_some_and(|doc| doc.has_signature);
+            self.assign(*target, &self.at(&packs, i), value_for(values, i), is_stated);
+        }
+    }
+
+    fn if_statement(&self, clauses: &[NodeId], else_body: Option<NodeId>) {
+        let (file, frame) = (self.current(), self.frame());
+        let mut done = State::dead();
+        frame.depth.set(frame.depth.get() + 1);
+        for clause in clauses {
+            let Kind::IfClause { condition, body, .. } = file.tree().kind(*clause) else {
+                unreachable!("an `if` has clauses")
+            };
+            self.expr(*condition, None);
+            let before = self.copy_state();
+            self.narrow(*condition, true);
+            self.block(*body);
+            let after = self.swap_state(before);
+            done = self.join(done, after);
+            self.narrow(*condition, false);
+        }
+        if let Some(body) = else_body {
+            self.block(body);
+        }
+        frame.depth.set(frame.depth.get() - 1);
+        let last = self.copy_state();
+        self.swap_state(self.join(done, last));
+    }
+
+    fn return_statement(&self, node: NodeId, values: &[NodeId]) {
+        let frame = self.frame();
+        let want = frame.want.clone();
+        let packs = self.values(values, |i| want.as_ref().map(|want| self.at(want, i)));
+        if let Some(want) = want.filter(|want| !want.is_empty()) {
+            self.check_return(node, values, &packs, &want);
+        }
+        frame.found.borrow_mut().extend(packs);
+        self.set_dead(Some(Dead::Stopped));
+    }
+
+    fn check_return(&self, node: NodeId, values: &[NodeId], packs: &[Pack], want: &[Pack]) {
+        const CODE: &str = "return-type-mismatch";
+        let value_at = |i| value_for(values, i).unwrap_or(node);
+        for pack in packs {
+            let mut fits = None;
+            let mut bad = 0;
+            for option in want {
+                let is_bad = |(i, t): (usize, &Type)| !self.is_sub(&self.value_at(pack, i), t);
+                match option.items.iter().enumerate().position(is_bad) {
+                    Some(i) => bad = i,
+                    None => fits = fits.or(Some(option)),
+                }
+            }
+            let Some(fits) = fits else {
+                self.fit(value_at(bad), &self.value_at(pack, bad), &self.at(want, bad), CODE, None);
+                return;
+            };
+            for (i, t) in fits.items.iter().enumerate() {
+                self.fit(value_at(i), &self.value_at(pack, i), t, CODE, None);
+            }
+        }
+    }
+}
+
+/// Loops
+impl Checker {
+    /// Runs a loop's body. What the body assigns is forgotten first, because a later pass
+    /// starts with it. `enter` says what holds at the start of each pass, `leave` what holds
+    /// when the loop ends by itself, and `until` is the condition of a `repeat`.
+    fn run_loop(&self, node: NodeId, body: NodeId, until: Option<NodeId>, enter: impl FnOnce(), leave: impl FnOnce()) {
+        let (file, frame) = (self.current(), self.frame());
+        let runs = file.learned.runs.borrow().clone();
+        let writes = runs.loop_writes.get(&node);
+        if writes.is_none() {
+            runs.loop_writes.set(node, Rc::default());
+        }
+        for binding in &file.source.usage.writes_in[&node] {
+            let is_visible = frame.visible.borrow().contains(binding);
+            if !is_visible {
+                continue;
+            }
+            let place = self.root(*binding);
+            let now = self.fact(place).unwrap_or_else(|| self.binding_type(*binding));
+            // The first pass saw everything that the body assigns, except from a nested
+            // function.
+            let seen = writes.as_ref().filter(|_| !self.has_closure_writes(*binding));
+            let later = seen.and_then(|writes| writes.borrow().get(binding).cloned());
+            let later = later.unwrap_or_else(|| self.binding_type(*binding));
+            self.change_state(|state| self.forget_place(state, place));
+            self.know(place, self.either(&now, &later));
+        }
+        let outer = frame.effects.replace(Rc::default());
+        let calls_before = frame.calls.list.borrow().len();
+        if let Some(known) = runs.loop_effects.get(&node) {
+            self.forget_effects(&known);
+        }
+        let before = self.copy_state();
+        let breaks = frame.breaks.take();
+        frame.depth.set(frame.depth.get() + 1);
+        frame.loops.borrow_mut().push(node);
+        enter();
+        self.block(body);
+        match until {
+            None => {
+                self.swap_state(before);
+            }
+            Some(until) if !self.is_dead() => {
+                self.expr(until, None);
+            }
+            Some(_) => {}
+        }
+        frame.loops.borrow_mut().pop();
+        frame.depth.set(frame.depth.get() - 1);
+        leave();
+        for state in frame.breaks.replace(breaks) {
+            let now = self.copy_state();
+            self.swap_state(self.join(now, state));
+        }
+        self.keep_effects(node, outer, calls_before);
+    }
+
+    /// `calls_before` is how many calls the body made before the loop.
+    fn keep_effects(&self, node: NodeId, outer: Rc<RefCell<Effects>>, calls_before: usize) {
+        let frame = self.frame();
+        let inner = frame.effects.replace(outer.clone()).borrow().clone();
+        let mut total = Effects { calls: Default::default(), ..inner.clone() };
+        let mut around = outer.take();
+        for (step, t) in &inner.fields {
+            self.add_written(&mut around, step, t);
+        }
+        around.calls.extend(inner.calls.iter().cloned());
+        around.unknown |= inner.unknown;
+        around.shrinks |= inner.shrinks;
+        *outer.borrow_mut() = around;
+        for callee in &inner.calls {
+            self.effects_of(callee, &mut HashSet::new(), &mut total);
+        }
+        total.unknown = total.unknown || self.any_suspends(calls_before);
+        self.current().learned.runs.borrow().loop_effects.set(node, Rc::new(total));
+    }
+
+    fn numeric_for(&self, node: NodeId, name: NodeId, range: (NodeId, NodeId, Option<NodeId>), body: NodeId) {
+        let basic = self.basic();
+        let (from, to, step) = range;
+        for part in [Some(from), Some(to), step].into_iter().flatten() {
+            self.operand(part, &self.expr(part, None), &basic.number, "count with");
+        }
+        if let Some(step) = step
+            && self.look(step).literal() == Some(&Key::Number(0.0))
+        {
+            self.report(step, "zero-step", || "a loop with step 0 never ends, or never starts".into());
+        }
+        let enter = || {
+            let binding = self.declared_by(name);
+            let is_whole = |part: NodeId| self.is_sub(&self.look(part), &basic.integer);
+            let counts_whole = is_whole(from) && step.is_none_or(is_whole);
+            self.declare(binding, if counts_whole { &basic.integer } else { &basic.number }, true);
+            self.in_bounds(from, to, binding);
+            self.in_bounds(to, from, binding);
+        };
+        self.run_loop(node, body, None, enter, || {});
+    }
+
+    /// `for i = 1, #list` and `for i = #list, 1, -1` only make indexes of `list`.
+    fn in_bounds(&self, low: NodeId, high: NodeId, binding: BindingId) {
+        let file = self.current();
+        let tree = file.tree();
+        let (low, mut high) = (tree.strip(low), tree.strip(high));
+        while let Kind::Binary { left, op: Op::Subtract, right, .. } = tree.kind(high) {
+            let less = constant(tree, *right);
+            if !matches!(less, Some(Key::Number(less)) if less >= 0.0) {
+                break;
+            }
+            high = tree.strip(*left);
+        }
+        let Kind::Unary { op: Op::Length, right, .. } = tree.kind(self.meaning(high)) else { return };
+        if !self.is_index(low) {
+            return;
+        }
+        let item = self.item_type(&self.non_nil(&self.look(*right)));
+        if let (Some(list), Some(item)) = (self.place(*right), item) {
+            self.know(self.place_of_item(list, self.root(binding)), self.non_nil(&item));
+        }
+    }
+
+    fn generic_for(&self, node: NodeId, names: &[NodeId], values: &[NodeId], body: NodeId) {
+        let packs = self.values(values, |_| None);
+        let iterated = values[0];
+        let mut iterator = self.at(&packs, 0);
+        if !iterator.is_any() {
+            iterator = self.need(iterated, &iterator, "iterate with");
+        }
+        let (mut rets, mut runs_code) = (Vec::new(), Vec::new());
+        for member in self.members(&iterator) {
+            let Some(function) = self.call_of(&member) else {
+                if !matches!(member.kind, TypeKind::Any | TypeKind::Function | TypeKind::Never) {
+                    self.report(iterated, "call-non-callable", || {
+                        format!("cannot iterate with a value of type `{}`", self.show(&member))
+                    });
+                }
+                rets.push(Pack::open(self.any()));
+                continue;
+            };
+            let coroutine = function.function().and_then(|function| function.coroutine.clone());
+            if coroutine.is_some() || self.suspends(&function, &mut HashSet::new()) {
+                runs_code.push(function.clone());
+            }
+            let given = self.returns(&function);
+            // The loop calls it with its state, which is nil here, and the last value.
+            if let Some(body) = coroutine {
+                self.send(&body, &[self.nil(), self.at(&given, 0)]);
+            }
+            // A first value of nil ends the loop, so the body never sees those values.
+            let goes_on: Vec<Pack> =
+                given.iter().filter(|pack| !self.value_at(pack, 0).is_nil()).cloned().collect();
+            rets.extend(if goes_on.is_empty() { given.to_vec() } else { goes_on });
+        }
+        let enter = || {
+            for function in &runs_code {
+                self.after_call(Some(function), &[]);
+            }
+            for (i, name) in names.iter().enumerate() {
+                let t = self.at(&rets, i);
+                let t = if i == 0 { self.non_nil(&t) } else { t };
+                let binding = self.declared_by(*name);
+                self.check_implicit(binding, &t, *name, Some(iterated));
+                self.declare(binding, &t, true);
+            }
+            // In `for key in pairs(map)`, `map[key]` is the second value.
+            let target = self.call_to(iterated, "ipairs").or_else(|| self.call_to(iterated, "pairs"));
+            let map = target.and_then(|target| self.place(*target.first()?));
+            if let Some(map) = map {
+                let key = self.root(self.declared_by(names[0]));
+                self.know(self.place_of_item(map, key), self.at(&rets, 1));
+            }
+        };
+        self.run_loop(node, body, None, enter, || {});
+    }
+}

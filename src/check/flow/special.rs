@@ -1,0 +1,366 @@
+//! Calls of library functions that a signature cannot describe.
+use super::calls::{Argument, Site};
+use super::narrow::instance_of;
+use crate::check::Checker;
+use crate::check::program::constant;
+use crate::check::relate::Lookup;
+use crate::check::state::Dead;
+use crate::check::types::{Facts, Field, Fields, Function, Kind as TypeKind, Pack, Param, Shape, Type};
+use crate::literal::Key;
+use crate::parser::{Kind, NodeId};
+use std::rc::Rc;
+
+impl Checker {
+    /// What a call gives when the checker computes it, or None when the signature says it.
+    pub(super) fn special_call(&self, operation: &str, node: NodeId, arguments: &[NodeId]) -> Option<Vec<Pack>> {
+        let first = *arguments.first()?;
+        let one = |t: Type| vec![Pack::of(vec![t])];
+        match operation {
+            "assert" => self.call_assert(first, &arguments[1..]),
+            "require" => {
+                let Key::String(name) = constant(self.current().tree(), first)? else { return None };
+                let name = String::from_utf8_lossy(&name);
+                let module = self.module(&name);
+                if module.is_none() {
+                    self.report(first, "unresolved-require", || format!("cannot find the module `{name}`"));
+                }
+                Some(one(module.unwrap_or_else(|| self.any())))
+            }
+            // A path is relative to the root of the project, which is where a plugin's scripts
+            // and specs run.
+            "dofile" => match constant(self.current().tree(), first)? {
+                Key::String(path) => self.script(&String::from_utf8_lossy(&path)).map(one),
+                _ => None,
+            },
+            "select" => self.call_select(first, &arguments[1..]),
+            "pcall" => Some(self.protected(node, first, &arguments[1..])),
+            "xpcall" => {
+                if let Some(handler) = arguments.get(1) {
+                    let err = Param { name: "err".into(), ty: Some(self.any()), optional: false, contextual: false };
+                    let rets = Some(Rc::new(one(self.any())));
+                    let wanted = Function { params: vec![err], rets, unstated: true, ..Function::default() };
+                    self.expr(*handler, Some(&self.new_fn(wanted)));
+                }
+                Some(self.protected(node, first, arguments.get(2..).unwrap_or_default()))
+            }
+            "setmetatable" => Some(one(self.call_setmetatable(first, *arguments.get(1)?))),
+            "pairs" => Some(one(self.call_pairs(node, first))),
+            "ipairs" => Some(one(self.call_ipairs(first))),
+            _ => None,
+        }
+    }
+
+    fn call_assert(&self, first: NodeId, others: &[NodeId]) -> Option<Vec<Pack>> {
+        let file = self.current();
+        if others.first().is_some_and(|second| matches!(file.tree().kind(*second), Kind::Vararg { .. })) {
+            return None;
+        }
+        let packs = self.multi(first, None);
+        for other in others {
+            let before = self.copy_state();
+            self.narrow(first, false);
+            self.expr(*other, None);
+            self.swap_state(before);
+        }
+        self.narrow(first, true);
+        let mut out = Vec::new();
+        for mut pack in packs {
+            let value = self.truthy(&self.value_at(&pack, 0));
+            if value.is_never() {
+                continue;
+            }
+            match pack.items.first_mut() {
+                Some(first) => *first = value,
+                None => pack.items.push(value),
+            }
+            out.push(pack);
+        }
+        if out.is_empty() {
+            self.set_dead(Some(Dead::NoValue));
+            return Some(vec![Pack::of(vec![self.never()])]);
+        }
+        Some(out)
+    }
+
+    fn call_select(&self, first: NodeId, others: &[NodeId]) -> Option<Vec<Pack>> {
+        let skipped = match constant(self.current().tree(), first)? {
+            Key::String(text) if text == b"#" => return Some(vec![Pack::of(vec![self.integer()])]),
+            Key::Number(index) if index >= 1.0 => index as usize - 1,
+            _ => return None,
+        };
+        let mut packs = self.values(others, |_| None);
+        for pack in &mut packs {
+            pack.items.drain(..skipped.min(pack.items.len()));
+        }
+        Some(packs)
+    }
+
+    /// What a protected call of `target` gives.
+    fn protected(&self, node: NodeId, target: NodeId, arguments: &[NodeId]) -> Vec<Pack> {
+        let callee = self.expr(target, None);
+        let before = self.copy_state();
+        let function = self.non_nil(&callee);
+        let given = self.arguments(arguments);
+        let site = Site { node, callee: target, is_method: false };
+        let results = self.invoke(site, &function, given, None);
+        self.set_dead(None);
+        let after = self.copy_state();
+        self.swap_state(self.join(before, after));
+        let basic = self.basic();
+        let mut out = vec![Pack::of(vec![basic.no.clone(), basic.failure.clone()])];
+        let returns = |pack: &Pack| !pack.items.first().is_some_and(Type::is_never);
+        out.extend(results.into_iter().filter(returns).map(|pack| self.after_success(pack)));
+        out
+    }
+
+    /// What calling a table calls: its `__call` without the first parameter.
+    fn without_self(&self, function: &Type) -> Type {
+        let mut out = function.function().expect("a `__call` is a function").clone();
+        if out.params.is_empty() {
+            out.vararg = Some(self.any());
+        } else {
+            out.receiver = Some(out.params.remove(0));
+        }
+        self.new_fn(out)
+    }
+
+    fn call_setmetatable(&self, target: NodeId, meta_node: NodeId) -> Type {
+        const CODE: &str = "param-type-mismatch";
+        let file = self.current();
+        let table = &self.basic().table;
+        let meta = self.expr(meta_node, None);
+        self.fit(meta_node, &meta, &self.optional(table), CODE, None);
+        if meta.class().is_some() {
+            let literal = file.tree().strip(target);
+            match file.tree().kind(literal) {
+                Kind::Table { fields, .. } if !self.has_cast(literal) => {
+                    self.flow.lenient.set(fields.items.is_empty());
+                    self.build(literal, &meta);
+                    self.flow.lenient.set(false);
+                }
+                _ => {
+                    self.fit(target, &self.expr(target, None), table, CODE, None);
+                }
+            }
+            return meta;
+        }
+        let value = self.expr(target, None);
+        self.fit(target, &value, table, CODE, None);
+        let field = |name: &str| {
+            let fields = meta.shape()?.fields.borrow();
+            fields.get(&Key::String(name.into())).map(|field| field.ty.clone())
+        };
+        let call = field("__call").filter(Type::is_fn);
+        if let (Some(class), Some(call)) = (value.class(), &call) {
+            file.learned.called.borrow_mut().insert(class.id, self.without_self(call));
+        }
+        let (Some(shape), Some(meta_shape)) = (value.open_shape(), meta.shape()) else { return value };
+        if let Some(index) = field("__index") {
+            let place = self.force(&index);
+            if place.is_fn() {
+                *shape.meta.borrow_mut() = Some(self.any());
+            } else if place != value {
+                *shape.meta.borrow_mut() = Some(place);
+            }
+        }
+        if let Some(call) = &call {
+            *shape.call.borrow_mut() = Some(self.without_self(call));
+        }
+        *meta_shape.instance.borrow_mut() = Some(Rc::downgrade(&value.0));
+        value
+    }
+
+    fn call_pairs(&self, node: NodeId, target: NodeId) -> Type {
+        use TypeKind::*;
+        let t = self.need(target, &self.expr(target, None), "iterate over");
+        self.record_all(node, &t);
+        let (mut keys, mut vals) = (Vec::new(), Vec::new());
+        let mut add = |key: Type, val: Type| {
+            keys.push(key);
+            vals.push(val);
+        };
+        for member in self.members(&t) {
+            match &member.kind {
+                Map(key, val) => add(key.clone(), val.clone()),
+                Array(item) => add(self.integer(), item.clone()),
+                Tuple(_) => add(self.integer(), self.item_type(&member).unwrap_or_else(|| self.any())),
+                Shape(_) | Class(..) | Intersection(_) => {
+                    for (name, field) in self.fields(&member).unwrap_or_default() {
+                        add(self.literal(name), field.ty);
+                    }
+                    for entry in self.index_of(&member) {
+                        add(entry.key, entry.val);
+                    }
+                    if member.class().is_some() {
+                        add(self.basic().string.clone(), self.any());
+                    }
+                }
+                kind => {
+                    if !matches!(kind, Any | Table | Never | Namespace(_) | Var { .. }) {
+                        self.report(target, "param-type-mismatch", || {
+                            format!("expected `table` but found `{}`", self.show(&member))
+                        });
+                    }
+                    add(self.any(), self.any());
+                }
+            }
+        }
+        let all = |list: Vec<Type>| if list.is_empty() { self.any() } else { self.union(list) };
+        let next = Facts { operation: Some("next".into()), ..Facts::default() };
+        self.iterator(all(keys), self.non_nil(&all(vals)), Some(Rc::new(next)))
+    }
+
+    fn iterator(&self, key: Type, val: Type, facts: Option<Rc<Facts>>) -> Type {
+        self.new_fn(Function {
+            vararg: Some(self.any()),
+            rets: Some(Rc::new(vec![Pack::of(vec![key, val])])),
+            facts,
+            is_library: true,
+            ..Function::default()
+        })
+    }
+
+    fn call_ipairs(&self, target: NodeId) -> Type {
+        let given = self.list_in_place(target).unwrap_or_else(|| self.expr(target, None));
+        let t = self.need(target, &given, "iterate over");
+        let mut item = None;
+        if !t.is_any() && !t.is_never() {
+            // In `ipairs(names or EMPTY)`, the empty table adds no item.
+            let filled = self.filter(&t, |member| {
+                member.shape().is_none_or(|shape| {
+                    !shape.fields.borrow().is_empty() || !shape.index.borrow().is_empty()
+                })
+            });
+            item = self.item_type(if filled.is_never() { &t } else { &filled });
+            if item.is_none() && t.open_shape().is_none() {
+                self.report(target, "param-type-mismatch", || {
+                    format!("expected a list but found `{}`", self.show(&t))
+                });
+            }
+        }
+        let item = item.map_or_else(|| self.any(), |item| self.non_nil(&item));
+        self.iterator(self.integer(), item, None)
+    }
+
+    /// The table that `node` makes from several others, or None when a type does not say which
+    /// fields one of them has. `first` says how to merge them, as `vim.tbl_extend` does.
+    pub(super) fn merged(&self, node: NodeId, types: &[Type], is_deep: bool) -> Option<Type> {
+        let (behavior, tables) = types.split_first()?;
+        let first = tables.first()?;
+        if tables.iter().all(|table| table == first) && first.open_shape().is_none() {
+            return Some(first.clone());
+        }
+        let mut ordered: Vec<&Type> = tables.iter().collect();
+        match behavior.string_literal()? {
+            // With `error`, no key is in two of the tables.
+            b"force" | b"error" => {}
+            b"keep" => ordered.reverse(),
+            _ => return None,
+        }
+        let mut fields = self.fields_to_merge(ordered.first()?)?;
+        for table in &ordered[1..] {
+            fields = self.override_fields(fields, self.fields_to_merge(table)?, is_deep);
+        }
+        let is_same = |class: &Type| {
+            let known = self.fields(class).unwrap_or_default();
+            fields.iter().all(|(name, field)| {
+                let is_table = self.fields_to_merge(&field.ty).is_some();
+                known.get(name).is_some_and(|known| {
+                    self.is_sub(&field.ty, &known.ty) && (!is_table || self.is_sub(&known.ty, &field.ty))
+                })
+            })
+        };
+        if first.class().is_some() && is_same(first) {
+            return Some(first.clone());
+        }
+        let file = self.current();
+        let known = file.learned.shapes.borrow().get(&node).cloned();
+        let made = known.unwrap_or_else(|| {
+            let made = self.new_type(TypeKind::Shape(Rc::new(Shape { open: true, ..Shape::default() })));
+            file.learned.shapes.borrow_mut().insert(node, made.clone());
+            made
+        });
+        made.shape().expect("a merged table is a shape").fields.borrow_mut().extend(fields);
+        Some(made)
+    }
+
+    /// The fields of one table, or of several alternatives, where each may lack those that
+    /// another one does not have.
+    fn fields_to_merge(&self, table: &Type) -> Option<Fields> {
+        if let TypeKind::Union(members) = &table.kind {
+            let all: Vec<Fields> = members.iter().map(|member| self.fields_to_merge(member)).collect::<Option<_>>()?;
+            let mut out = Fields::new();
+            for (name, field) in all.iter().flatten() {
+                let ty = out.get(name).map_or_else(|| field.ty.clone(), |known: &Field| self.either(&known.ty, &field.ty));
+                let optional = all.iter().any(|fields| fields.get(name).is_none_or(|field| field.optional));
+                out.insert(name.clone(), Field { ty, optional, ..field.clone() });
+            }
+            return Some(out);
+        }
+        let is_known = matches!(table.kind, TypeKind::Shape(_) | TypeKind::Class(..));
+        if !is_known || !self.index_of(table).is_empty() {
+            return None;
+        }
+        self.fields(table)
+    }
+
+    /// The fields of a table after another one gives it `later`.
+    fn override_fields(&self, mut fields: Fields, later: Fields, is_deep: bool) -> Fields {
+        for (name, new) in later {
+            let Some(old) = fields.get(&name).cloned() else {
+                fields.insert(name, new);
+                continue;
+            };
+            let given = self.non_nil(&new.ty);
+            let inner = |t: &Type| self.fields_to_merge(t).filter(|_| is_deep);
+            let ty = match (inner(&old.ty), inner(&given)) {
+                (Some(old), Some(given)) => self.new_shape(self.override_fields(old, given, true), Vec::new()),
+                _ => given,
+            };
+            let may_lack = new.optional || self.has_nil(&new.ty);
+            let field = if may_lack { Field { ty: self.either(&old.ty, &ty), ..old } } else { Field { ty, ..new } };
+            fields.insert(name, field);
+        }
+        fields
+    }
+
+    /// What some library functions do to their arguments, such as `table.insert`.
+    pub(super) fn write_argument(&self, function: &Function, facts: &Facts, arguments: &[Argument]) {
+        use crate::check::place::Step;
+        let written = facts.writes.iter().find(|position| **position < arguments.len()).copied();
+        let Some(position) = written else { return };
+        let written = &arguments[position];
+        let Some(given) = &written.ty else { return };
+        self.change(written);
+        let wants_list = |param: &Param| param.ty.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Array(_)));
+        if matches!(given.kind, TypeKind::Tuple(_)) && function.params.get(position).is_some_and(wants_list) {
+            self.report(written.node, "param-type-mismatch", || {
+                format!("the function can move the items of this `{}`", self.show(given))
+            });
+        }
+        let list = self.place(written.node);
+        let operation = facts.operation.as_deref();
+        let appends_one = operation == Some("append");
+        if !(appends_one && arguments.len() < 3 || operation == Some("append_all")) {
+            self.change_state(|state| self.forget_items(state, list));
+            self.frame().effects.borrow().borrow_mut().shrinks = true;
+        }
+        let last = arguments.len() - 1;
+        let Some(added) = arguments[last].ty.clone().filter(|_| last != position) else { return };
+        if appends_one {
+            self.put(written, &Step::Item, &self.integer(), &added);
+            if let Some(list) = list.filter(|_| arguments.len() == 2 && !added.is_any()) {
+                self.know(self.last_place(list), added);
+            }
+        } else if operation == Some("append_all")
+            && let Some((item, _)) = self.member(&added, &Lookup::Type(self.integer()))
+        {
+            self.put(written, &Step::Item, &self.integer(), &self.non_nil(&item));
+        }
+    }
+
+    /// What a table with this metatable is, for a class or a prototype.
+    pub(super) fn receiver_of(&self, base: Type) -> Type {
+        instance_of(&base).unwrap_or(base)
+    }
+}

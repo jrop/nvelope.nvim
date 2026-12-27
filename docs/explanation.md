@@ -142,8 +142,8 @@ module already gives the first half, so `--bin` only adds the shebang and the
 executable bit, and it refuses to build a registry, which has no main behavior
 to run.
 
-An example is nvelope's own entry. Its source computes `running_as_main`
-with `is_main`, which compares the chunk that defined it with `arg[0]`, and its
+An example is guard.nvim, which is a library and a command. Its source computes
+`running_as_main` with `is_main`, which compares the chunk that defined it with `arg[0]`, and its
 final block runs the CLI only when that value is true. In a `--bin` bundle the
 entry's chunk is the bundle file, so executing the bundle makes the comparison
 true and runs the CLI; a plugin that requires the same file makes `arg[0]` its
@@ -160,13 +160,13 @@ A bundle should give each module the answer that `require` would give it when
 the module asks whether it is the main script. Under `require`, a library sees
 the same global `arg` as the script, but its own source path differs from
 `arg[0]`, so its check is false. In a bundle that difference is gone. An
-example of this is guard, which nvelope vendors and which has its own CLI:
+example of this is a command, `mytool`, which vendors guard.nvim, and guard has a CLI too:
 
 1. Every bundled module is defined in the bundle file, so
    `debug.getinfo(1, 'S').source` names the bundle for each of them.
 2. Executing the bundle makes the bundle file `arg[0]`.
 3. So guard's `is_main` compares two equal paths, and guard would run its CLI
-   on nvelope's arguments before nvelope's own `main` ran.
+   on the arguments of `mytool` before its own `main` ran.
 
 The bundle cannot make the source paths differ again, so it changes the other
 side of the comparison instead. Every module except the returned one begins
@@ -177,7 +177,7 @@ is the script; every other module receives an empty table.)
 - The local shadows the global lexically, so it also covers a check made after
   the module loads, and it reaches every module of a nested bundle. The
   vendored guard is itself a bundle whose entry keeps the `arg` around it, so
-  that entry sees nvelope's empty table.
+  that entry sees the empty table of `mytool`.
 - An empty table is what plain plugin code sees in Neovim without `-l`, so
   every Neovim library already handles it: `arg[0]` is nil, and a main guard
   that reads it is false. `nil` would instead crash a library that indexes
@@ -590,8 +590,9 @@ read with its number, and dead-code removal can then drop a branch that
 tests it. The `build` virtual module uses the same path, as a data module of
 the mode, version, and commit.
 
-A script runs in a separate `nvim --clean`, so it cannot change the state of
-the `nvl` process, and its result passes back as data. It receives no
+A script runs in the LuaJIT inside `nvl`, so a project needs no Neovim to build its
+files, and a library for another host can use build scripts too. Each script has a Lua
+state of its own, so it cannot change what another script sees. It receives no
 arguments yet. A later version can pass a context without breaking a script
 that ignores it.
 
@@ -777,21 +778,10 @@ an object entry whose `exclude` is a string:
 3. With the check, the command stops at load time and names the field, i.e.,
    `nvelope.json: .dependencies.dep.exclude: expected string[], got "x"`.
 
-The shapes are LuaCATS classes beside the code that reads them, so the shapes that
-are validated are exactly the shapes the type checker sees. nvelope checks
-them with its own types module, `nvelope.checks`, as a plugin would. A rule that a
-type cannot state, such as an alias listed in only one section, is a few
-lines of Lua after the check.
-
-One step needs care. `nvl install` writes the module's development file, and
-`install` must read the manifest first, so a fresh clone does not have the
-file yet. A checkout of nvelope therefore loads the module's source from
-memory until `install` writes it. The released `nvl` needs no such step,
-because its bundle carries the checkers.
-
-The schemas describe only what is in the files. Splitting `repo@ref` and
-choosing a clone URL stay in `deps.lua`, because they turn a valid entry into a
-dependency rather than decide whether the entry is valid.
+The error names a field with the words of the classes that the
+[reference](reference.md#manifest-nvelopejson) documents, so a person can look the rule up.
+A rule about two fields, such as an alias listed in only one section, is checked in the
+same step.
 
 ### Why every dependency is built from source
 
@@ -962,18 +952,14 @@ that fails. A project that needs more can put the steps in a file, such as
 nvl does not install the tools that a script runs, with Neovim as the exception
 described above. mise does that.
 
-## Dogfooding the argument parser
+## Why nvl is one program with LuaJIT inside
 
-nvelope parses its own command line with a vendored copy of args.nvim, and
-the release script builds nvelope with nvelope. An example is the release
-asset: the script runs the checkout's own `lua/nvelope.lua` over `lua/` with
-`--bin`, and `--define` sets the version it reports. The `--bin` output inlines the
-vendored module, so the published asset remains one file even though the source
-tree now contains a `require`.
+nvl reads Lua, but it is a Rust program. A check of a project of about 130 files then takes
+about a second in place of ten, and it needs no Neovim to start. The program has LuaJIT
+inside, because a build script is Lua code of the project, and it may load the project's
+modules, which can use `ffi` and `bit`.
 
-A source checkout needs one small bootstrap. An example is running
-`lua/nvelope.lua` directly: Neovim does not put the script's sibling `lua/`
-directory on `package.path`, so the script prepends that directory before
-requiring the vendored module. The bootstrap fires only when the script is the
-main chunk and the vendor file exists, so a required bundle leaves the host's
-`package.path` alone.
+nvl does not carry the types of Neovim. It reads them from the `nvim` on `PATH`, because
+the version that a project runs on decides what exists. The checker itself knows only
+Lua. What it knows about Neovim comes from a [library](reference.md#libraries), as it
+would for any other host.

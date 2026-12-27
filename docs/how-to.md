@@ -10,11 +10,14 @@ options, see the [reference](reference.md). For background, see the
 
 ### With one command
 
-This line puts the latest release at `~/.local/bin/nvl`:
+This line puts the latest release at `~/.local/bin/nvl`, after it checks the
+download against its checksum:
 
 ```sh
-mkdir -p ~/.local/bin && curl -fsSL https://github.com/jrop/nvelope.nvim/releases/latest/download/nvl -o ~/.local/bin/nvl && chmod +x ~/.local/bin/nvl
+curl -fsSL https://github.com/jrop/nvelope.nvim/releases/latest/download/install.sh | sh
 ```
+
+On Windows, run it in the shell that comes with Git.
 
 To move it to a newer release later, run:
 
@@ -22,73 +25,54 @@ To move it to a newer release later, run:
 nvl self-update
 ```
 
+A copy of nvl 0.7 or older is a Lua file, and it cannot replace itself with a
+newer release. Run the first line once instead.
+
 ### With mise
 
 ```sh
-mise use -g 'github:jrop/nvelope.nvim@0.6.1'
+mise use -g github:jrop/nvelope.nvim
 ```
 
-Or pin it in `mise.toml`, as `nvl init` does:
+Or pin a version in `mise.toml`, as `nvl init` does. mise picks the file for your
+platform, and verifies its checksum.
 
-```toml
-[tools]
-"github:jrop/nvelope.nvim" = "0.6.1"
-```
+### From a GitHub release
 
-mise downloads the release's `nvl.tar.gz`, verifies it against
-`nvl.tar.gz.sha256`, and puts `nvl` on `PATH`. Releases before 0.6.1 lack
-the tarball, so mise cannot install them.
-
-### From a GitHub release, with its checksum
-
-Download the executable and its checksum, verify the checksum, and install it:
+A release has one file per platform: `nvl-linux-x64`, `nvl-linux-arm64`,
+`nvl-macos-x64`, `nvl-macos-arm64`, `nvl-windows-x64.exe`, and
+`nvl-windows-arm64.exe`. Download the file and its checksum, verify the checksum, and
+install it:
 
 ```sh
-version=v0.6.1
-base="https://github.com/jrop/nvelope.nvim/releases/download/$version"
-curl -fsSLo nvl "$base/nvl"
-curl -fsSLo nvl.sha256 "$base/nvl.sha256"
-sha256sum -c nvl.sha256   # or: shasum -a 256 -c nvl.sha256
-install -m 755 nvl ~/.local/bin/nvl
+base="https://github.com/jrop/nvelope.nvim/releases/latest/download"
+curl -fsSLO "$base/nvl-linux-x64"
+curl -fsSLO "$base/nvl-linux-x64.sha256"
+sha256sum -c nvl-linux-x64.sha256   # or: shasum -a 256 -c nvl-linux-x64.sha256
+install -m 755 nvl-linux-x64 ~/.local/bin/nvl
 ```
-
-The asset has no `.lua` extension. It carries a modeline, so it still uses Lua
-syntax highlighting when you open it in Neovim.
 
 ### From a checkout
 
-A checkout runs directly through Neovim:
+nvelope is a Rust program, so a checkout needs [Rust](https://rustup.rs) and a C
+compiler:
 
 ```sh
 git clone https://github.com/jrop/nvelope.nvim
 cd nvelope.nvim
-nvim --clean -l lua/nvelope.lua --help
+cargo build --release
+./target/release/nvl --help
 ```
 
-For development, install the pinned tools as described in
-[Develop nvelope](#develop-nvelope).
+To work on nvelope itself, see [Develop nvelope](#develop-nvelope).
 
-To bundle another project from a checkout, point Neovim at the script:
+### Move a project from nvl 0.7 or older
 
-```sh
-nvim --clean -l /path/to/nvelope/lua/nvelope.lua bundle myplugin
-```
-
-The script is executable, so the direct form also works:
-
-```sh
-./lua/nvelope.lua bundle myplugin
-```
-
-### As a vendored file
-
-Copy `lua/nvelope.lua` and the `lua/nvelope/` directory into the
-project that needs them, preserving their relative layout. The directory holds
-the vendored argument parser that the entry requires. Run the entry with
-`nvim --clean -l`, or build a self-contained executable as described in
-[Build an executable bundle](#build-an-executable-bundle). Keep the files
-outside the source root, because every `.lua` file below the source root is
-bundled.
+1. Add `"libs": ["neovim"]` to `nvelope.json`. Without it, `nvl check` knows only
+   LuaJIT, and reports each `vim` as an unknown global. See
+   [Libraries](reference.md#libraries).
+2. Take `vim` out of the [build scripts](#generate-a-module-with-a-build-script), which
+   now run without Neovim.
 
 ## Start a new project
 
@@ -222,8 +206,8 @@ of `.lua`. It returns the module's data as a table, or its source as a string:
 ```lua
 -- lua/myplugin/colors.build.lua
 local colors = {}
-for _, name in ipairs { 'red', 'green', 'blue' } do
-  colors[name] = vim.api.nvim_get_color_by_name(name)
+for name, hex in pairs { red = 'ff0000', green = '00ff00', blue = '0000ff' } do
+  colors[name] = tonumber(hex, 16)
 end
 return colors
 ```
@@ -234,8 +218,8 @@ return colors
 3. Run `nvl bundle myplugin`. It runs the scripts first, and each read such
    as `colors.red` becomes a number in the bundle.
 
-The script runs in its own `nvim --clean -l`, in the project directory, so it
-can require the project's modules and read its files.
+The script runs in the LuaJIT inside `nvl`, in the project directory, so it
+can require the project's modules and read its files. It has no `vim`.
 
 Commit the output, so that a plain `git clone` has it. In CI, run
 `nvl build --check`, which fails when an output differs from what its script
@@ -532,8 +516,8 @@ other dependency bump. To drop a dependency, run `nvl remove args`.
 ## Show findings in your editor
 
 `nvl lsp` is a language server that shows what `nvl check` finds, the type of the
-name under the cursor, and the parameters of a call. It also completes names and
-goes to definitions. It needs `nvl` on your `PATH`. With Neovim 0.11 or
+name under the cursor, and the parameters of a call. It also completes names, goes to
+definitions, renames, and formats. It needs `nvl` on your `PATH`. With Neovim 0.11 or
 newer, add this to your `init.lua`:
 
 ```lua
@@ -548,7 +532,18 @@ vim.lsp.enable 'nvl'
 
 The server then starts only in projects that have an `nvelope.json`. Save a file
 to see its findings, press `K` for the type of a name, and press `<C-]>` to go to its
-definition. In insert mode, `<C-s>` shows the parameters of the call.
+definition. In insert mode, `<C-s>` shows the parameters of the call. `grn` renames the
+name under the cursor, `gO` lists the symbols of the file, and `:lua vim.lsp.buf.format()`
+formats it.
+
+To format each file when you save it:
+
+```lua
+vim.api.nvim_create_autocmd('BufWritePre', {
+  pattern = '*.lua',
+  callback = function(event) vim.lsp.buf.format({ bufnr = event.buf, name = 'nvl' }) end,
+})
+```
 
 A completion plugin that reads language servers, such as blink.cmp, shows the
 completions without more setup. Without a plugin, press `<C-x><C-o>`, or let Neovim
@@ -607,81 +602,46 @@ release. See [`skill`](reference.md#skill).
 
 ## Develop nvelope
 
-Install the pinned tools:
+You need [Rust](https://rustup.rs), a C compiler, `git`, and Neovim. `mise install`
+installs the pinned Neovim. The tests that run compiled output also need PUC Lua 5.1 as
+`lua5.1`, or as a `lua` that reports 5.1. Install it from your system's packages, such
+as `lua5.1` on Debian and Ubuntu or `lua51` on Arch.
 
 ```sh
-mise install
+cargo build --release
+cargo test
 ```
 
-The parser specs that run compiled output need PUC Lua 5.1 as `lua5.1`, or as
-a `lua` that reports 5.1. mise does not install it. Install it from your
-system's packages, such as `lua5.1` on Debian and Ubuntu or `lua51` on Arch.
-Without it, those specs are pending.
+The checks are scripts in `nvelope.json`. Run them with the `nvl` of the checkout, for
+example `cargo run --release -- run lint`:
 
-The checks are scripts in `nvelope.json`. Run them through the checkout, so they
-use the `nvl` you are changing. An example is
-`nvim --clean -l lua/nvelope.lua run lint`:
+| Script      | Purpose                                                                  |
+| ----------- | ------------------------------------------------------------------------ |
+| `fmt`       | Format the Lua sources that `nvl` carries.                               |
+| `fmt:check` | Check their formatting without changing files.                           |
+| `lint`      | Run `nvl check` on them, and clippy on the Rust code.                    |
+| `test`      | Run `cargo test`.                                                        |
+| `test:all`  | The same on Neovim 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly in turn.  |
+| `ci`        | `fmt:check`, `lint`, and `test:all`.                                     |
 
-| Script          | Purpose                                                            |
-| --------------- | ------------------------------------------------------------------ |
-| `fmt`           | Format Lua sources with this checkout's `nvl fmt`.                 |
-| `fmt:check`     | Check formatting without changing files.                           |
-| `lint`          | Type-check with this checkout's `nvl check`.                       |
-| `lint:all`      | Type-check with the types of each version in `test:all`, in parallel. |
-| `test`          | Run the specs against Neovim 0.13.0, or the one `--neovim` names.  |
-| `test:all`      | Run the specs against 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly, in parallel, with 2 workers each. |
-| `test:coverage` | Run the specs with line coverage of `lua/`.                        |
-| `ci`            | Check that the build outputs are current, then run `fmt:check`, `lint:all`, and `test:all`. |
-| `release`       | Publish the current tag. See [Publish a release](#publish-a-release). |
+To run some of the tests, name a part of their path, such as
+`cargo test --test cli deps::`.
 
 When you open Neovim in the checkout, `.nvim.lua` starts the checkout's `nvl lsp`
-in place of `emmylua_ls` and `lua_ls`. Run `:trust` on the file first. The server
-keeps the code that it started with, so restart Neovim after you change the server
-or the checker.
-
-Run a single spec file, or only the cases whose name contains some text, with
-the vendored test runner:
-
-```sh
-nvim --clean -l lua/nvelope/vendor/test.lua spec/define_spec.lua
-nvim --clean -l lua/nvelope/vendor/test.lua --filter 'dev dependencies'
-```
+in place of `emmylua_ls` and `lua_ls`. Run `cargo build --release` first, and run
+`:trust` on the file. The server keeps the code that it started with, so after you
+change the server or the checker, build again and restart Neovim.
 
 ## Publish a release
 
-Publishing requires a clean working tree, a `v*` tag at `HEAD` that has already
-been pushed, and an authenticated `gh` CLI. Create the tag and run the release
-script:
+Only a maintainer can publish a release, because it is public. Push a `v*` tag:
 
 ```sh
 git tag v0.1.0
 git push origin v0.1.0
-nvim --clean -l lua/nvelope.lua run release
 ```
 
-The script runs the `ci` script and bundles `lua/` into `dist/nvl` with
-`--bin`. It passes `--define "vim.g.nvelope_version='<tag>'"`, so the
-asset's `--version` names the release, while a checkout reports the fallback in
-`lua/nvelope/version.lua`. The self-bundle inlines the vendored argument
-parser, so the extensionless `nvl` asset stays a single file while also
-being executable.
-The script packs `nvl` into `nvl.tar.gz` as well, because mise installs a
-release file only when its name carries a platform, an archive format, or the
-repository's name, and `nvl` carries none of them. It writes a checksum for
-each file and creates the GitHub release. It refuses
-to publish when `HEAD` is not tagged, the tree is dirty, or the remote tag does
-not exist.
-
-This publishes a public release, so only a maintainer should run it.
-
-## Troubleshoot a missing Lua parser
-
-If the build stops with:
-
-```text
-nvl: Neovim Lua parser is required for static require resolution
-```
-
-use an official Neovim build, which includes the Lua parser, or install an
-ABI-compatible Lua parser on the runtime path. The CLI runs with `--clean`, so
-it does not load parsers from your user site directory.
+CI then runs the `ci` script, and builds and tests `nvl` on each platform. When all of
+that passes, it publishes the six files with their checksums and `install.sh`. Each file
+reports the version of the tag. A run that fails publishes nothing, so fix the problem and
+push a new tag.

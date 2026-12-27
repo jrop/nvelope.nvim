@@ -1,0 +1,2 @@
+# A type hashes and compares by its id, which never changes.
+ignore-interior-mutability = ["nvelope::check::types::Type"]

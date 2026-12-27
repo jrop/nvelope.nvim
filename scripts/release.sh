@@ -1,47 +1,21 @@
 #!/bin/sh
-# Publishes the current v* tag as a GitHub release: `nvl run release`.
+# Publishes the binaries in a folder as the GitHub release of a tag. The release job of
+# `.github/workflows/ci.yaml` runs it: `scripts/release.sh v1.2.3 <folder>`.
 set -eu
+tag="$1"
+folder="$2"
 
-# `--exact-match` refuses a commit that is not itself tagged, so the version
-# stamped below always names this exact release.
-tag="$(git describe --tags --exact-match --match 'v*' HEAD 2>/dev/null)" || {
-  echo "release: HEAD must be at a v* tag" >&2
-  exit 1
-}
+# mise and `nvl self-update` find the file of a platform by these names.
+cp scripts/install.sh "$folder"
+cd "$folder"
+set -- nvl-linux-x64 nvl-linux-arm64 nvl-macos-x64 nvl-macos-arm64 \
+  nvl-windows-x64.exe nvl-windows-arm64.exe
+for file in "$@"; do
+  sha256sum "$file" > "$file.sha256"
+done
 
-test -z "$(git status --porcelain)" || {
-  echo "release: working tree is not clean" >&2
-  exit 1
-}
+# Only a build of the release job knows its version.
+chmod +x nvl-linux-x64
+./nvl-linux-x64 --version | grep -q "^nvelope ${tag#v} "
 
-nvl run ci
-
-# Bundle with the checkout's own bundler. --bin adds the shebang, the modeline,
-# and the executable bit, and inlines the vendored parser. The output name has
-# no .lua extension because it is published as a command. --define replaces the
-# version that lua/nvelope/version.lua reads, so the asset names this tag.
-nvl \
-  bundle --bin --root lua --out dist/nvl \
-  --define "vim.g.nvelope_version='${tag#v}'" nvelope
-
-# Only the bundle has the shebang and the inlined parser, so check those.
-./dist/nvl --version | grep -q "^nvelope ${tag#v} (Neovim "
-
-# mise installs only a file whose name scores above zero, by naming a platform,
-# an archive format, or the repository. `nvl` names none of them, so mise
-# installs the tarball, and the curl line and `nvl self-update` download `nvl`.
-# Hash from inside dist so each checksum names its file.
-(
-  cd dist
-  tar -czf nvl.tar.gz nvl
-  shasum -a 256 nvl > nvl.sha256
-  shasum -a 256 nvl.tar.gz > nvl.tar.gz.sha256
-)
-
-gh release create "$tag" \
-  dist/nvl \
-  dist/nvl.sha256 \
-  dist/nvl.tar.gz \
-  dist/nvl.tar.gz.sha256 \
-  --generate-notes \
-  --verify-tag
+gh release create "$tag" install.sh "$@" ./*.sha256 --generate-notes --verify-tag

@@ -2,14 +2,13 @@
 
 ## Deduplicate shared dependencies across bundles
 
-A vendored dependency is a bundle with its own dependencies already linked in,
-so a module that two bundles share is emitted once per bundle. An example of
-this is args.nvim in nvelope's own release:
+A vendored dependency can itself be a bundle with its own dependencies already linked
+in, so a module that two bundles share is emitted once per bundle. An example of
+this is a command that vendors args.nvim and guard.nvim:
 
-1. nvelope vendors args.nvim as `nvelope.vendor.args`.
-2. nvelope also vendors guard, whose bundle links its own copy of
-   args.nvim as `guard._vendor.args`.
-3. So the release executable carries two copies of the same parser, and each
+1. The command loads args.nvim as `mytool.vendor.args`.
+2. A guard.nvim release that is a bundle links its own copy of args.nvim.
+3. So the bundle of the command carries two copies of the same parser, and each
    copy keeps its own module cache.
 
 The duplication is harmless today, because neither copy holds state that the
@@ -44,7 +43,7 @@ A future `<name>.vendor.nvl.trace` would instrument source execution. In
 development, `trace.span(name, fn)` could run `fn` and record timing and logs.
 In production bundles and installed dependencies, the transform would remove
 trace calls or replace them with line-preserving `do end` blocks. Source
-locations would help diagnostics, and nvelope.parser records them.
+locations would help diagnostics, and the parser records them.
 
 ## Fold `vim.fn.has` calls in a bundle (to consider)
 

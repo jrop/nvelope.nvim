@@ -1,0 +1,149 @@
+use crate::{expects, expects_with};
+
+#[test]
+fn lets_a_table_grow_and_knows_its_fields() {
+    expects(
+        r#"
+local M = {}
+function M.one() return M.two() + 1 end
+function M.two() return 2 end
+local names = {}
+for _, name in ipairs { 'a', 'b' } do names[#names + 1] = name end
+print(table.concat(names), M.three) -- expect: undefined-field
+return M
+"#,
+    );
+}
+
+#[test]
+fn knows_the_field_that_a_key_with_one_value_names() {
+    expects(
+        r#"
+--- @param shape { side: integer }
+local function draw(shape) return shape end
+local key = (vim.fn.has 'nvim-0.12' == 1 and 'side' or 'edge') --[[@as 'side']]
+draw { [key] = 1 }
+draw { [key] = 'x' } -- expect: assign-type-mismatch
+"#,
+    );
+}
+
+#[test]
+fn knows_that_a_function_may_fill_the_empty_table_that_it_gets() {
+    expects(
+        r#"
+--- @param out { message: string }[]
+local function collect(out) out[#out + 1] = { message = 'x' } end
+local problems = {}
+collect(problems)
+if problems[1] then print(problems[1].message:upper()) end
+print(problems[1].message) -- expect: need-check-nil
+--- @param code string
+return function(code) return ('x'):rep(tonumber(code, 16) or 0) end
+"#,
+    );
+}
+
+#[test]
+fn follows_setmetatable_to_a_class_and_to_an_unannotated_prototype() {
+    expects(
+        r#"
+--- @class demo.Counter
+--- @field count integer
+local Counter = {}
+Counter.__index = Counter
+--- @return demo.Counter
+function Counter.new() return setmetatable({ count = 0 }, Counter) end
+function Counter:add() self.count = self.count + 1 end
+function Counter:bad() self.count = 'x' end -- expect: assign-type-mismatch
+function Counter.broken() return setmetatable({ coun = 0 }, Counter) end -- expect: inject-field, missing-fields
+Counter.new():add()
+Counter.new():nope() -- expect: undefined-field
+
+local Plain = {}
+Plain.__index = Plain
+function Plain.new() return setmetatable({ size = 1 }, Plain) end
+function Plain:grow() return self.size + 1 end
+print(Plain.new():grow() + 1)
+return { Counter, Plain }
+"#,
+    );
+}
+
+#[test]
+fn lets_a_returned_table_keep_private_fields_for_its_methods() {
+    expects(
+        r#"
+--- @return { add: fun(self: table), size?: integer }
+local function new()
+  return { _count = 0, add = function(self) self._count = self._count + 1 end }
+end
+--- @return { size: integer }
+local function plain() return { size = 1, _count = 0 } end -- expect: inject-field
+return { new, plain }
+"#,
+    );
+}
+
+#[test]
+fn calls_a_class_through_call() {
+    expects(
+        r#"
+--- @class demo.Point
+--- @field x integer
+local Point = {}
+Point.__index = Point
+setmetatable(Point, {
+  --- @param x integer
+  --- @return demo.Point
+  __call = function(_, x) return setmetatable({ x = x }, Point) end,
+})
+print(Point(1).x + 1)
+Point 'x' -- expect: param-type-mismatch
+return Point
+"#,
+    );
+}
+
+#[test]
+fn reads_another_module_and_neovim_itself() {
+    let others = [
+        ("lua/demo/other.lua", r#"
+return { size = 1 }
+"#),
+    ];
+    expects_with(
+        r#"
+local other = require 'demo.other'
+print(other.size + 1)
+print(other.nope) -- expect: undefined-field
+print(vim.api.nvim_buf_get_name(0):upper())
+vim.api.nvim_buf_get_name 'x' -- expect: param-type-mismatch
+print(vim.bo[0].buftype:upper(), vim.o.columns + 1)
+print(vim.nope) -- expect: undefined-field
+print(vim.treesitter.language.get_lang 'lua':upper()) -- expect: need-check-nil
+require 'demo.missing' -- expect: unresolved-require
+return other
+"#,
+        &others,
+    );
+}
+
+#[test]
+fn a_constructor_gives_each_key_once() {
+    expects(
+        r#"
+local size = 'width'
+return {
+  width = 1,
+  width = 2, -- expect: duplicate-index
+  ['width'] = 3, -- expect: duplicate-index
+  [size] = 4,
+  'first',
+  [1] = 'one', -- expect: duplicate-index
+  [2] = 'two',
+  inner = { width = 1 },
+}
+"#,
+    );
+}

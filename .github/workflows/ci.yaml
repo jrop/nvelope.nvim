@@ -14,30 +14,117 @@ concurrency:
 
 env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  MISE_EXPERIMENTAL: true
 
 jobs:
   ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: cargo run --release --locked -- run ci
 
-      - name: Install mise
+  # The file of each platform. The Linux ones are static, so they run on any distribution, and
+  # Alpine builds static programs by default. Only a build of a tag knows its version, and the
+  # tests run on a build without one.
+  build:
+    name: build ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, runner: ubuntu-latest }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm }
+          - { name: macos-x64, runner: macos-15-intel }
+          - { name: macos-arm64, runner: macos-latest }
+          - { name: windows-x64, runner: windows-latest }
+          - { name: windows-arm64, runner: windows-11-arm }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Read the version of the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: echo "NVL_RELEASE=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      # Some tests compare the bytes of a source.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+
+      - name: Build and test (Linux)
+        if: runner.os == 'Linux'
         run: |
-          curl https://mise.run | sh
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-          echo "$HOME/.local/share/mise/bin" >> $GITHUB_PATH
-          echo "$HOME/.local/share/mise/shims" >> $GITHUB_PATH
+          docker run --rm -e NVL_RELEASE -v "$PWD:/nvl" -w /nvl rust:1-alpine sh -c '
+            apk add --no-cache musl-dev make git lua5.1 neovim &&
+            cargo build --profile dist --locked &&
+            unset NVL_RELEASE &&
+            cargo test --release --locked'
+          file target/dist/nvl | grep -E 'static(-pie|ally) linked'
 
-      - name: Install mise dependencies
+      # Some cases check what Neovim does with the output of nvl.
+      - name: Install Neovim
+        if: runner.os != 'Linux'
         run: |
-          mise install
+          case "${{ matrix.name }}" in
+            macos-x64) asset=nvim-macos-x86_64.tar.gz ;;
+            macos-arm64) asset=nvim-macos-arm64.tar.gz ;;
+            windows-x64) asset=nvim-win64.zip ;;
+            windows-arm64) asset=nvim-win-arm64.zip ;;
+          esac
+          cd "$RUNNER_TEMP"
+          gh release download v0.12.6 --repo neovim/neovim --pattern "$asset"
+          mkdir neovim
+          case "$asset" in
+            *.zip) unzip -q "$asset" -d neovim ;;
+            *) tar -xzf "$asset" -C neovim ;;
+          esac
+          cd neovim/*/bin && (pwd -W 2>/dev/null || pwd) >> "$GITHUB_PATH"
 
-      # git ignores the dev dependencies, so CI restores them, and fails if a
-      # tracked file no longer matches the lock.
-      - name: Restore dev dependencies
-        run: nvim --clean -l lua/nvelope.lua install --frozen
+      - name: Build and test
+        if: runner.os != 'Linux'
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo build --profile dist --locked
+          unset NVL_RELEASE
+          cargo test --release --locked
 
-      - name: Run the ci script
-        run: nvim --clean -l lua/nvelope.lua run ci
+      # `--version` only starts the program. A build script also starts LuaJIT.
+      - name: Run it
+        run: |
+          nvl="$PWD/target/dist/nvl"
+          "$nvl" --version
+          mkdir -p "$RUNNER_TEMP/project/lua/my" && cd "$RUNNER_TEMP/project"
+          echo '{ "name": "my" }' > nvelope.json
+          echo "return { jit = type(jit) == 'table' and type(require 'ffi') == 'table' }" > lua/my/x.build.lua
+          "$nvl" build
+          grep '\["jit"\] = true\|jit = true' lua/my/x.lua
+          "$nvl" bundle
+
+      # A release holds the files under these names, such as `nvl-linux-x64`.
+      - name: Name the file
+        run: |
+          for file in target/dist/nvl target/dist/nvl.exe; do
+            if [ -f "$file" ]; then cp "$file" "nvl-${{ matrix.name }}${file#target/dist/nvl}"; fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nvl-${{ matrix.name }}
+          path: nvl-${{ matrix.name }}*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ci, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - run: sh scripts/release.sh "$GITHUB_REF_NAME" release

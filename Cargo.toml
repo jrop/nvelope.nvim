@@ -1,0 +1,40 @@
+[package]
+name = "nvelope"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "nvl"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+flate2 = "1.1.11"
+# Its version 3 is slower here, and takes more memory.
+mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
+mlua = { version = "0.12", features = ["luajit", "vendored"] }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4.47"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+# The tests start `nvl` hundreds of times. With this, they take 18 s in place of 67 s, and a
+# build after an edit takes as long as without it.
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+strip = true
+
+# What gets released. It takes twice as long to build, and a check runs 4 to 9% faster.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

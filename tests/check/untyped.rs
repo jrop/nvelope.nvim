@@ -1,0 +1,452 @@
+use crate::{expects, expects_with};
+
+#[test]
+fn follows_dofile_into_a_file_of_the_project() {
+    let others = [
+        ("spec/util.lua", r#"
+return { name = 'a' }"#),
+    ];
+    expects_with(
+        r#"
+        local util = dofile 'spec/util.lua'
+        print(util.name:upper())
+        print(util.nope) -- expect: undefined-field
+      "#,
+        &others,
+    );
+}
+
+#[test]
+fn keeps_the_type_that_a_comment_gives_a_field_of_a_module() {
+    let others = [
+        ("lua/demo/menu.lua", r#"
+          local M = {}
+          --- @param items string[]
+          --- @param on_choice fun(item?: string)
+          function M.pick(items, on_choice) on_choice(items[1]) end
+          return M
+        "#),
+    ];
+    expects_with(
+        r#"
+        local menu = require 'demo.menu'
+        local function replace()
+          menu.pick = function(items, on_choice) on_choice(items[2]) end
+          menu.pick = 3 -- expect: assign-type-mismatch
+          --- @param items string[]
+          menu.pick = function(items, _on_choice) print(items) end
+        end
+        menu.pick({ 'a' }, function(choice)
+          print(assert(choice).nope) -- expect: undefined-field
+        end)
+        return replace
+      "#,
+        &others,
+    );
+}
+
+#[test]
+fn keeps_the_type_that_a_comment_gives_a_variable_whose_value_holds_any() {
+    expects(
+        r#"
+      --- @type string[]
+      local lines = vim.iter({ 'a' }):map(function(line) return line end):totable()
+      for _, line in ipairs(lines) do
+        print(line.nope) -- expect: undefined-field
+      end
+      --- @type string[]?
+      local words
+      words = vim.iter({ 'a' }):map(function(word) return word end):totable()
+      print(#words)
+    "#,
+    );
+}
+
+#[test]
+fn knows_what_a_function_of_lua_does_wherever_the_value_is() {
+    expects(
+        r#"
+    local lua = { check = assert, kind_of = type }
+    --- @param first string?
+    --- @param second string?
+    --- @param third string|integer
+    --- @param fourth string|integer
+    local function f(first, second, third, fourth)
+      _G.assert(first)
+      lua.check(second)
+      print(#first, #second)
+      if _G.type(third) == 'string' then print(third:upper()) end
+      if lua.kind_of(fourth) == 'string' then print(fourth:upper()) end
+      for _, name in _G.ipairs { 'a' } do
+        print(name.nope) -- expect: undefined-field
+      end
+      print(_G.setmetatable({}, { __index = { size = 1 } }).size)
+      local ok, size = _G.pcall(string.len, 'a')
+      if ok then print(size.nope) end -- expect: undefined-field
+    end
+    return f
+  "#,
+    );
+}
+
+#[test]
+fn reports_a_missing_table_whose_function_a_call_uses() {
+    expects(
+        r#"
+    --- @class (exact) demo.Tool
+    --- @field run fun()
+
+    --- @param tools { first?: demo.Tool, second?: demo.Tool }
+    local function f(tools)
+      tools.first.run() -- expect: need-check-nil
+      local kind = type(tools.second.run()) -- expect: need-check-nil
+      return kind
+    end
+    return f
+  "#,
+    );
+}
+
+#[test]
+fn knows_which_argument_a_library_function_writes() {
+    expects(
+        r#"
+    --- @param names string[]
+    --- @param fixed Readonly<string[]>
+    local function f(names, fixed)
+      table.move(fixed, 1, 2, 1, names)
+      table.move(names, 1, 2, 1, fixed) -- expect: param-type-mismatch
+      table.move(names, 1, 2, 3)
+      table.move(fixed, 1, 2, 3) -- expect: param-type-mismatch
+      vim.list_extend(names, fixed)
+      vim.list_extend(fixed, names) -- expect: param-type-mismatch
+    end
+    return f
+  "#,
+    );
+}
+
+#[test]
+fn lets_code_write_to_every_copy_that_neovim_makes() {
+    expects(
+        r#"
+    --- @param fixed Readonly<string[]>
+    local function f(fixed)
+      --- @type string[], string[]
+      local first, second = vim.fn.copy(fixed), vim.fn.deepcopy(fixed)
+      first[1] = 'a'
+      second[1] = 'b'
+      fixed[1] = 'c' -- expect: readonly
+    end
+    return f
+  "#,
+    );
+}
+
+#[test]
+fn forgets_a_field_after_a_library_function_that_runs_other_code() {
+    expects(
+        r#"
+    --- @param box { name?: string }
+    local function f(box)
+      if not box.name then return end
+      vim.api.nvim_get_current_buf()
+      print(#box.name)
+      vim.api.nvim_exec_autocmds('User', {})
+      print(#box.name) -- expect: need-check-nil
+      vim.uv.run()
+      print(#box.name) -- expect: need-check-nil
+      local job = vim.system { 'true' }
+      print(#box.name)
+      print(job:wait().code + 1)
+      print(#box.name) -- expect: need-check-nil
+    end
+    return f
+  "#,
+    );
+}
+
+#[test]
+fn reads_what_a_function_does_from_its_tags() {
+    expects(
+        r#"
+    local M = {}
+
+    --- @runs_code
+    function M.redraw() end
+
+    --- @param box { name?: string }
+    function M.f(box)
+      if not box.name then return end
+      M.redraw()
+      print(#box.name) -- expect: need-check-nil
+    end
+
+    return M
+  "#,
+    );
+}
+
+#[test]
+fn gives_a_function_of_the_project_the_behavior_of_a_library_function() {
+    expects(
+        r#"
+    local M = {}
+
+    --- @generic T
+    --- @param value T?
+    --- @return T
+    --- @intrinsic assert
+    function M.must(value) return assert(value, 'missing') end
+
+    --- @param list unknown[]
+    --- @return boolean
+    --- @intrinsic is_empty
+    function M.is_empty(list) return #list == 0 end
+
+    --- @generic T: table
+    --- @param value T
+    --- @return T
+    --- @intrinsic deep_copy
+    function M.copy(value) return vim.deepcopy(value) end
+
+    --- @param name string?
+    --- @param list string[]
+    --- @param fixed Readonly<string[]>
+    function M.f(name, list, fixed)
+      print(#name) -- expect: need-check-nil
+      print(#list[1]) -- expect: need-check-nil
+      if not M.is_empty(list) then print(#list[1]) end
+      local copy = M.copy(fixed)
+      copy[1] = 'a'
+    end
+
+    --- @param name string?
+    function M.g(name)
+      M.must(name)
+      print(#name)
+    end
+
+    return M
+  "#,
+    );
+}
+
+#[test]
+fn reports_an_intrinsic_that_does_not_exist() {
+    expects(
+        r#"
+    --- @intrinsic asert -- expect: unknown-intrinsic
+    --- @param value unknown
+    local function must(value) assert(value) end
+    return must
+  "#,
+    );
+}
+
+#[test]
+fn knows_a_library_function_through_any_alias() {
+    expects(
+        r#"
+    local api, libs = vim.api, { uv = vim.uv, lsp = vim.lsp }
+    local exec, globals, cmd = api.nvim_exec_autocmds, _G, vim.cmd
+    --- @param box { name?: string }
+    --- @param first string?
+    local function f(box, first)
+      if not box.name then return end
+      libs.uv.run()
+      print(#box.name) -- expect: need-check-nil
+      cmd 'edit'
+      print(#box.name) -- expect: need-check-nil
+      cmd.edit 'a.lua'
+      print(#box.name) -- expect: need-check-nil
+      exec('User', {})
+      print(#box.name) -- expect: need-check-nil
+      libs.lsp.buf_request_sync(0, 'shutdown')
+      print(#box.name) -- expect: need-check-nil
+      globals.assert(first)
+      print(#first, globals.tostring(1).nope) -- expect: undefined-field
+      print(_G['tostring'](1).nope) -- expect: undefined-field
+    end
+    return f
+  "#,
+    );
+}
+
+#[test]
+fn lets_an_older_neovim_lack_a_field_of_an_aliased_library() {
+    expects(
+        r#"
+    local api, vim_ = vim.api, vim
+    --- @param bytes string
+    local function send(bytes) return bytes end
+    local M = {}
+    function M.first()
+      if api.nvim_buf_set_lines then return end
+      send(1) -- expect: param-type-mismatch
+    end
+    function M.second()
+      if vim_.treesitter then return end
+      send(2) -- expect: param-type-mismatch
+    end
+    return M
+  "#,
+    );
+}
+
+#[test]
+fn takes_any_callback_where_nothing_says_what_it_gets() {
+    expects(
+        r#"
+    --- @param fn fun(...): string
+    --- @param typed fun(...: integer)
+    local function run(fn, typed) return fn(1), typed(1) end
+
+    --- @param name string
+    local function named(name) return name end
+    --- @param name string
+    local function quiet(name) print(name) end
+    run(named, quiet) -- expect: param-type-mismatch
+    run(named, function() end)
+    return run
+  "#,
+    );
+}
+
+#[test]
+fn reads_the_comment_above_a_line_for_the_first_function_on_it() {
+    expects(
+        r#"
+    --- @param fn function
+    --- @param ... unknown
+    local function run(fn, ...) fn(...) end
+
+    --- @param name string
+    run(function(name) print(name.nope) end, 'a') -- expect: undefined-field
+
+    --- @param name string
+    run(function(name)
+      print(name.nope) -- expect: undefined-field
+    end, 'a')
+
+    --- @param name string
+    local later = vim.schedule_wrap(function(name) print(name.nope) end) -- expect: undefined-field
+
+    --- @param nam string -- expect: undefined-doc-param
+    run(function() end)
+
+    --- @param name string
+    local function outer(name) run(function(other) print(other, name) end) end -- expect: missing-param-type
+    return { later, outer }
+  "#,
+    );
+}
+
+#[test]
+fn reports_a_tag_that_names_no_parameter_of_the_function() {
+    expects(
+        r#"
+    --- @writes lits -- expect: undefined-doc-param
+    --- @param list string[]
+    local function fill(list) list[1] = 'a' end
+    return fill
+  "#,
+    );
+}
+
+#[test]
+fn reads_a_function_of_lua_through_g() {
+    expects(
+        r#"
+    local text = _G.tostring(1)
+    print(text.nope) -- expect: undefined-field
+  "#,
+    );
+}
+
+#[test]
+fn is_reported_where_the_any_comes_in_and_not_at_each_later_name() {
+    expects(
+        r#"
+    local lib = dofile 'lib.lua' -- expect: implicit-any
+    local size = lib.size
+    local text = tostring(lib.text)
+    for _, item in ipairs(lib.items) do print(item, size, text) end
+    for _, line in ipairs(dofile 'lines.lua') do print(line) end -- expect: implicit-any
+    local later
+    later = dofile 'later.lua' -- expect: implicit-any
+    print(later)
+  "#,
+    );
+}
+
+#[test]
+fn is_not_reported_when_a_comment_gives_the_type() {
+    expects(
+        r#"
+    local size = dofile 'size.lua' --- @type integer
+    local value = dofile('value.lua') --[[@as unknown]]
+    --- @param item any -- expect: explicit-any
+    return function(item)
+      local name = item.name
+      print(size, value, name)
+    end
+  "#,
+    );
+}
+
+#[test]
+fn is_not_reported_when_nothing_reads_it() {
+    expects(
+        r#"
+    local _unused = dofile 'lib.lua'
+  "#,
+    );
+}
+
+#[test]
+fn is_reported_once_when_the_call_of_a_callback_uses_it() {
+    expects(
+        r#"
+    local lib = dofile 'lib.lua' -- expect: implicit-any
+    lib.each(function(item) print(item) end)
+    dofile 'each.lua'(function(item) print(item) end) -- expect: implicit-any
+  "#,
+    );
+}
+
+#[test]
+fn is_not_reported_when_its_value_already_has_a_finding() {
+    expects(
+        r#"
+    local count = 'a' + 1 -- expect: operand-type-mismatch
+    --- @diagnostic disable-next-line: unresolved-require
+    local made = require 'made.later'
+    print(count, made)
+  "#,
+    );
+}
+
+#[test]
+fn is_reported_in_a_function_type() {
+    expects(
+        r#"
+    --- @param each fun(item, index: integer) -- expect: implicit-any
+    return function(each) each(1, 2) end
+  "#,
+    );
+}
+
+#[test]
+fn keeps_the_declared_type_of_a_field_that_gets_any() {
+    expects(
+        r#"
+--- @param node demo.Node
+--- @param name any -- expect: explicit-any
+return function(node, name)
+  node.name = name
+  return node.name.nope -- expect: undefined-field
+end
+"#,
+    );
+}

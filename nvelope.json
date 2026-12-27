@@ -1,28 +1,14 @@
 {
-  "dependencies": {
-    "args": {
-      "entry": "args",
-      "ref": "v0.1.3",
-      "repo": "jrop/args.nvim"
-    }
-  },
-  "dev_dependencies": {
-    "test": {
-      "entry": "test",
-      "ref": "v0.4.11",
-      "repo": "jrop/test.nvim"
-    }
-  },
+  "libs": [
+    "neovim"
+  ],
   "name": "nvelope",
   "scripts": {
-    "ci": "nvl build --check && nvl run fmt:check && nvl run lint:all && nvl run test:all",
+    "ci": "nvl run fmt:check && nvl run lint && nvl run test:all",
     "fmt": "nvl fmt",
     "fmt:check": "nvl fmt --check",
-    "lint": "nvl check --fail-on-warnings",
-    "lint:all": "printf '%s\\n' 0.10.4 0.11.7 0.12.6 0.13.0 nightly | xargs -P 5 -I {} nvl run --neovim {} lint",
-    "release": "sh scripts/release.sh",
-    "test": "nvim --clean -l lua/nvelope/vendor/test.lua --isolate=case",
-    "test:all": "printf '%s\\n' 0.10.4 0.11.7 0.12.6 0.13.0 nightly | xargs -P 5 -I {} nvl run --neovim {} test -- --jobs 4",
-    "test:coverage": "nvl run test -- --coverage"
+    "lint": "nvl check --fail-on-warnings && cargo clippy --all-targets --locked -- -D warnings",
+    "test": "cargo test --locked",
+    "test:all": "nvl run --neovim 0.10.4,0.11.7,0.12.6,0.13.0,nightly test"
   }
 }

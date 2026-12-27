@@ -55,32 +55,35 @@ the `test` script on two Neovim versions. See [`run`](docs/reference.md#run).
 
 ## Requirements
 
-- Neovim 0.10 or newer
-- A LuaJIT-based Neovim (the default) to run `nvl`
+`nvl` is one program for Linux, macOS, and Windows, on x64 and arm64. It needs
+nothing else to run, and these tools for some commands:
+
+- `git`, to vendor a dependency
+- `nvim` on `PATH`, to check a project that runs in Neovim: `nvl check` reads the
+  types of that version
 
 The bundles and vendored files that `nvl` writes are plain Lua 5.1, so they
-load in any Neovim build.
+load in any build of Neovim 0.10 or newer.
 
 ## Install
 
-nvelope installs as one command, `nvl`, which is a single file that needs only
-Neovim to run. This line puts the latest release at `~/.local/bin/nvl`:
+This line puts the latest release at `~/.local/bin/nvl`:
 
 ```sh
-mkdir -p ~/.local/bin && curl -fsSL https://github.com/jrop/nvelope.nvim/releases/latest/download/nvl -o ~/.local/bin/nvl && chmod +x ~/.local/bin/nvl
+curl -fsSL https://github.com/jrop/nvelope.nvim/releases/latest/download/install.sh | sh
 ```
 
-`nvl self-update` later replaces it with the newest release.
+`nvl self-update` later replaces it with the newest release. A copy of nvl 0.7 or
+older cannot replace itself with a newer one, so run the line above once.
 
 To pin a version per project instead, use [mise](https://mise.jdx.dev), which
 downloads the release, verifies its checksum, and puts `nvl` on `PATH`:
 
 ```sh
-mise use 'github:jrop/nvelope.nvim@0.6.1'
+mise use github:jrop/nvelope.nvim
 ```
 
-To run from a checkout or vendor the bundler itself, see
-[Install nvelope](docs/how-to.md#install-nvelope).
+For the other ways, see [Install nvelope](docs/how-to.md#install-nvelope).
 
 Once it is installed, start a plugin in an empty directory with `nvl init`
 (see [Start a new project](docs/how-to.md#start-a-new-project)), or vendor a
