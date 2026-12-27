@@ -70,8 +70,12 @@ pub fn asset_root(root: &Path) -> Result<PathBuf> {
 /// The source of `<name>.vendor.nvl.build` in a production build: a constant module,
 /// whose reads fold into its values.
 pub fn build_source(root: &Path) -> Vec<u8> {
-    let revision = git::revision(root)
-        .unwrap_or(git::Revision { version: "0.0.0".to_string(), commit: "unknown".to_string() });
+    let unknown = || git::Revision { version: "0.0.0".to_string(), commit: "unknown".to_string() };
+    build_source_at(&git::revision(root).unwrap_or_else(unknown))
+}
+
+/// The same for a known revision.
+pub fn build_source_at(revision: &git::Revision) -> Vec<u8> {
     let numbered = revision.version.strip_prefix('v');
     let numbered = numbered.filter(|version| version.starts_with(|char: char| char.is_ascii_digit()));
     let version = numbered.unwrap_or(&revision.version);

@@ -12,6 +12,7 @@ Commands:
   init         Scaffold a project in the current directory
   build        Run the build scripts (*.build.lua)
   bundle       Bundle a source tree into one Lua file
+  publish      Commit what users get, as plain Lua, on another branch
   install      Vendor a dependency, or sync lua/<name>/vendor/
   remove       Delete a vendored dependency
   link         Override a dependency in nvelope.local.json
@@ -78,7 +79,7 @@ already inside a git work tree: a project in a monorepo stays tracked by that
 repository rather than by a nested one.
 
 `init` then installs the dev dependency, as `nvl install` would, into
-`lua/<name>/vendor/test.lua`, which [git ignores](#git-ignored-dev-dependencies).
+`lua/<name>/vendor/test.lua`, which [git ignores](#files-that-git-ignores).
 The test.nvim tag is fixed per nvelope release, so every scaffold made by one
 release runs the same test runner.
 
@@ -307,6 +308,80 @@ before [dead-code removal](#dead-code-removal), so `if limits.debug then`
 can drop a branch. Data that a [build script](#build) returns is a constant
 module.
 
+### `publish`
+
+```text
+Usage: nvl publish [<version>] [options]
+
+Options:
+  --line <branch>  Commit to this branch
+  --dry-run        Show the plan, and publish nothing
+  -y, --yes        Skip the question and the editor
+```
+
+`publish` commits what the users of the project get to a **line**: a branch that holds
+only such commits. An example is a project whose source is on `src`: `nvl publish v0.3.0`
+adds a commit to `main`, which is what plugin managers install.
+
+A release holds the files that git tracks, as they are in the working directory now, with
+these changes:
+
+- Each Lua file is Lua 5.1, as in a [bundle](#generated-bundle), so every Neovim build
+  loads it. What Lua 5.1 cannot express, such as `goto` or `1LL`, stops the release, and
+  the error names the place.
+- It has the outputs of the [build scripts](#build), which `publish` runs itself, and the
+  runtime dependencies in `vendor/`.
+- The virtual module [`build`](#build-1) gives the version, the commit of the source, and
+  the mode `production`.
+- It has no `spec/`, no `*.build.lua`, no hidden file or folder, no dev dependency, and no
+  git submodule.
+
+`publish` in `nvelope.json` holds the settings, and both are optional:
+
+```json
+{ "name": "myplugin", "publish": { "line": "master", "exclude": ["screenshots/**"] } }
+```
+
+- `line` names the branch of the newest release. It is `main` without this setting.
+- `exclude` lists [globs](#bundle) of more files to leave out.
+
+The key also says that git needs nothing that `nvl` makes, so a project can write
+`"publish": {}`. See [Files that git ignores](#files-that-git-ignores).
+
+#### Lines
+
+| Command | Line | The commit follows |
+| --- | --- | --- |
+| `nvl publish v0.3.0`, the newest version | `main`, or the one in the settings | its newest commit |
+| `nvl publish v0.2.14`, when `v0.3.0` exists | `v0.2` | its newest commit, or `v0.2.13` when the line is new |
+| `nvl publish v1.0.0-beta.1 --line next` | `next` | its newest commit, or that of `main` when the line is new |
+| `nvl publish --line next` | `next` | the same. The commit gets no tag |
+
+A pre-release must name its line, so it never reaches `main` by mistake. `--line` works
+with any version. Each commit holds every file, so the commit it follows changes nothing
+in it: that commit only decides what `git log` and `git diff` show.
+
+When the remote has a newer commit of the line than your branch, `publish` follows that
+one. It reads what git fetched last, and does not use the network.
+
+#### What it does
+
+1. It prints the line, the source, and the size of the change. It warns about untracked
+   files, which do not ship, and about [local overrides](#local-overrides-nvelopelocaljson),
+   which do.
+2. It asks. `--dry-run` ends here, and `--yes` answers.
+3. It opens your git editor on the message, with the subject of each commit of the source
+   since the last release. An empty message stops the release. `--yes` takes the message as
+   it is.
+4. It makes the commit, the tag `<version>`, and the tag `src/<version>` on the commit of
+   the source. The message ends with `Source: <commit>`, which also says when the source
+   had uncommitted changes.
+5. It prints the `git push` command. It never pushes.
+
+`publish` changes no file and does not switch branches. It fails, and changes nothing,
+when the version exists, when the line already has a newer one, when the line is checked
+out, or when `vendor/` does not match the lock.
+
 ### `install`
 
 ```text
@@ -362,7 +437,7 @@ file there that the lock does not record, besides `vendor/.gitignore` and the
 generated [virtual module](#virtual-modules) files under `nvl/`, and each
 folder this leaves empty. An example is a folder left behind by an older lock,
 or a module put there by hand: both are deleted. `install` then rewrites
-[`vendor/.gitignore`](#git-ignored-dev-dependencies) and reports each missing
+[`vendor/.gitignore`](#files-that-git-ignores) and reports each missing
 or edited virtual module file as `restored virtual module <kind>`. The types
 module files are the same in every project, so a change to one is an edit to
 undo.
@@ -386,6 +461,11 @@ git tracks 3 files that lua/myplug/vendor/.gitignore ignores; untrack them with:
 ```
 
 It only asks git which files those are; running the command is up to you.
+
+In a project with a [`publish`](#publish) key, git ignores all of `vendor/`. So `--frozen`
+restores each dependency and virtual module there, and deletes what the lock does not
+record. It also writes the output of a build script when git ignores it. It still fails
+when the manifest and the lock disagree.
 
 ### `remove`
 
@@ -1045,6 +1125,7 @@ Options:
   --isolate <unit>     Run each file, or each case, in a process of its own (default: file)
   -j, --jobs <n>       Run at most <n> processes at once (default: the number of CPUs)
   --timeout <ms>       Stop a process that reports nothing for <ms>
+  --lower              Run the specs in a temporary copy whose Lua files are Lua 5.1
   --color              Color the output even when stdout is not a terminal
 ```
 
@@ -1057,6 +1138,17 @@ The specs run where the project's code runs, by the same rule as a Lua file unde
 [`run`](#run): `--neovim` first, then the host of `libs`, then the LuaJIT inside `nvl`.
 `--host 'nvim --clean -l'` names another command, whose words are split at spaces. A
 library that nvl does not know needs it.
+
+`--lower` is for a source with syntax that only the newest LuaJIT loads, such as
+`a?.b ?? c`. It runs the specs in a temporary copy of the project, whose Lua files are as
+[`publish`](#publish) makes them. A Neovim that a spec starts loads the same copy. The copy
+leaves out `.git` and [the folders that tools fill](#folders-that-tools-fill), and what a
+spec writes there goes away with it. Without `--lower`, the specs run on the source as it
+is, and a run that fails on such syntax says so.
+
+`test` fails when a dependency is not installed, or when `vendor/` is older than the lock,
+as it is after a `git pull` that moved a dependency. `run` does the same, and `check` and
+`lsp` warn.
 
 A spec can require the project's modules, and `nvl.test`:
 
@@ -1494,7 +1586,15 @@ dependency keeps a host `require`, which fails in a consumer as any missing
 module does; listing a dependency as dev is a promise that the library does
 not use it.
 
-#### Git-ignored dev dependencies
+#### Files that git ignores
+
+In a project with a [`publish`](#publish) key, `vendor/.gitignore` ignores the whole folder,
+and itself. Users get those files from a release, and `nvl install` restores them in a
+clone. The outputs of build scripts are beside your own files, so add them to the
+`.gitignore` of the project yourself. `install` names each one that is not there yet.
+
+Any other project commits what its users need, and only the dev dependencies stay out of
+git:
 
 A dev dependency is only for developing the project, so git ignores its files,
 and each developer and CI job restores them with `nvl install`. Every command
@@ -1545,6 +1645,7 @@ every update, and nvelope rewrites it rather than relying on a pattern.
 | `dependencies`     | Alias → [dependency](#dependencies). The alias names `vendor/<alias>.lua`. |
 | `dev_dependencies` | The same, for [dev dependencies](#dev-dependencies). Omitted when empty.   |
 | `libs`             | The [libraries](#libraries) that the project runs in. Without it, `check` knows only LuaJIT. |
+| `publish`          | The settings of [`nvl publish`](#publish). With this key, git ignores all of `vendor/`. |
 | `scripts`          | Script name → shell command, for [`nvl run`](#run).                        |
 | `virtual`          | The [virtual modules](#virtual-modules) that the project uses, `"build"` and `"embed"`. Without it, none. |
 
@@ -1726,10 +1827,12 @@ Development behavior for every module:
   add.
 - Each file is a real development implementation, not a no-op.
 - Git tracks the files: `vendor/.gitignore` does not list them, so a fresh
-  clone runs without `nvl install`.
+  clone runs without `nvl install`. In a project with a [`publish`](#publish) key, git
+  ignores them, and a release holds them.
 - `nvl install` restores a missing or edited file, and reports it as
   `restored virtual module <kind>`. `install --frozen` fails on one instead.
-- `nvl bundle` skips the generated development files.
+- `nvl bundle` skips the generated development files, and `nvl publish` puts the real
+  version and commit in the one of `build`.
 
 ### `build`
 
@@ -2053,7 +2156,8 @@ named module's value or, with no module, a registry table keyed by module id.
   `??` form needs a default that is `false` or can only be true, such as a number, a
   string, or a table. Any other left side or default, such as `t.x ?? 80` or
   `a ?? f()`, becomes a function that is called at once. So does a call that gives
-  several values, as in `local a, b = t?.f()`, or that is a statement. This function costs more in a
+  several values, as in `local a, b = t?.f()`, or that is a statement. One function takes a
+  whole chain with its default, such as `opts?.ui?.width ?? 80`. It costs more in a
   loop that runs often, so give the value a name first: `local x = t.x`.
 - Each module is stored as a function named after a hash of its code,
   `__mods._<hash>`, where `<hash>` is 32 hex digits. Identical modules of one

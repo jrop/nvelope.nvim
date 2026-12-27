@@ -61,16 +61,20 @@ fn without(tree: &Tree, statements: &HashSet<NodeId>) -> Vec<u8> {
     out.join(&b'\n')
 }
 
+/// The folder that the sources seem to be in. It does not exist, but the check asks the system for
+/// files in it, such as a module that replaces a built-in one. So each system has to accept the
+/// name, and answer that there is no such file.
+pub const SHAKEN_ROOT: &str = "/nvl-shaken-project";
+
 /// The project `sources`, by path, such as `lua/demo/util.lua`, without what nothing reaches
 /// from its entry modules, `lua/<name>.lua` and `lua/<name>/init.lua`. What those modules
 /// return is for the project's users, so it stays without a use in the project. `libs` names
 /// the libraries of the hosts that it runs in.
 pub fn shake(sources: &BTreeMap<String, Vec<u8>>, libs: &[String]) -> Result<BTreeMap<String, Vec<u8>>> {
-    const ROOT: &str = "/<project>";
     with_deep_stack(|| {
-        let held = sources.iter().map(|(path, text)| (format!("{ROOT}/{path}"), Arc::from(&text[..])));
-        let libraries = Libraries::named(ROOT, libs, &Manifest::default())?;
-        let checker = Checker::new(ROOT.to_string(), libraries, Some(held.collect()));
+        let held = sources.iter().map(|(path, text)| (format!("{SHAKEN_ROOT}/{path}"), Arc::from(&text[..])));
+        let libraries = Libraries::named(SHAKEN_ROOT, libs, &Manifest::default())?;
+        let checker = Checker::new(SHAKEN_ROOT.to_string(), libraries, Some(held.collect()));
         let own = checker.check_own();
         let mut removed: HashMap<u32, HashSet<NodeId>> = HashMap::new();
         for reachable in checker.unreached(&own, true).0 {

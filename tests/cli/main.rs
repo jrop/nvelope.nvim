@@ -15,6 +15,7 @@ mod libs;
 mod lsp;
 mod lower;
 mod project_files;
+mod publish;
 mod require;
 mod test;
 mod types;

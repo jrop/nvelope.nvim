@@ -7,7 +7,7 @@ plugin manager for end users. Its command, `nvl`, scaffolds a plugin (`init`),
 vendors its dependencies under the plugin's own module name with a lock
 (`install`, `update`, `remove`), runs its build scripts (`build`) and its specs
 (`test`), bundles it
-(`bundle`), formats it (`fmt`), and checks its types and style (`check`, and `lsp`
+(`bundle`), commits what its users get to another branch (`publish`), formats it (`fmt`), and checks its types and style (`check`, and `lsp`
 in an editor).
 
 `nvl` is one Rust program with LuaJIT inside. It reads and writes Lua, but the only
@@ -24,7 +24,7 @@ nvelope supplies two kinds of modules:
   `build` exposes build mode, version, and commit, and `embed` inlines file contents. A
   project lists the ones it uses under `virtual` in `nvelope.json`, and `nvl install`
   writes real development implementations of those under `lua/<name>/vendor/nvl/`. Git
-  tracks them, so a fresh clone runs. Bundles and dependency installs evaluate them ahead
+  tracks them, so a fresh clone runs, except in a project that `nvl publish` releases. Bundles and dependency installs evaluate them ahead
   of time.
 - A **built-in module**, `nvl.*`, exists only while `nvl` runs the code, so it needs no
   file and no entry. `nvl.types` exists in a build script:
@@ -35,7 +35,8 @@ nvelope supplies two kinds of modules:
 
 A build script `x.build.lua` returns Lua source (a string) or data (a table),
 and `nvl build` writes it to `x.lua`. Outputs are committed, so a
-plain `git clone` works without `nvl`. `bundle` and `install` run `build` first.
+plain `git clone` works without `nvl`, unless the project has a `publish` key: then git
+holds nothing that `nvl` makes, and a release does. `bundle` and `install` run `build` first.
 
 ## Commands
 
@@ -118,6 +119,11 @@ Each module says at its top what it is for. This list says what is not in one fi
   record, and `bundle` refuses to run while one is there. `install --frozen` changes no
   tracked file. An override in `nvelope.local.json` never reaches the manifest or
   the lock.
+- **`src/publish.rs`** - `nvl publish`. It makes the commit with git's own objects and a
+  temporary index, so the working directory and its branch never change, and it moves every
+  reference in one transaction. It never pushes. The code that lowers a file is the one
+  that a build runs, and `nvl test --lower` (`src/test/lowered.rs`) uses it too: do not add
+  a second one.
 - **`lua/nvl/`** and **`src/builtin.rs`** - the built-in modules. They have the paths that
   `require` expects, so `nvl check` and the specs here read them as modules of this project.
   In any other project, the checker reads the copy inside `nvl`, unless the project has a

@@ -134,6 +134,61 @@ it('types a word', function()
 end)
 ```
 
+To test a source with syntax that an older Neovim cannot load, such as `a?.b ?? c`, add
+`--lower`. The specs then run on plain Lua, as [`nvl publish`](#publish-a-plugin-from-its-source-branch)
+ships it:
+
+```sh
+nvl test --neovim 0.10.4 --lower
+```
+
+## Publish a plugin from its source branch
+
+`nvl publish` keeps two kinds of branch apart. The branch `src` holds what you write, and
+`main` holds what users install: plain Lua, with the dependencies and the generated files.
+
+To move a plugin to this:
+
+1. Start the source branch from the current one: `git switch -c src`.
+2. Add `"publish": {}` to `nvelope.json`. When users install from another branch than
+   `main`, name it: `"publish": { "line": "master" }`.
+3. Run `nvl install`. It prints the commands that untrack `vendor/` and the generated
+   files. Run them, and add the generated files, such as `/lua/myplugin/types.lua`, to
+   `.gitignore`.
+4. Commit. In CI, run `nvl install --frozen` before the checks.
+
+After a clone or a pull, run `nvl install`, as you run `npm install` in a Node.js project.
+
+To release:
+
+```sh
+nvl publish v0.3.0 --dry-run    # show what would happen
+nvl publish v0.3.0
+git push origin main v0.3.0 src/v0.3.0
+```
+
+`publish` prints the last command for you, because it never pushes. Until you push, you can
+look at the result with `git show main`, and undo it with git. Fetch first when others
+publish too, because `publish` follows what git fetched last.
+
+To fix an old release, start from its source:
+
+```sh
+git switch -c src-0.2 src/v0.2.13
+# fix it, and commit
+nvl publish v0.2.14             # goes to the line v0.2, and main stays as it is
+```
+
+To let people try something before its release, name a line for it. Without a version it
+gets no tag:
+
+```sh
+nvl publish --line next
+```
+
+Keep `main` as the default branch on GitHub, because plugin managers install that one. Open
+pull requests against `src`. See [`publish`](reference.md#publish) for each rule.
+
 ## Bundle a plugin
 
 From the root of the plugin you want to bundle:
@@ -435,7 +490,8 @@ instead; see [When to choose a registry](explanation.md#when-to-choose-a-registr
 URL, such as `https://codeberg.org/owner/dep.nvim@v1.0.0`. Pass `--as <alias>`
 to choose a different file name, and `--force` to replace a file already in
 `vendor/` that nvelope did not write. Commit `vendor/`, `nvelope.json`,
-and `nvelope.lock.json` together.
+and `nvelope.lock.json` together. A project that uses `nvl publish` commits only the last
+two; see [Publish a plugin from its source branch](#publish-a-plugin-from-its-source-branch).
 
 ## Vendor a test runner as a dev dependency
 

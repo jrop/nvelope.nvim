@@ -43,7 +43,7 @@ fn nvl_folder() -> Result<files::TemporaryFolder> {
 }
 
 /// The shell. On Windows it comes with Git, which by default puts only `git` on PATH.
-fn shell() -> PathBuf {
+pub fn shell() -> PathBuf {
     let is_on_path = |name: &str| {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path).any(|dir| dir.join(name).is_file())

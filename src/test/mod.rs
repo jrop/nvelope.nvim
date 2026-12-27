@@ -3,6 +3,7 @@
 //! This program never runs a spec itself. A worker is the host that the project's code runs
 //! in, such as `nvim --clean -l`, or this program again. It loads one spec file, runs cases of
 //! it, and writes what happens to a file.
+mod lowered;
 mod report;
 mod worker;
 
@@ -10,6 +11,7 @@ use crate::glob::Glob;
 use crate::interpreter::{self, Interpreter};
 use crate::nvim::{self, Neovim};
 use crate::{Error, Result, bail, deps, files, literal};
+use lowered::Lowered;
 use report::Report;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -37,6 +39,8 @@ pub struct Options {
     /// The versions of Neovim to run on, in turn.
     pub neovim: Vec<String>,
     pub has_color: bool,
+    /// Whether to run the specs in a copy of the project in Lua 5.1.
+    pub lowers: bool,
 }
 
 /// How often to look for a worker that hangs, and for a signal to stop.
@@ -113,6 +117,7 @@ pub fn run(options: &Options) -> Result<u8> {
     let default = ["spec".to_string()];
     let paths = find(if options.paths.is_empty() { &default } else { &options.paths }, &options.exclude)?;
     deps::check_installed()?;
+    let _lowered = if options.lowers { Some(Lowered::enter()?) } else { None };
     let mut libs = interpreter::libs()?;
     if !options.neovim.is_empty() && !libs.iter().any(|lib| lib == "neovim") {
         libs.push("neovim".to_string());
@@ -175,6 +180,11 @@ fn run_on(options: &Options, paths: &[String], libs: &[String], neovim: Option<&
         }
     }
     report.summary();
+    if !options.lowers
+        && let Some(path) = lowered::refused(&report.messages())?
+    {
+        println!("{path} has syntax that this host cannot load. Run it as Lua 5.1 with: nvl test --lower");
+    }
     Ok(u8::from(report.has_failed()))
 }
 

@@ -377,6 +377,33 @@ pub fn virtual_modules(manifest: &Object, what: &str) -> Result<Vec<&'static str
     })
 }
 
+/// How `nvl publish` makes what the users of the project get.
+pub struct Publish {
+    /// The branch of the newest release, which plugin managers read.
+    pub line: String,
+    /// Globs of files that stay out of it.
+    pub exclude: Vec<String>,
+}
+
+/// The settings under `publish`. A project with this key keeps out of git what `nvl` makes.
+pub fn publish(manifest: &Object, what: &str) -> Result<Option<Publish>> {
+    let Some(value) = manifest.get("publish") else { return Ok(None) };
+    checked(what, |checker| {
+        let object = checker.object(Some(value), ".publish", "nvelope.Publish");
+        checker.exact(&object, ".publish", &["exclude", "line"]);
+        Some(Publish {
+            line: checker.optional_string(&object, ".publish", "line").unwrap_or(Publish::default().line),
+            exclude: checker.strings(&object, ".publish", "exclude").unwrap_or_default(),
+        })
+    })
+}
+
+impl Default for Publish {
+    fn default() -> Publish {
+        Publish { line: "main".to_string(), exclude: Vec::new() }
+    }
+}
+
 /// What a library says about its host that no type can say.
 #[derive(Default)]
 pub struct Lib {

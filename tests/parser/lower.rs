@@ -224,6 +224,35 @@ return table.concat(results, \",\")";
 }
 
 #[test]
+fn turns_a_chain_with_several_navs_and_its_default_into_one_closure() {
+    let wanted = "local a = 1; return (function(__nvl_value) if __nvl_value ~= nil then __nvl_value = __nvl_value.b end \
+        if __nvl_value ~= nil then __nvl_value = __nvl_value.c.d end \
+        if __nvl_value == nil then return (80) end return __nvl_value end)(a)";
+    assert_eq!(compile("local a = 1; return a?.b?.c.d ?? 80"), wanted);
+    let wanted = "return (function(__nvl_value) if __nvl_value == nil then return nil end __nvl_value = __nvl_value.b \
+        if __nvl_value == nil then return nil end return __nvl_value.c end)(a)";
+    assert_eq!(compile("return a?.b?.c"), wanted);
+    let source = "local t = { a = { b = { c = 1, no = false } }, f = function(...) return ... end }
+function t:m(...) return self, ... end
+local none, calls = nil, 0
+local function get(v) calls = calls + 1 return v end
+local out = {}
+local function add(...) for i = 1, select('#', ...) do out[#out + 1] = tostring((select(i, ...))) end end
+add(t?.a?.b?.c ?? 9, t?.a?.x?.c ?? 9, none?.a?.b?.c ?? 9, t.a?.b?.no ?? 9)
+add(get(t)?.a?.[get('b')]?.c ?? get(8), get(none)?.a?.[get('b')]?.c ?? get(8), calls)
+local function va(...) return t?.f?.(...) ?? select('#', ...), t?.x?.(...) ?? select('#', ...) end
+add(va(7, 8))
+add(t:m?.()?.a?.b?.c ?? 5, t:x?.()?.a ?? 5, t?.a?.b:x?.() ?? 5)
+add((t?.x?.y ?? none?.z ?? t?.a?.b).c)
+add(select('#', t?.f?.(1, 2)))
+local a, b = t?.f?.(1, 2) add(a, b)
+none?.f?.() t?.f?.()
+return table.concat(out, ' ')";
+    let wanted = "string 1 9 9 false 1 8 4 7 2 1 5 5 1 1 1 2";
+    assert_eq!(run(source), wanted);
+}
+
+#[test]
 fn reads_a_field_of_a_local_with_an_and() {
     let source = "local a = { b = { c = 1 } }; local c, d = a?.b.c; return c";
     let wanted = "local a = { b = { c = 1 } }; local c, d = ((a ~= nil or nil) and a.b.c); return c";

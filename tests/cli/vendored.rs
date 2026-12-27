@@ -4,7 +4,7 @@ use nvelope::bundle::sha256;
 use nvelope::files::all_files;
 
 /// A repository with a package whose entry requires one submodule, which returns `{}`.
-fn package(name: &str) -> Remote {
+pub fn package(name: &str) -> Remote {
     let remote = Remote::new();
     commit_package(&remote, name);
     remote
@@ -736,4 +736,88 @@ fn unlink_removes_the_override_and_restores_the_locked_files() {
 fn unlink_fails_on_an_alias_that_nothing_overrides() {
     let (project, _dep) = with_edited_dep();
     project.nvl(&["unlink", "dep"]).fails("nvelope.local.json does not override dep");
+}
+
+// ----------------------------------------------------------------------------
+// A project that `nvl publish` publishes
+// ----------------------------------------------------------------------------
+
+/// A project with a dependency, a virtual module, and a build script, and its clone.
+fn published() -> (Remote, Project, Remote) {
+    let dep = package("dep");
+    let source = Remote::of(Project::new(&[
+        ("nvelope.json", r#"{ "name": "myplug", "publish": {}, "virtual": ["build"] }"#),
+        (".gitignore", "/lua/myplug/data.lua\n"),
+        ("lua/myplug/init.lua", "return {}\n"),
+        ("lua/myplug/data.build.lua", "return { n = 1 }\n"),
+    ]));
+    source.0.install(&[&dep.at("v1.0.0"), "dep"]);
+    source.commit(&[], None);
+    let clone = Project::new(&[]);
+    git(&clone.root, &["clone", "-q", &source.url(), "."]);
+    (source, clone, dep)
+}
+
+#[test]
+fn leaves_every_file_that_nvl_makes_out_of_git_and_restores_them_under_a_frozen_install() {
+    let (source, clone, _dep) = published();
+    let tracked = git(&source.0.root, &["ls-files"]);
+    let own = [".gitignore", "lua/myplug/data.build.lua", "lua/myplug/init.lua", "nvelope.json", "nvelope.lock.json"];
+    assert_eq!(tracked.lines().collect::<Vec<_>>(), own);
+    clone.nvl(&["run", "x.lua"]).fails("cannot find x.lua");
+    clone.nvl(&["test", "lua"]).fails("no spec files matched");
+
+    clone.install(&["--frozen"]);
+    let code = "return { type(require('myplug.vendor.dep').util), require('myplug.data').n, \
+        require('myplug.vendor.nvl.build').version }";
+    assert_eq!(clone.lua(code), json!(["table", 1, "dev"]));
+    assert_eq!(git(&clone.root, &["status", "--porcelain"]), "");
+    assert_eq!(clone.nvl(&["install", "--frozen"]).ok(), "dependencies are up to date\n");
+}
+
+#[test]
+fn notices_vendored_files_that_are_older_than_the_lock() {
+    let (source, clone, dep) = published();
+    clone.write("spec/a_spec.lua", "return 1\n");
+    clone.nvl(&["test"]).fails("not installed: dep; run `nvl install`");
+    clone.install(&["--frozen"]);
+    dep.commit(&[("lua/dep/util.lua", "return { 2 }\n")], Some("v2.0.0"));
+    source.0.nvl(&["update"]).ok();
+    source.commit(&[], None);
+    git(&clone.root, &["pull", "-q"]);
+
+    clone.nvl(&["test"]).fails("older than the lock: dep; run `nvl install`");
+    contains(&clone.nvl(&["check"]).stderr, "nvl: warning: older than the lock: dep; run `nvl install`");
+    clone.install(&["--frozen"]);
+    assert_eq!(clone.nvl(&["check"]).stderr, "");
+    clone.nvl(&["test"]).ok();
+    assert_eq!(git(&clone.root, &["status", "--porcelain"]), "?? spec/");
+}
+
+#[test]
+fn says_how_to_untrack_the_made_files_of_a_project_that_starts_to_publish() {
+    let (project, _dep) = (with_dep(&package("dep")), ());
+    project.write("lua/myplug/data.build.lua", "return { n = 1 }\n");
+    project.install(&[]);
+    let source = Remote::of(project);
+    source.commit(&[], None);
+    let mut manifest = source.0.json("nvelope.json");
+    manifest["publish"] = json!({});
+    source.0.write("nvelope.json", &manifest.to_string());
+    let out = source.0.nvl(&["install"]).ok();
+    contains(&out, "untrack them with: git rm -r --cached --quiet lua/myplug/vendor\n");
+    contains(&out, "git rm --cached lua/myplug/data.lua");
+    source.0.write(".gitignore", "/lua/myplug/data.lua\n");
+    git(&source.0.root, &["rm", "-r", "--cached", "--quiet", "lua/myplug/vendor", "lua/myplug/data.lua"]);
+    assert_eq!(source.0.nvl(&["install"]).ok(), "dependencies are up to date\n");
+    assert!(!git(&source.0.root, &["ls-files"]).contains("vendor"));
+}
+
+#[test]
+fn builds_a_dependency_from_a_branch_that_leaves_every_made_file_out() {
+    let (source, _clone, _dep) = published();
+    source.commit(&[("lua/myplug/init.lua", "return { require('myplug.data').n, type(require 'myplug.vendor.dep') }\n")], None);
+    let user = Project::new(&[("nvelope.json", r#"{ "name": "app" }"#), ("lua/app/init.lua", "return {}\n")]);
+    user.install(&[&source.at("main"), "myplug"]);
+    assert_eq!(user.lua("return require 'app.vendor.myplug'"), json!([1, "table"]));
 }

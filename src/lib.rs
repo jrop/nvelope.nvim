@@ -16,6 +16,7 @@ pub mod number;
 pub mod nvim;
 pub mod parser;
 pub mod process;
+pub mod publish;
 pub mod registry;
 pub mod scaffold;
 pub mod scripts;

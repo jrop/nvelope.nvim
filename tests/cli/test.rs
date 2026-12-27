@@ -748,3 +748,52 @@ fn passes_the_specs_of_nvl_test_itself_in_neovim_and_in_plain_luajit() {
     }
     passes(&plain, &[]);
 }
+
+// ----------------------------------------------------------------------------
+// --lower
+// ----------------------------------------------------------------------------
+
+/// `const` and `??`, which only the newest LuaJIT loads.
+const NEW_SYNTAX: &str = "const M = {}\nfunction M.pick(v) return v ?? 'none' end\nreturn M\n";
+
+#[test]
+fn runs_the_specs_on_a_copy_of_the_project_in_lua_5_1() {
+    let project = project(&[
+        ("lua/my/init.lua", NEW_SYNTAX),
+        ("lua/my/data.txt", "data"),
+        ("spec/.data/hidden.txt", "hidden"),
+        ("spec/broken.lua", "local = 1\n"),
+        ("spec/a_spec.lua", "it('a', function()
+  const text = assert(io.open('lua/my/init.lua')):read '*a'
+  assert.equal(text:match 'const', nil)
+  assert.equal(assert(io.open 'lua/my/data.txt'):read '*a', 'data')
+  assert.matches(assert(io.open 'spec/.data/hidden.txt'):read '*a', 'hidden')
+  assert.equal(require('my').pick(), 'none')
+  assert(io.open('left-behind', 'w')):close()
+end)
+it('b', function() require('my').pick(nil + 1) end)
+"),
+    ]);
+    let out = fails(&project, &["--lower"]);
+    contains(&out, "✓ a");
+    contains(&out, "spec/a_spec.lua:15:");
+    assert!(!project.has("left-behind"));
+    assert_eq!(project.read("lua/my/init.lua"), NEW_SYNTAX);
+}
+
+#[test]
+fn refuses_to_lower_a_module_that_lua_5_1_cannot_express() {
+    let project = project(&[("lua/my/init.lua", "::a:: goto a\n"), ("spec/a_spec.lua", "it('a', function() end)\n")]);
+    project.nvl(&["test", "--lower"]).fails("lua/my/init.lua: cannot compile: 1:1: Lua 5.1 has no labels");
+}
+
+#[test]
+#[cfg(unix)]
+fn says_how_to_run_syntax_that_the_host_cannot_load() {
+    if Command::new("lua5.1").arg("-v").output().is_err() {
+        return;
+    }
+    let project = project(&[("lua/my/init.lua", NEW_SYNTAX), ("spec/a_spec.lua", "it('a', function() require 'my' end)\n")]);
+    contains(&fails(&project, &["--host", "lua5.1"]), "lua/my/init.lua has syntax that this host cannot load");
+    passes(&project, &["--host", "lua5.1", "--lower"]);
+}

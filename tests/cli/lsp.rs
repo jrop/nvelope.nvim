@@ -88,7 +88,10 @@ fn edited(text: &str, edits: &Json) -> String {
 impl Client {
     /// Opens the file `INIT` of a project that runs in Neovim.
     fn open(files: &[(&str, &str)]) -> Client {
-        let project = Project::neovim(files);
+        Client::open_project(Project::neovim(files))
+    }
+
+    fn open_project(project: Project) -> Client {
         let mut command = nvl_command(&["lsp"]);
         command.env("XDG_CACHE_HOME", project.beside("cache"));
         let mut server = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -1785,4 +1788,19 @@ fn shows_what_a_tag_means() {
     assert_eq!(client.hover("--- @nodis|card"), Some(wanted.clone()));
     assert_eq!(client.hover("--- |@nodiscard"), Some(wanted));
     contains(&client.hover("--- @pa|ram mode demo.Mode").unwrap(), "@param <name>[?] <type>");
+}
+
+#[test]
+fn warns_about_a_dependency_that_is_not_installed() {
+    let project = Project::neovim(&[(INIT, "return {}\n")]);
+    project.write("nvelope.json", r#"{ "name": "myplug", "dependencies": { "dep": "me/dep.nvim@v1" } }"#);
+    let mut client = Client::open_project(project);
+    let deadline = Instant::now() + TIMEOUT;
+    let shown = loop {
+        let message = client.receive(deadline, "the warning");
+        if message["method"] == "window/showMessage" {
+            break message["params"].clone();
+        }
+    };
+    assert_eq!(shown, json!({ "type": 2, "message": "nvl: not installed: dep; run `nvl install`" }));
 }

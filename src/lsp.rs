@@ -4,12 +4,13 @@
 use crate::check::{Checker, Completion, CompletionKind, Finding, Origin, SignatureHelp, Symbol, SymbolKind, TypedToken};
 use crate::types::syntax::TokenType;
 use crate::parser::pretty;
-use crate::{Error, Result, files, nvim};
+use crate::{Error, Result, deps, files, nvim};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::ops::Range;
+use std::path::Path;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -487,7 +488,15 @@ impl Server {
 
     fn react(&mut self, method: &str, params: Value) -> Result<()> {
         match method {
-            "initialized" | "textDocument/didSave" => self.check_project(),
+            "initialized" => {
+                // A check of the project reports a manifest or a lock that it cannot read.
+                if let Ok(Some(problem)) = deps::install_problem(Some(Path::new(&self.root))) {
+                    const WARNING: u8 = 2;
+                    notify("window/showMessage", json!({ "type": WARNING, "message": format!("nvl: {problem}") }));
+                }
+                self.check_project()
+            }
+            "textDocument/didSave" => self.check_project(),
             "textDocument/didOpen" => {
                 let params: DocumentParams = read_params(params)?;
                 if let Some((path, text)) = self.path_of(&params.text_document).zip(params.text_document.text) {

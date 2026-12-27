@@ -42,6 +42,11 @@ the Lua source or data it returns to `<module>.lua`. A bundle folds each read
 of such data into a literal. See
 [Generate a module with a build script](docs/how-to.md#generate-a-module-with-a-build-script).
 
+`nvl publish v0.3.0` commits what your users get to its own branch: plain Lua that every
+Neovim loads, with the vendored and generated files in it. So your source branch holds only
+what you write, and can use LuaJIT's newest syntax. See
+[Publish a plugin from its source branch](docs/how-to.md#publish-a-plugin-from-its-source-branch).
+
 `nvl nvim` installs exact Neovim releases and nightly, each checked against
 its published sha256, and runs them. See
 [Run a specific Neovim version](docs/how-to.md#run-a-specific-neovim-version).

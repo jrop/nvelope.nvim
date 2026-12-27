@@ -210,14 +210,14 @@ fn canonical_url(url: &str) -> String {
 /// Each replacement, by the canonical URL of the repository that it replaces.
 type Overrides = HashMap<String, Dependency>;
 
-fn read_local_manifest() -> Result<Manifest> {
-    let content = files::read(Path::new(LOCAL_MANIFEST))?;
+fn read_local_manifest(dir: Option<&Path>) -> Result<Manifest> {
+    let content = files::read(&in_project(dir, LOCAL_MANIFEST))?;
     let value = content.map(|content| decode(&content, LOCAL_MANIFEST)).transpose()?;
     Manifest::read(&value.unwrap_or(json!({})), LOCAL_MANIFEST)
 }
 
-fn read_overrides(manifest: &Manifest) -> Result<Overrides> {
-    let local = read_local_manifest()?;
+fn read_overrides(manifest: &Manifest, dir: Option<&Path>) -> Result<Overrides> {
+    let local = read_local_manifest(dir)?;
     let name = local.name.iter().map(|_| "name");
     if let Some(key) = name.chain(local.other.keys().map(|key| &**key)).next() {
         bail!("{LOCAL_MANIFEST} sets {key}; it may set only dependencies and dev_dependencies");
@@ -462,9 +462,14 @@ struct Project {
 impl Project {
     /// A project with neither file is valid: `install` makes both.
     fn load() -> Result<Project> {
-        let manifest = read_manifest(None)?;
+        Project::load_from(None)
+    }
+
+    /// The project in `dir`. Its methods are for the working directory.
+    fn load_from(dir: Option<&Path>) -> Result<Project> {
+        let manifest = read_manifest(dir)?;
         let (mut lock, mut is_conflicted) = (Lock::default(), false);
-        if let Some(content) = files::read(Path::new(LOCK))? {
+        if let Some(content) = files::read(&in_project(dir, LOCK))? {
             let (ours, theirs) = conflict_sides(content);
             lock = Lock::read(&ours, LOCK)?;
             is_conflicted = theirs.is_some();
@@ -479,7 +484,7 @@ impl Project {
                 }
             }
         }
-        let overrides = read_overrides(&manifest)?;
+        let overrides = read_overrides(&manifest, dir)?;
         Ok(Project { manifest, lock, is_conflicted, overrides })
     }
 
@@ -488,17 +493,28 @@ impl Project {
         module_name(&self.manifest, None)
     }
 
+    /// Whether `nvl publish` makes what users get. Then git needs none of the files in
+    /// `vendor/`, and ignores them all.
+    fn is_published(&self) -> Result<bool> {
+        Ok(manifest::publish(&self.manifest.other, MANIFEST)?.is_some())
+    }
+
     /// The development files of the virtual modules that the manifest lists, by path.
     fn dev_files(&self) -> Result<BTreeMap<String, (&'static str, String)>> {
         let kinds = manifest::virtual_modules(&self.manifest.other, MANIFEST)?;
         Ok(virtual_module::dev_files(&self.name()?, &kinds))
     }
 
-    /// The list of the files that git ignores. Dev dependencies are only for developing the
-    /// project, and `install` restores them in a fresh clone. The virtual modules stay out
-    /// of the list: the source requires them at run time, so a fresh clone needs them. The
-    /// list is in `vendor/`, so it never touches the project's own ignores.
+    /// The list of the files that git ignores: everything in a project that `nvl publish`
+    /// publishes, and else the dev dependencies, which `install` restores in a fresh clone.
+    /// There, the virtual modules stay out of the list: the source requires them at run time,
+    /// and users run the source. The list is in `vendor/`, so it never touches the project's
+    /// own ignores.
     fn gitignore(&self) -> Result<String> {
+        if self.is_published()? {
+            let about = "# Written by `nvl install`, which restores these files. `nvl publish` ships them.";
+            return Ok(format!("{about}\n*\n"));
+        }
         let name = self.name()?;
         let mut out = "# Written by `nvl install`: the files only development uses.\n".to_string();
         for path in dev_only(&name, &self.manifest, &self.lock) {
@@ -587,6 +603,21 @@ impl Project {
         Ok(kinds)
     }
 
+    /// The files of a dependency that an override affects.
+    fn overridden_contents(
+        &self,
+        alias: &str,
+        dependency: &Dependency,
+        entry: Option<&LockEntry>,
+    ) -> Result<Option<Contents>> {
+        let built = match (self.replacement(&dependency.url()), entry) {
+            (Some(replacement), _) => build_override(replacement, alias, &self.overrides)?,
+            (None, Some(entry)) => build_commit(dependency, &entry.commit, alias, &self.overrides)?,
+            (None, None) => return Ok(None),
+        };
+        Ok(Some(vendored_layout(&self.name()?, &built)))
+    }
+
     /// Makes the rest of the project fit the changed manifest and lock. Returns the aliases
     /// that overrides rebuilt, and the kinds of the restored virtual modules.
     fn finish_change(&mut self) -> Result<(Vec<String>, Vec<&'static str>)> {
@@ -596,12 +627,7 @@ impl Project {
             if !self.is_affected_by_override(dependency, entry) {
                 continue;
             }
-            let built = match (self.replacement(&dependency.url()), entry) {
-                (Some(replacement), _) => build_override(replacement, &alias, &self.overrides)?,
-                (None, Some(entry)) => build_commit(dependency, &entry.commit, &alias, &self.overrides)?,
-                (None, None) => continue,
-            };
-            let contents = vendored_layout(&self.name()?, &built);
+            let Some(contents) = self.overridden_contents(&alias, dependency, entry)? else { continue };
             write_all(&contents)?;
             written.extend(contents.into_keys());
             aliases.push(alias);
@@ -697,7 +723,7 @@ pub fn remove(alias: &str) -> Result<()> {
 /// Overrides `alias` with `spec`, i.e. `repo[@ref]`, in `nvelope.local.json`, then syncs.
 pub fn override_with(alias: &str, spec: &str) -> Result<Vec<String>> {
     let Some(section) = read_manifest(None)?.section_of(alias) else { bail!("{alias} is not a dependency") };
-    let mut local = read_local_manifest()?;
+    let mut local = read_local_manifest(None)?;
     local.section_mut(section).insert(alias.to_string(), Dependency::parse(spec));
     write_local_manifest(&local)?;
     sync(SyncOptions::default())
@@ -705,7 +731,7 @@ pub fn override_with(alias: &str, spec: &str) -> Result<Vec<String>> {
 
 /// Removes the override of `alias` from `nvelope.local.json`, then syncs.
 pub fn remove_override(alias: &str) -> Result<Vec<String>> {
-    let mut local = read_local_manifest()?;
+    let mut local = read_local_manifest(None)?;
     if local.section_of(alias).is_none() {
         bail!("{LOCAL_MANIFEST} does not override {alias}");
     }
@@ -737,19 +763,91 @@ pub fn write_dev_files() -> Result<Vec<&'static str>> {
     Project::load()?.write_dev_files()
 }
 
-/// Fails when a dependency of the manifest has no vendored file.
-pub fn check_installed() -> Result<()> {
-    let project = Project::load()?;
-    let mut missing = Vec::new();
-    for alias in project.manifest.all().into_keys() {
-        if !project.is_vendored(&alias)? {
+/// What is wrong with `vendor/` in the project in `root`, or nothing when it holds each file
+/// that the lock records. A file keeps its path only as long as the commit of its dependency,
+/// so this finds a copy that is older than the lock without a look into it.
+pub fn install_problem(root: Option<&Path>) -> Result<Option<String>> {
+    let project = Project::load_from(root)?;
+    let all = project.manifest.all();
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let name = module_name(&project.manifest, root)?;
+    let exists = |path: &str| in_project(root, path).exists();
+    let (mut missing, mut stale) = (Vec::new(), Vec::new());
+    for (alias, dependency) in all {
+        let entry = project.lock.0.get(&alias);
+        let mut files = entry.and_then(|entry| entry.files.as_ref()).into_iter().flat_map(|files| files.keys());
+        if !exists(&vendored_path(&name, &alias)) {
             missing.push(alias);
+        } else if !project.is_affected_by_override(dependency, entry) && !files.all(|path| exists(path)) {
+            stale.push(alias);
         }
     }
-    if !missing.is_empty() {
-        bail!("not installed: {}; run `nvl install`", missing.join(", "));
+    let problems: Vec<String> = [("not installed", missing), ("older than the lock", stale)]
+        .into_iter()
+        .filter(|(_, aliases)| !aliases.is_empty())
+        .map(|(problem, aliases)| format!("{problem}: {}", aliases.join(", ")))
+        .collect();
+    Ok((!problems.is_empty()).then(|| format!("{}; run `nvl install`", problems.join("; "))))
+}
+
+/// Fails when `vendor/` lacks a file that the project's code needs.
+pub fn check_installed() -> Result<()> {
+    match install_problem(None)? {
+        Some(problem) => bail!("{problem}"),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// What `nvl publish` ships of `vendor/`.
+pub struct Shipped {
+    pub files: BTreeMap<String, Vec<u8>>,
+    /// The aliases whose files come from an override in `nvelope.local.json`.
+    pub overridden: Vec<String>,
+}
+
+/// The files of the runtime dependencies and of the virtual modules, whose `build` tells
+/// `revision`. Fails when `vendor/` holds other files than the project asks for, because the
+/// project was then tested with those.
+pub fn shipped(revision: &git::Revision) -> Result<Shipped> {
+    const STALE: &str = "vendor/ does not match nvelope.json and its lock; run `nvl install`";
+    let project = Project::load()?;
+    if project.is_conflicted {
+        bail!("{LOCK} has merge conflicts; run `nvl install`");
+    }
+    if !plan_sync(&project)?.is_empty() {
+        bail!("{STALE}");
+    }
+    let (mut files, mut overridden) = (BTreeMap::new(), Vec::new());
+    for (alias, dependency) in &project.manifest.dependencies {
+        let entry = project.lock.0.get(alias);
+        if project.is_affected_by_override(dependency, entry) {
+            let contents = project.overridden_contents(alias, dependency, entry)?.unwrap_or_default();
+            for (path, content) in &contents {
+                if files::read(Path::new(path))?.as_ref() != Some(content) {
+                    bail!("{STALE}");
+                }
+            }
+            files.extend(contents);
+            overridden.push(alias.clone());
+            continue;
+        }
+        for path in project.lock.files(std::iter::once(alias)) {
+            files.extend(files::read(Path::new(path))?.map(|content| (path.clone(), content)));
+        }
+    }
+    for (path, (kind, source)) in project.dev_files()? {
+        let is_build = kind == "build";
+        files.insert(path, if is_build { virtual_module::build_source_at(revision) } else { source.into_bytes() });
+    }
+    Ok(Shipped { files, overridden })
+}
+
+/// The settings of `nvl publish`, and the folder that it fills with `shipped`.
+pub fn publish_settings() -> Result<(manifest::Publish, String)> {
+    let project = Project::load()?;
+    Ok((manifest::publish(&project.manifest.other, MANIFEST)?.unwrap_or_default(), vendor_dir(&project.name()?)))
 }
 
 fn short(commit: &str) -> &str {
@@ -935,7 +1033,8 @@ fn plan_sync(project: &Project) -> Result<Vec<(Action, String)>> {
 
 /// Fails when a sync would change a file that git tracks. The files of a dev dependency are
 /// git-ignored, so a fresh clone restores them. A file that it shares is also another
-/// dependency's, which then fails the check.
+/// dependency's, which then fails the check. In a published project, git ignores all of
+/// `vendor/`.
 fn check_frozen(project: &Project, plan: &[(Action, String)]) -> Result<()> {
     let overridden = project.overridden();
     if !overridden.is_empty() {
@@ -945,21 +1044,32 @@ fn check_frozen(project: &Project, plan: &[(Action, String)]) -> Result<()> {
     if project.is_conflicted {
         would.push(format!("would rewrite {LOCK}, which has merge conflicts"));
     }
+    let is_published = project.is_published()?;
     for (action, alias) in plan {
-        if *action != Action::Restore || !project.manifest.dev_dependencies.contains_key(alias) {
+        let is_ignored = is_published || project.manifest.dev_dependencies.contains_key(alias);
+        if *action != Action::Restore || !is_ignored {
             would.push(format!("would {} {alias}", action.verb()));
         }
     }
-    would.extend(project.strays(&BTreeSet::new())?.iter().map(|path| format!("would delete {path}")));
-    would.extend(project.stale_dev_files()?.iter().map(|(path, ..)| format!("would rewrite {path}")));
-    let ignores = gitignore_path(&project.name()?);
-    if files::read(Path::new(&ignores))?.as_deref() != Some(project.gitignore()?.as_bytes()) {
-        would.push(format!("would rewrite {ignores}"));
+    if !is_published {
+        would.extend(project.strays(&BTreeSet::new())?.iter().map(|path| format!("would delete {path}")));
+        would.extend(project.stale_dev_files()?.iter().map(|(path, ..)| format!("would rewrite {path}")));
+        let ignores = gitignore_path(&project.name()?);
+        if files::read(Path::new(&ignores))?.as_deref() != Some(project.gitignore()?.as_bytes()) {
+            would.push(format!("would rewrite {ignores}"));
+        }
     }
     if !would.is_empty() {
         bail!("install --frozen: {}", would.join(", "));
     }
     Ok(())
+}
+
+/// The outputs of build scripts that git tracks or would add.
+fn unignored_outputs() -> Result<impl Iterator<Item = String>> {
+    let outputs = build::output_paths(Path::new("."))?;
+    let ignored = git::ignored(&outputs);
+    Ok(outputs.into_iter().filter(move |path| ignored.as_ref().is_some_and(|ignored| !ignored.contains(path))))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1028,13 +1138,22 @@ pub fn sync(options: SyncOptions) -> Result<Vec<String>> {
     changes.extend(build::run(Path::new("."), Path::new("."), options.is_frozen)?);
     let name = project.name()?;
     let dir = vendor_dir(&name);
-    let tracked = git::tracked_ignored(&dir).len();
+    let (tracked, is_published) = (git::tracked_ignored(&dir).len(), project.is_published()?);
     if tracked > 0 {
+        let add = if is_published { String::new() } else { format!(" && git add {dir}") };
         changes.push(format!(
             "git tracks {tracked} files that {} ignores; untrack them with: \
-             git rm -r --cached --quiet {dir} && git add {dir}",
+             git rm -r --cached --quiet {dir}{add}",
             gitignore_path(&name)
         ));
+    }
+    if is_published {
+        changes.extend(unignored_outputs()?.map(|path| {
+            format!(
+                "nvl publish builds {path}, so git does not need it: add it to .gitignore, \
+                 and untrack it with: git rm --cached {path}"
+            )
+        }));
     }
     Ok(changes)
 }

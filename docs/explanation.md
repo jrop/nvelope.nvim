@@ -573,6 +573,40 @@ types of the built-in modules, and reports a use of one anywhere else.
 The checkers use the LuaCATS words, such as `t.optional` and `t.union`, so a
 reader of the bundle recognizes each annotation in its checker.
 
+## Why a release is a branch
+
+A plugin manager for Neovim installs a git repository, and runs no build. So what git holds
+has to work as it is: plain Lua that every Neovim loads, with the dependencies in it. What
+an author writes can be different. It can use new syntax, and it needs no copy of a
+library.
+
+One branch cannot hold both without generated files beside the source, where a reader finds
+each function twice and an edit can land in the wrong one. A package registry, such as npm,
+keeps the two apart, but Neovim has none. `nvl publish` uses git as that registry: a line is
+a branch where each commit is a whole release. Plugin managers need to know nothing new,
+and `git diff v0.2.0 v0.3.0` shows exactly what changed for users.
+
+### Why a release takes the working directory
+
+A release ships the files as they are, also with uncommitted changes. The alternative is a
+clean build of a commit in another folder. It is easier to repeat, but it ships something
+that nobody ran. The commit of a release names its source and says when that had
+uncommitted changes, so nobody has to guess.
+
+### Why a release never merges
+
+Each release holds every file, so it needs nothing from the one before it. A fix of an old
+version therefore gets a line of its own from the old release, and no conflict is possible.
+The version decides the line, because the two always go together: the newest version is what
+new users should get, and a lower one is a fix.
+
+### Why specs run on the source by default
+
+The newest Neovim loads the new syntax itself. So while you write, nothing needs a build,
+and an error names the line that you wrote. `nvl test --lower` runs what users get, which
+is what the test on older versions is for. It makes a copy on disk, and does not change how
+one process loads modules, because a spec can start another Neovim that loads them too.
+
 ## Why build scripts write files beside the source
 
 A module that is computed, such as a table derived from a schema, is
@@ -581,10 +615,10 @@ otherwise written by hand or by a script that each project wires up itself.
 writes `x.lua`. The output is a plain module, so development, the editor, and
 the bundler all read it as they read any other module.
 
-The output is committed, because most plugin managers install a
-plugin with a plain `git clone`. A clone without the output would fail at the
-`require` that loads it. The cost is that a generated file shows up in
-diffs, and `build --check` keeps it current.
+Most plugin managers install a plugin with a plain `git clone`, and a clone without the
+output would fail at the `require` that loads it. So the output is committed, unless
+`nvl publish` makes the release, which then holds it. The cost of a committed output is
+that it shows up in diffs, and `build --check` keeps it current.
 
 A script that returns a table returns data, which the bundle can fold. An
 example is `limits.max`, read from a data module: the bundle replaces the

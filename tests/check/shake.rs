@@ -1,6 +1,6 @@
 //! What `shake` leaves of a project.
 use crate::text;
-use nvelope::check::shake;
+use nvelope::check::{SHAKEN_ROOT, shake};
 use std::collections::BTreeMap;
 
 const USES_NOTHING: &str = "local util = require 'demo.util'\nreturn {}\n";
@@ -15,6 +15,12 @@ fn leaves(util: &str, entry: &str, want: &str) {
 
 fn keeps(util: &str) {
     leaves(util, USES_NOTHING, util);
+}
+
+/// Windows gives another error than "not found" for a path that holds one of these.
+#[test]
+fn has_a_root_that_every_system_accepts_as_a_path() {
+    assert!(!SHAKEN_ROOT.contains(['<', '>', ':', '"', '|', '?', '*', '\\']), "{SHAKEN_ROOT}");
 }
 
 #[test]

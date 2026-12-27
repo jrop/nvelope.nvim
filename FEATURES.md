@@ -26,6 +26,17 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   copy, on disk and in memory (consumers: minimap.nvim, startup.nvim, and
   tuis.nvim, which get canvas.nvim or img.nvim by more than one way).
 
+### Releases
+
+- An author keeps only what they write on one branch, and users install plain Lua with every
+  dependency and generated file from another (owner: jrop, 2026-12-27, consumers: the sibling
+  plugins once they move to it).
+- An author releases a fix of an old version without a change to what the newest users get,
+  and lets people try a version before its release (owner: jrop, 2026-12-27, consumers: the
+  same).
+- An author sees what a release changes, and writes its message, before anything happens, and
+  sends it to others in a step of its own (owner: jrop, 2026-12-27, consumer: jrop).
+
 ### Bundles
 
 - A plugin or a library becomes one Lua file, which returns one module or a
@@ -111,6 +122,9 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - An author runs a project's specs without another library, in the host that the project
   names or in plain LuaJIT, and picks them by path or by name (owner: jrop, 2026-12-27,
   consumers: the sibling plugins once they leave test.nvim, and nvelope).
+- An author runs the specs on the code that users get, on a Neovim that cannot load the
+  source (owner: jrop, 2026-12-27, consumers: the sibling plugins once their source uses
+  newer syntax than Neovim 0.10 to 0.12 load).
 - A spec drives a second Neovim as a person would, with keys and a screen, when the
   project runs in Neovim (owner: jrop, 2026-12-27, consumers: morph.nvim and the other
   sibling plugins with a user interface).
@@ -130,8 +144,12 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 
 - A project gets a file of nvelope's own only when it asks for the module in it (owner:
   jrop, 2026-12-27. All 13 sibling plugins tracked two such files, and none used them).
-- A clone of a plugin works before anyone runs nvelope (hard constraint: a
-  Neovim package manager copies the repository and runs no build).
+- A clone of the branch that users install works before anyone runs nvelope (hard constraint:
+  a Neovim package manager copies the repository and runs no build).
+- A release changes no file and no branch that the author works on, and it happens as a whole
+  or not at all (a release that stops halfway leaves a tag that has to be found and deleted).
+- A release says which source it was made from, and whether that had uncommitted changes
+  (without this, nobody can start a fix from the code that users have).
 - What nvelope writes loads in every Neovim build (hard constraint: a build
   without LuaJIT has only Lua 5.1).
 - What nvelope writes runs without Neovim (owner: jrop, 2026-12-27. nvelope is to
@@ -165,6 +183,8 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 
 - A moved tag or a branch with new commits never changes what a project
   installs (git lets anyone who can push move a tag).
+- Specs do not run on a copy of a dependency that is older than the record (once git ignores
+  the copies, a pull changes only the record, and errors would point at the wrong code).
 - In CI, an install fails instead of a change to a file that git tracks
   (without this, CI passes on files that differ from what was committed).
 - An upgrade of nvelope never makes an old record unusable, although it can

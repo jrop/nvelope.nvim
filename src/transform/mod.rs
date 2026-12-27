@@ -169,15 +169,20 @@ fn check_syntax(tree: &Tree, path: &str) -> Result<()> {
     bail!("syntax error in {path}: {path}:{}:{}: {message}", error.span.line, error.span.column)
 }
 
+/// The tree of the module in Lua 5.1.
+pub fn lowered(source: &[u8], path: &str) -> Result<Tree> {
+    let tree = parse(source);
+    check_syntax(&tree, path)?;
+    lower(tree).map_err(|error| {
+        let message = String::from_utf8_lossy(&error.message).into_owned();
+        Error(format!("{path}: cannot compile: {}:{}: {message}", error.span.line, error.span.column))
+    })
+}
+
 /// The text of the module, and the ids of the modules that it loads. The modules are
 /// linked after every pass, so a `require` in a removed branch is never linked.
 pub fn run(source: &[u8], path: &str, build: &Build) -> Result<(LinkedText, BTreeSet<String>)> {
-    let tree = parse(source);
-    check_syntax(&tree, path)?;
-    let mut tree = lower(tree).map_err(|error| {
-        let message = String::from_utf8_lossy(&error.message).into_owned();
-        Error(format!("{path}: cannot compile: {}:{}: {message}", error.span.line, error.span.column))
-    })?;
+    let mut tree = lowered(source, path)?;
     for pass in PASSES {
         let module = module(&tree, path, build);
         let replacements = pass(&module)?;

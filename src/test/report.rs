@@ -40,6 +40,11 @@ impl Report {
         !self.failures.is_empty()
     }
 
+    /// What each failure says.
+    pub fn messages(&self) -> Vec<&str> {
+        self.failures.iter().map(|failure| &*failure.message).collect()
+    }
+
     fn paint(&self, style: &str, text: &str) -> String {
         if self.has_color { format!("\x1b[{style}m{text}\x1b[0m") } else { text.to_string() }
     }

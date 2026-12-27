@@ -4,7 +4,7 @@
 use crate::literal::{self, Fields, Key, Value};
 use crate::parser::pretty;
 use crate::types::code;
-use crate::{Error, Result, bail, builtin, files, in_parallel, manifest};
+use crate::{Error, Result, bail, builtin, files, git, in_parallel, manifest};
 use mlua::Lua;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -159,16 +159,33 @@ fn libs_of(project: &Path) -> Result<Vec<String>> {
     }
 }
 
-/// Each output of a build script under `dir` that differs from its file, by path below
-/// `dir`. The code runs where the libraries of `project` are.
-fn plan(dir: &Path, project: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
-    let libs = libs_of(project)?;
+fn scripts(dir: &Path) -> Result<Vec<String>> {
     let mut scripts = files::own_lua(dir)?;
     scripts.retain(|path| path.ends_with(".build.lua"));
+    Ok(scripts)
+}
+
+fn output_path(script: &str) -> String {
+    script.replace(".build.lua", ".lua")
+}
+
+/// The path of each output below `dir`.
+pub fn output_paths(dir: &Path) -> Result<Vec<String>> {
+    Ok(scripts(dir)?.iter().map(|script| output_path(script)).collect())
+}
+
+/// What each build script under `dir` gives now, by the path of its output below `dir`. The
+/// code runs where the libraries of `project` are.
+pub fn outputs(dir: &Path, project: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let (libs, scripts) = (libs_of(project)?, scripts(dir)?);
     let outputs = in_parallel(&scripts, |script| output_of(dir, script, &libs))?;
+    Ok(scripts.iter().map(|script| output_path(script)).zip(outputs).collect())
+}
+
+/// Each output that differs from its file.
+fn plan(dir: &Path, project: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut changed = BTreeMap::new();
-    for (script, content) in scripts.iter().zip(outputs) {
-        let output = script.replace(".build.lua", ".lua");
+    for (output, content) in outputs(dir, project)? {
         if files::read(&dir.join(&output))?.as_ref() != Some(&content) {
             changed.insert(output, content);
         }
@@ -177,13 +194,17 @@ fn plan(dir: &Path, project: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
 }
 
 /// Runs every build script under `dir`, writes what changed, and returns one line per
-/// file. When `frozen`, a change is an error instead. The code runs where the libraries of
+/// file. When `frozen`, a change of a file that git does not ignore is an error. The code runs where the libraries of
 /// `project` are, which is `dir` or the project that vendors it.
 pub fn run(dir: &Path, project: &Path, frozen: bool) -> Result<Vec<String>> {
     let changed = plan(dir, project)?;
-    if frozen && !changed.is_empty() {
-        let outputs: Vec<String> = changed.into_keys().collect();
-        bail!("install --frozen: would write {}", outputs.join(", would write "));
+    if frozen {
+        let mut outputs: Vec<String> = changed.keys().cloned().collect();
+        let ignored = git::ignored(&outputs).unwrap_or_default();
+        outputs.retain(|output| !ignored.contains(output));
+        if !outputs.is_empty() {
+            bail!("install --frozen: would write {}", outputs.join(", would write "));
+        }
     }
     let mut lines = Vec::new();
     for (output, content) in changed {

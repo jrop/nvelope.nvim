@@ -3,7 +3,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, Parser, Subcommand};
 use nvelope::bundle::{self, DEFAULT_ROOT, Settings};
 use nvelope::manifest::Section;
-use nvelope::{Error, RELEASE, Result, VERSION, bail, build, check, deps, fmt, interpreter, lsp, nvim, scaffold, scripts, self_update, test};
+use nvelope::{Error, RELEASE, Result, VERSION, bail, build, check, deps, fmt, interpreter, lsp, nvim, publish, scaffold, scripts, self_update, test};
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read, Write};
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -43,6 +43,7 @@ enum Command {
     Init(Init),
     Build(Build),
     Bundle(Bundle),
+    Publish(Publish),
     Install(Install),
     Remove(Remove),
     Link(Link),
@@ -251,6 +252,57 @@ impl Bundle {
             package,
         })?;
         Ok(format!("bundled {} modules into {} ({shape})", bundled.modules, bundled.out).into())
+    }
+}
+
+/// Commit what users get, as plain Lua, on another branch
+///
+/// Builds what the users of the project get from the files that git tracks, as they are
+/// now, and commits it to a line, i.e. a branch that holds only such commits:
+///   - each Lua file as Lua 5.1, which every Neovim loads
+///   - the outputs of the build scripts, and the files that `install` vendors
+///   - no spec/, *.build.lua, hidden files, or dev dependencies, and nothing that
+///     "publish": { "exclude": [<glob>] } in nvelope.json names
+///
+/// The newest <version> goes to the line main, or to the one that
+/// "publish": { "line": "master" } names. An older one, such as v0.2.14 after v0.3.0,
+/// goes to the line v0.2, which starts at the release before it. The commit gets the
+/// tag <version>, and its source gets the tag src/<version>.
+///
+/// It shows the plan, asks, and opens your editor on the message. It changes no file
+/// and does not switch branches. It does not push: it prints the command that does.
+#[derive(Args)]
+#[command(
+    override_usage = "nvl publish [<version>] [options]",
+    after_help = "Examples:
+  nvl publish v0.3.0
+  nvl publish v0.3.0 --dry-run
+  nvl publish v1.0.0-beta.1 --line next
+  nvl publish --line next",
+    verbatim_doc_comment
+)]
+struct Publish {
+    #[arg(hide = true)]
+    version: Option<String>,
+
+    /// Commit to this branch. A pre-release needs it, and so does a preview without a
+    /// <version>, which gets no tag
+    #[arg(long, value_name = "branch")]
+    line: Option<String>,
+
+    /// Show the plan, and publish nothing
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Skip the question and the editor
+    #[arg(short, long)]
+    yes: bool,
+}
+
+impl Publish {
+    fn run(self) -> Result<Output> {
+        let Publish { version, line, dry_run: is_dry_run, yes: is_confirmed } = self;
+        publish::run(&publish::Options { version, line, is_dry_run, is_confirmed }).map(Output::from)
     }
 }
 
@@ -495,6 +547,9 @@ struct Check {
 
 impl Check {
     fn run(self) -> Result<Output> {
+        if let Some(problem) = deps::install_problem(None)? {
+            eprintln!("nvl: warning: {problem}");
+        }
         let outcome = check::run(Path::new("."), std::io::stdout().is_terminal(), self.fix)?;
         let fails = outcome.errors > 0 || self.fail_on_warnings && outcome.warnings > 0;
         Ok(Output { text: (outcome.text + "\n").into_bytes(), status: u8::from(fails) })
@@ -630,6 +685,11 @@ struct Test {
     #[arg(long, value_name = "ms")]
     timeout: Option<NonZeroU64>,
 
+    /// Run the specs in a temporary copy of the project whose Lua files are Lua 5.1, as
+    /// `nvl publish` makes them, for a Neovim that cannot load the syntax of the source
+    #[arg(long)]
+    lower: bool,
+
     /// Color the output even when stdout is not a terminal
     #[arg(long)]
     color: bool,
@@ -651,6 +711,7 @@ impl Test {
             host: self.host,
             neovim: self.neovim,
             has_color: self.color || std::io::stdout().is_terminal(),
+            lowers: self.lower,
         };
         test::run(&options).map(Output::status)
     }
@@ -803,6 +864,7 @@ fn run() -> Result<Output> {
         Command::Init(command) => command.run(),
         Command::Build(command) => command.run(),
         Command::Bundle(command) => command.run(),
+        Command::Publish(command) => command.run(),
         Command::Install(command) => command.run(),
         Command::Remove(command) => command.run(),
         Command::Link(command) => command.run(),

@@ -43,7 +43,7 @@ pub use highlighting::TypedToken;
 use program::File;
 use reach::Reachable;
 pub use libraries::{Host, host_of, json_decoder};
-pub use shake::shake;
+pub use shake::{SHAKEN_ROOT, shake};
 pub use signature::{Signature, SignatureHelp};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

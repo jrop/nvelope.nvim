@@ -227,8 +227,13 @@ impl<'a> Lowering<'a> {
         }
         let value = &self.fresh_name("__nvl_value")[..];
         let varargs = self.varargs(node);
+        let (left, steps) = self.steps(left, value).unwrap_or((left, Vec::new()));
+        let steps: Vec<u8> = steps
+            .iter()
+            .flat_map(|step| [b"if ", value, b" ~= nil then ", value, b" = ", step, b" end "].concat())
+            .collect();
         self.replace(node, &[
-            b"(function(", value, varargs, b") if ", value, b" == nil then return (", self.text(right),
+            b"(function(", value, varargs, b") ", &steps, b"if ", value, b" == nil then return (", self.text(right),
             b") end return ", value, b" end)(", self.text(left), varargs, b")",
         ])
     }
@@ -313,6 +318,20 @@ impl<'a> Lowering<'a> {
         [before, dot, self.between(nav.end, self.tree.span(node).end)].concat()
     }
 
+    /// The base of a chain with `?.`, and what each `?.` reads from `value`, which holds what
+    /// comes before it. So one function can take every step. A method that a `?.` calls needs
+    /// its object too, so a chain with one has no steps.
+    fn steps(&self, node: NodeId, value: &[u8]) -> Option<(NodeId, Vec<Vec<u8>>)> {
+        let mut guards: Vec<Suffix> = self.guards(node).collect();
+        guards.reverse();
+        if guards.iter().any(|guard| self.guarded_method(*guard).is_some()) {
+            return None;
+        }
+        let ends = guards.iter().skip(1).map(|next| next.left).chain([node]);
+        let read = |(guard, end): (&Suffix, NodeId)| [value, &self.unguarded_chain(*guard, end)].concat();
+        Some((guards.first()?.left, guards.iter().zip(ends).map(read).collect()))
+    }
+
     fn arguments_of(&self, guard: Suffix) -> &'a [u8] {
         let Some(close) = guard.close else {
             return guard.arguments.and_then(|arguments| arguments.first()).map_or(b"", |only| self.text(*only));
@@ -326,7 +345,8 @@ impl<'a> Lowering<'a> {
         let is_statement =
             parent.is_some_and(|parent| matches!(self.tree.kind(parent), Kind::CallStatement { .. }));
         let takes_several = parent.is_some_and(|parent| self.takes_several(node, parent));
-        if !is_statement && !takes_several && self.is_local(first.left) {
+        let has_one_guard = self.guards(node).nth(1).is_none();
+        if !is_statement && !takes_several && has_one_guard && self.is_local(first.left) {
             let base = self.text(first.left);
             let chain = self.unguarded_chain(first, node);
             return self.replace(node, &[b"((", base, b" ~= nil or nil) and ", base, &chain, b")"]);
@@ -345,6 +365,11 @@ impl<'a> Lowering<'a> {
                 b" == nil then return nil end return ", found, b"(", value, comma, arguments, b")", after,
             ];
             (rest.concat(), object)
+        } else if let Some((base, steps)) = self.steps(node, value) {
+            let stop = [b"if ", value, b" == nil then return nil end "].concat();
+            let (last, before) = steps.split_last().expect("the chain has a guard");
+            let before = before.iter().flat_map(|step| [&stop, value, b" = ", step, b" "].concat());
+            (before.chain([&stop[..], b"return ", last].concat()).collect(), base)
         } else {
             let chain = &self.unguarded_chain(guard, node)[..];
             let rest = [b"if ", value, b" == nil then return nil end return ", value, chain];

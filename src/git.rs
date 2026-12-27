@@ -3,6 +3,8 @@
 use crate::{Result, bail, files};
 use serde::Serialize;
 use std::ffi::OsStr;
+use std::collections::HashSet;
+use std::fs::File;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -57,12 +59,41 @@ fn read(dir: &Path, arguments: &[&str]) -> Option<String> {
     output.status.success().then(|| trimmed(&output.stdout))
 }
 
-/// The numbers of a tag named exactly `vX.Y.Z` or `X.Y.Z`.
-fn version(tag: &str) -> Option<[u64; 3]> {
-    let tag = tag.strip_prefix('v').unwrap_or(tag);
-    let numbers = tag.split_once('+').map_or(tag, |(numbers, _)| numbers);
-    let parts: Vec<u64> = numbers.split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
-    parts.try_into().ok()
+/// One part of the name of a pre-release. A number comes before a text.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Identifier {
+    Number(u64),
+    Text(String),
+}
+
+/// The version that a tag names. The fields are in the order that decides which one is newer.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub numbers: [u64; 3],
+    /// A pre-release comes before the release with its numbers.
+    pub is_stable: bool,
+    pre_release: Vec<Identifier>,
+}
+
+impl Version {
+    /// Reads a tag named exactly `vX.Y.Z` or `X.Y.Z`, or a pre-release such as `v1.0.0-beta.1`.
+    pub fn parse(tag: &str) -> Option<Version> {
+        let tag = tag.strip_prefix('v').unwrap_or(tag);
+        let tag = tag.split_once('+').map_or(tag, |(version, _)| version);
+        let (numbers, pre_release) = tag.split_once('-').map_or((tag, None), |(numbers, pre)| (numbers, Some(pre)));
+        let numbers: Vec<u64> = numbers.split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
+        let text = |text: &str| Identifier::Text(text.to_string());
+        let identifier = |part: &str| part.parse().map_or_else(|_| text(part), Identifier::Number);
+        Some(Version {
+            numbers: numbers.try_into().ok()?,
+            is_stable: pre_release.is_none(),
+            pre_release: pre_release.into_iter().flat_map(|pre| pre.split('.')).map(identifier).collect(),
+        })
+    }
+
+    fn stable(tag: &str) -> Option<Version> {
+        Version::parse(tag).filter(|version| version.is_stable)
+    }
 }
 
 /// The newest tag that names a version. Tags compare as versions, so `v0.10.0` beats
@@ -72,7 +103,7 @@ pub fn latest_tag(url: &str) -> Result<String> {
     let arguments = ["ls-remote", "--tags", "--refs", &location(url)?];
     let output = run(&arguments, &format!("cannot list tags of {url}"))?;
     let tags = output.lines().filter_map(|line| line.split_once("refs/tags/").map(|(_, tag)| tag));
-    let newest = tags.filter_map(|tag| version(tag).map(|version| (version, tag))).reduce(|best, tag| {
+    let newest = tags.filter_map(|tag| Version::stable(tag).map(|version| (version, tag))).reduce(|best, tag| {
         if tag.0 > best.0 { tag } else { best }
     });
     match newest {
@@ -157,6 +188,8 @@ pub struct Revision {
 pub fn revision(dir: &Path) -> Option<Revision> {
     let commit = read(dir, &["rev-parse", "HEAD"])?;
     let version = read(dir, &["describe", "--tags", "--always", "--dirty"]);
+    // `nvl publish` puts the version on what it makes, and `src/<version>` on its source.
+    let version = version.map(|version| version.strip_prefix("src/").unwrap_or(&version).to_string());
     Some(Revision { version: version.unwrap_or_else(|| commit[..7].to_string()), commit })
 }
 
@@ -166,4 +199,46 @@ pub fn tracked_ignored(dir: &str) -> Vec<String> {
     let arguments = ["ls-files", "--cached", "--ignored", "--exclude-standard", "--", dir];
     let output = read(Path::new("."), &arguments).unwrap_or_default();
     output.lines().map(str::to_string).collect()
+}
+
+/// Those of `paths` that git ignores and does not track, or nothing outside a repository.
+pub fn ignored(paths: &[String]) -> Option<HashSet<String>> {
+    read(Path::new("."), &["rev-parse", "--is-inside-work-tree"])?;
+    if paths.is_empty() {
+        return Some(HashSet::new());
+    }
+    let arguments: Vec<&str> = ["-c", "core.quotePath=false", "check-ignore", "--"]
+        .into_iter()
+        .chain(paths.iter().map(|path| &**path))
+        .collect();
+    // It fails when git ignores none of them.
+    let output = read(Path::new("."), &arguments).unwrap_or_default();
+    Some(output.lines().map(str::to_string).collect())
+}
+
+// ----------------------------------------------------------------------------
+// The repository of the working directory
+// ----------------------------------------------------------------------------
+
+/// The output of a git command, or nothing when it fails or prints nothing.
+pub fn ask(arguments: &[&str]) -> Option<String> {
+    read(Path::new("."), arguments).filter(|output| !output.is_empty())
+}
+
+/// The output of a git command that must succeed.
+pub fn tell(arguments: &[&str]) -> Result<String> {
+    run(arguments, &format!("git {} failed", arguments[0]))
+}
+
+/// The same, with the text of the file `input` as its stdin. `index` replaces the index of the
+/// repository.
+pub fn feed(arguments: &[&str], input: &Path, index: &Path) -> Result<String> {
+    let what = format!("git {} failed", arguments[0]);
+    let output = File::open(input)
+        .and_then(|input| Command::new("git").args(arguments).stdin(input).env("GIT_INDEX_FILE", index).output());
+    match output {
+        Ok(output) if output.status.success() => Ok(trimmed(&output.stdout)),
+        Ok(output) => bail!("{what}: {}", trimmed(&output.stderr)),
+        Err(error) => bail!("{what}: {error}"),
+    }
 }
