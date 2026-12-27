@@ -266,6 +266,18 @@ A test must be able to fail: see it fail before you make it pass. A bug gets its
 first. A test cannot rely on the user's shell, their configuration, or a short temporary
 path.
 
+A test must also pass on Windows, which only CI runs, so a mistake there shows up after the
+push. Do not compare text that the host writes, only the part that `nvl` decides:
+
+- **Paths.** Plain LuaJIT puts `\` where a `require` has a dot, and Neovim puts `/`. One path
+  can hold both, as in `project@c9c07ea07ebe\dep/init.lua:3:`. Replace `\` with `/` before
+  you compare a path or an error that starts with one.
+- **Line breaks.** The Lua of Neovim prints `\r\n`. `neovim_output` handles that.
+- **Errors of a failed `require`.** A temporary folder has a `:` in its path there, which a
+  registry name holds as `%3A`. Neovim's own search fails on a `%` in the name of a module
+  that it does not find, with `invalid capture index` instead of `module ... not found`.
+  `require 'C%3A.dep'` in Neovim shows this on any system.
+
 ## Conventions
 
 - Prefer a type that rules a mistake out over a test for it.

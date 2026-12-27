@@ -108,7 +108,12 @@ fn names_each_registry_file_after_its_repository_commit_and_source_path() {
     );
 }
 
-const ERROR_OF_DEP: &str = "return select(2, pcall(require, 'myplug.vendor.dep'))";
+/// The error of a `require` of the dependency. On Windows, LuaJIT writes `\` in its path.
+#[track_caller]
+fn error_of_dep(project: &Project) -> String {
+    let error = project.lua("return select(2, pcall(require, 'myplug.vendor.dep'))");
+    error.as_str().unwrap().replace('\\', "/")
+}
 
 #[test]
 fn reports_the_line_of_the_source_file_when_a_registry_module_fails() {
@@ -116,7 +121,9 @@ fn reports_the_line_of_the_source_file_when_a_registry_module_fails() {
         ("lua/dep/init.lua", "return { util = require 'dep.util' }\n"),
         ("lua/dep/util.lua", "local M = {}\nerror 'boom'\nreturn M\n"),
     ];
-    contains(vendored(&files, ERROR_OF_DEP).as_str().unwrap(), "/dep/util.lua:2: boom");
+    let dep = Remote::new();
+    dep.commit(&files, Some("v1.0.0"));
+    contains(&error_of_dep(&with_dep(&dep)), "/dep/util.lua:2: boom");
 }
 
 #[test]
@@ -151,8 +158,8 @@ fn lowers_each_vendored_module_to_lua_5_1_keeping_its_lines() {
     contains(lines[0], "function(__arg, ...) local arg = __arg local  t={n=1}");
     assert_eq!(lines[1], "do local __nvl_object = t; __nvl_object.n = __nvl_object.n + (2) end");
     contains(lines[2], "error((function(__nvl_value)");
-    let error = project.lua(ERROR_OF_DEP);
-    assert!(error.as_str().unwrap().ends_with("/dep/init.lua:3: 3"), "{error}");
+    let error = error_of_dep(&project);
+    assert!(error.ends_with("/dep/init.lua:3: 3"), "{error}");
 }
 
 const SHIM: &str = "lua/myplug/vendor/dep.lua";
@@ -184,7 +191,10 @@ fn lets_the_script_require_its_own_shim_while_it_is_still_running() {
 /// The entry of a tool that runs in any Lua.
 const PLAIN_TOOL: &str = "\
 local M = { name = 'dep' }
-function M.main() io.stdout:write('main ', require 'dep.util', ' ', require('myplug.vendor.dep').name) end
+function M.main()
+  io.stdout:write 'main '
+  io.stdout:write(require 'dep.util', ' ', require('myplug.vendor.dep').name)
+end
 if arg and arg[0] and debug.getinfo(1, 'S').source == '@' .. arg[0] then M.main() end
 return M
 ";
@@ -205,11 +215,11 @@ fn runs_the_entry_as_the_script_in_a_lua_without_neovim() {
             assert_eq!(output, "main util 0 dep", "{shim} in Lua 5.1");
         }
     }
-    // From here, the script is its file name alone, and it finds its entry before it fails to
+    // From here, the script is its file name alone. It starts its entry, which then fails to
     // find `myplug`.
     let mut nvim = Command::new("nvim");
     let output = finish(nvim.current_dir(vendor).args(["--clean", "-l", "dep.lua"]));
-    contains(&output.stderr, "module 'myplug.vendor.");
+    assert_eq!(output.stdout, "main ", "{}", output.stderr);
 }
 
 #[test]
