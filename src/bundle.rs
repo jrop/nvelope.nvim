@@ -4,7 +4,7 @@ use crate::glob::Glob;
 use crate::parser::{Tree, parse};
 use crate::transform::requires::Requires;
 use crate::transform::{Build, LinkedText, constant_module, render, run};
-use crate::{Error, Result, bail, build, files, in_parallel, literal, registry, virtual_module};
+use crate::{Error, Result, bail, build, builtin, files, in_parallel, literal, manifest, registry, virtual_module};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -90,20 +90,33 @@ fn read_source(path: &str) -> Result<Vec<u8>> {
     Ok(text)
 }
 
-/// The virtual modules of `kind` that the sources require.
-fn required_virtual_modules(sources: &[Source], kind: &str) -> BTreeSet<String> {
-    let suffix = format!(".vendor.nvl.{kind}");
-    let mut found = BTreeSet::new();
+/// The modules of nvl that the sources require, i.e. `<name>.vendor.nvl.<kind>` and
+/// `nvl.<name>`, each with the path of a source that does.
+fn required_from_nvl(sources: &[Source]) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
     for source in sources {
-        if !source.text.windows(suffix.len()).any(|part| part == suffix.as_bytes()) {
+        if !source.text.windows(4).any(|part| part == b"nvl.") {
             continue;
         }
         let tree: Tree = parse(&source.text);
         let calls = Requires::new(&tree).calls;
-        let modules = calls.into_values().filter_map(|call| call.module);
-        found.extend(modules.filter(|module| module.ends_with(&suffix)));
+        for module in calls.into_values().filter_map(|call| call.module) {
+            if virtual_module::kind(&module).is_some() || builtin::named(&module).is_some() {
+                found.entry(module).or_insert_with(|| source.path.clone());
+            }
+        }
     }
     found
+}
+
+/// The virtual modules that the project in `folder` lists. Nothing without a manifest, because
+/// such a project has no place to list them.
+fn listed_virtual_modules(folder: &Path) -> Result<Option<Vec<&'static str>>> {
+    const WHAT: &str = "nvelope.json";
+    let Some(text) = files::read(&folder.join(WHAT))? else { return Ok(None) };
+    let manifest = manifest::decode(&text, WHAT)?;
+    let object = manifest.as_object().cloned().unwrap_or_default();
+    manifest::virtual_modules(&object, WHAT).map(Some)
 }
 
 /// The modules under `root`, read after its project's build scripts ran. No two files
@@ -143,15 +156,19 @@ fn discover(root: &str, exclude: &[String], entry: Option<&str>, vendoring: Opti
         bail!("module {entry} is not in the bundle (no such file under {root}, or excluded)");
     }
 
-    for id in required_virtual_modules(&sources, "build") {
-        let path = format!("{}.lua", id.replace('.', "/"));
-        let text = virtual_module::build_source(&asset_root);
-        sources.push(Source { id, path: path.clone(), below: path, text });
-    }
-    if let Some(module) = required_virtual_modules(&sources, "types").first() {
-        bail!(
-            "{module} exists only in a build script; write the types module with one, or use a release that does"
-        );
+    let listed = listed_virtual_modules(&asset_root)?;
+    for (id, user) in required_from_nvl(&sources) {
+        let Some(kind) = virtual_module::kind(&id) else {
+            bail!("{user}: {id} exists only while nvl runs the code");
+        };
+        if listed.as_ref().is_some_and(|kinds| !kinds.contains(&kind)) {
+            bail!("{user}: cannot find the module {id}: {}", virtual_module::advice(kind));
+        }
+        if kind == "build" {
+            let path = format!("{}.lua", id.replace('.', "/"));
+            let text = virtual_module::build_source(&asset_root);
+            sources.push(Source { id, path: path.clone(), below: path, text });
+        }
     }
     Ok(sources)
 }

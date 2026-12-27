@@ -112,3 +112,67 @@ fn stops_with_a_hint_to_install_when_a_vendored_dependency_is_missing() {
     assert_eq!(output.code, Some(1));
     assert_eq!((output.stdout.as_str(), output.stderr.as_str()), ("", "nvl: not installed: dep; run `nvl install`\n"));
 }
+
+#[test]
+fn runs_a_lua_file_in_its_own_luajit_with_the_arguments_and_the_projects_modules() {
+    let project = Project::new(&[
+        ("lua/words.lua", "return { join = function(...) return table.concat({ ... }, '|') end }\n"),
+        ("tools/show.lua", "print(jit.version ~= nil, vim, arg[0], arg[1], require('words').join(...))\nos.exit(3)\n"),
+    ]);
+    let output = project.nvl(&["run", "tools/show.lua", "--", "--a b", "c"]);
+    assert_eq!(output.stdout, "true\tnil\ttools/show.lua\t--a b\t--a b|c\n");
+    assert_eq!(output.code, Some(3));
+}
+
+#[test]
+fn runs_a_lua_file_in_the_neovim_of_the_project() {
+    let project = Project::neovim(&[
+        ("lua/words.lua", "return { word = 'word' }\n"),
+        ("tools/show.lua", "io.stdout:write(vim.fn.has 'nvim', ' ', arg[1], ' ', require('words').word)\n"),
+    ]);
+    assert_eq!(project.nvl(&["run", "tools/show.lua", "--", "a"]).ok(), "1 a word");
+}
+
+#[test]
+fn runs_a_lua_file_on_each_listed_neovim() {
+    let releases = Releases::new(&[release("v0.10.4"), release("v0.11.7")]);
+    let project = Project::new(&[("a.lua", "")]);
+    assert_eq!(
+        run_with(&project, &releases, &["--neovim", "0.10.4,0.11.7", "a.lua", "--", "x"]).ok(),
+        "--- Neovim 0.10.4\nnvim v0.10.4 --clean -l a.lua x\n--- Neovim 0.11.7\nnvim v0.11.7 --clean -l a.lua x\n"
+    );
+}
+
+#[test]
+fn names_the_problem_with_a_lua_file_that_is_missing_or_raises() {
+    let project = Project::new(&[("a.lua", "error 'broke'\n")]);
+    project.nvl(&["run", "b.lua"]).fails("nvl: cannot find b.lua");
+    let output = project.nvl(&["run", "a.lua"]);
+    output.fails("a.lua:1: broke\nstack traceback:");
+}
+
+#[test]
+fn takes_the_extended_syntax_of_luajit_wherever_it_runs_lua_itself() {
+    let syntax = "\
+const none, list = nil, {}
+local sum = 0
+for i = 1, 4 do
+  if i == 2 || i == 3 then continue end
+  sum += i
+end
+local double = |a| -> a * 2
+if sum != 5 or !list or none?.field?.deeper then error 'wrong' end
+local out = sum == 5 && list ? double(none ?? 2) : 0
+";
+    let module = format!("{syntax}return out\n");
+    let project = Project::new(&[
+        ("lua/a.lua", &module),
+        ("lua/b.build.lua", &format!("{syntax}return {{ out = out + require 'a' }}\n")),
+        ("tool.lua", &format!("{syntax}print(out, require 'a')\n")),
+        ("spec/a_spec.lua", &format!("{syntax}local Test = require 'nvl.test'\nTest.it('runs', function() Test.assert.equal(out, require 'a') end)\n")),
+    ]);
+    assert_eq!(project.nvl(&["run", "tool.lua"]).ok(), "4\t4\n");
+    contains(&project.nvl(&["test"]).ok(), "1 passed, 0 failed");
+    project.nvl(&["build"]).ok();
+    contains(&project.read("lua/b.lua"), "out = 8");
+}

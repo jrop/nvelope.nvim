@@ -1,7 +1,7 @@
 //! The module that `nvl build` writes from `generate()`: checks that run with the program.
 use super::*;
 
-const GENERATE: &str = "return require('myplug.vendor.nvl.types').generate()\n";
+const GENERATE: &str = "return require('nvl.types').generate()\n";
 const TYPES: &str = "lua/myplug/types.lua";
 
 const SETUP: &str = "\
@@ -260,11 +260,10 @@ fn fails_a_frozen_install_when_an_annotation_changed_after_the_build() {
 }
 
 #[test]
-fn installs_a_build_time_stub_whose_generate_only_a_build_implements() {
-    contains(
-        &built(SETUP).outcome("require('myplug.vendor.nvl.types').generate()"),
-        "myplug.vendor.nvl.types.generate runs only inside nvl build",
-    );
+fn names_the_new_module_when_a_build_script_requires_the_old_one() {
+    let project = unbuilt(SETUP);
+    project.write("lua/myplug/types.build.lua", "return require('myplug.vendor.nvl.types').generate()\n");
+    project.nvl(&["build"]).fails("myplug.vendor.nvl.types is now nvl.types");
 }
 
 #[test]
@@ -373,7 +372,7 @@ return function(text) return types.check_json(text, 'dep.Point').x end
 ";
     let files = [
         ("nvelope.json", r#"{ "name": "dep" }"#),
-        ("lua/dep/types.build.lua", "return require('dep.vendor.nvl.types').generate()\n"),
+        ("lua/dep/types.build.lua", "return require('nvl.types').generate()\n"),
         ("lua/dep/init.lua", init),
     ];
     dep.commit(&files, Some("v1.0.0"));
@@ -458,7 +457,7 @@ return { point = function(p) return types.check(p, 'dep.Point').x end }
     dep.commit(
         &[
             ("lua/dep/init.lua", source),
-            ("lua/dep/types.build.lua", "return require('dep.vendor.nvl.types').generate()\n"),
+            ("lua/dep/types.build.lua", "return require('nvl.types').generate()\n"),
         ],
         Some("v1.0.0"),
     );
@@ -473,14 +472,16 @@ return { point = function(p) return types.check(p, 'dep.Point').x end }
 }
 
 #[test]
-fn refuses_a_module_that_requires_the_build_time_types_module() {
-    let project = Project::new(&[
-        ("nvelope.json", r#"{ "name": "myplug" }"#),
-        ("lua/myplug/init.lua", "return require 'myplug.vendor.nvl.types'\n"),
-    ]);
-    project
-        .nvl(&["bundle", "--out", &project.beside("myplug.lua")])
-        .fails("myplug.vendor.nvl.types exists only in a build script");
+fn refuses_to_bundle_a_module_that_requires_a_module_of_nvl() {
+    for module in ["nvl.types", "nvl.test"] {
+        let project = Project::new(&[
+            ("nvelope.json", r#"{ "name": "myplug" }"#),
+            ("lua/myplug/init.lua", &format!("return require '{module}'\n")),
+        ]);
+        project
+            .nvl(&["bundle", "--out", &project.beside("myplug.lua")])
+            .fails(&format!("lua/myplug/init.lua: {module} exists only while nvl runs the code"));
+    }
 }
 
 #[test]
@@ -497,12 +498,12 @@ end
     project.write("lua/myplug/use.lua", source);
     let report = project.nvl(&["check"]).stdout;
     contains(&report, "undefined-field: `myplug.Opts` has no field `missing`");
-    assert!(!report.contains("vendor/nvl/types.lua"), "{report}");
+    assert!(!report.contains("nvl.types"), "{report}");
 }
 
 #[test]
-fn lets_a_type_checker_check_a_build_script_against_the_stub() {
+fn checks_a_build_script_against_the_type_of_generate() {
     let project = built(SETUP);
-    project.write("lua/myplug/other.build.lua", "return require('myplug.vendor.nvl.types').generat()\n");
+    project.write("lua/myplug/other.build.lua", "return require('nvl.types').generat()\n");
     contains(&project.nvl(&["check"]).stdout, "has no field `generat`");
 }

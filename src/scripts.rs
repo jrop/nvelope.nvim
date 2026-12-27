@@ -1,5 +1,6 @@
 //! The shell commands under `scripts` in the project's manifest. The scripts of a dependency
 //! are never read, so installing one cannot run its commands.
+use crate::interpreter::{self, Interpreter, MODULES};
 use crate::nvim::{self, Neovim};
 use crate::{Error, Result, bail, deps, files, manifest, process};
 use std::collections::BTreeMap;
@@ -56,44 +57,42 @@ fn shell() -> PathBuf {
     "sh".into()
 }
 
-/// Runs the script `name` with `arguments` at its end, on each of the Neovim `versions` in
-/// turn, or on the default one when there are none. Returns the exit status.
+/// Runs `name`, a script or else a Lua file, with `arguments` at its end, on each of the Neovim
+/// `versions` in turn, or on the default interpreter when there are none. Returns the exit
+/// status.
 pub fn run(name: &str, arguments: &[String], versions: &[String]) -> Result<u8> {
     let scripts = read_scripts()?;
-    let Some(command) = scripts.get(name) else {
+    let script = scripts.get(name);
+    if script.is_none() && !name.ends_with(".lua") {
         let names: Vec<&str> = scripts.keys().map(|name| &**name).collect();
         bail!("{MANIFEST} has no script {name}; its scripts are {}", names.join(", "));
-    };
-    let missing = deps::missing()?;
-    if !missing.is_empty() {
-        bail!("not installed: {}; run `nvl install`", missing.join(", "));
     }
+    if script.is_none() && !Path::new(name).is_file() {
+        bail!("cannot find {name}");
+    }
+    deps::check_installed()?;
 
-    let command = if arguments.is_empty() { command.clone() } else { format!("{command} \"$@\"") };
     let (folder, shell) = (nvl_folder()?, shell());
-    let run = |neovim: Option<&Neovim>| {
-        let mut process = Command::new(&shell);
-        process.args(["-c", &command, name]).args(arguments);
+    nvim::on_each(versions, name, |neovim| {
+        let mut process = match script {
+            Some(script) => {
+                let mut process = Command::new(&shell);
+                let script = if arguments.is_empty() { script.clone() } else { format!("{script} \"$@\"") };
+                process.args(["-c", &script, name]);
+                process
+            }
+            None => lua_file(Path::new(name), neovim)?,
+        };
         nvim::set_script_environment(&mut process, &folder.0, neovim)?;
-        process::run(&mut process)
-    };
-    let neovims: Vec<Neovim> = versions.iter().map(|version| Neovim::ensure(version)).collect::<Result<_>>()?;
-    match &neovims[..] {
-        [] => return run(None),
-        [neovim] => return run(Some(neovim)),
-        _ => {}
-    }
+        process::run(process.args(arguments))
+    })
+}
 
-    let mut failed = Vec::new();
-    for (version, neovim) in versions.iter().zip(&neovims) {
-        println!("--- Neovim {version}");
-        if run(Some(neovim))? != 0 {
-            failed.push(&**version);
-        }
-    }
-    if failed.is_empty() {
-        return Ok(0);
-    }
-    eprintln!("nvl: {name} failed on Neovim {}", failed.join(", "));
-    Ok(1)
+/// The command that runs a Lua file, which can require the project's modules.
+fn lua_file(path: &Path, neovim: Option<&Neovim>) -> Result<Command> {
+    let mut process = Interpreter::new(&interpreter::libs()?, neovim)?.command(path);
+    // Two semicolons stand for the places that LuaJIT has by default.
+    let others = std::env::var("LUA_PATH").unwrap_or_else(|_| ";".to_string());
+    process.env("LUA_PATH", format!("{MODULES};{others}"));
+    Ok(process)
 }

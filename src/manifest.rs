@@ -3,13 +3,13 @@
 //! reference documents, e.g. `nvelope.json: .dependencies.dep.repo: expected string, got nil`.
 use crate::bundle::Settings;
 use crate::git::RefKind;
-use crate::{Error, Result, bail, files, literal};
+use crate::{Error, Result, bail, files, literal, virtual_module};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-type Object = Map<String, Value>;
+pub type Object = Map<String, Value>;
 
 // ----------------------------------------------------------------------------
 // JSON
@@ -356,6 +356,24 @@ pub fn libs(manifest: &Value, what: &str) -> Result<Vec<String>> {
     checked(what, |checker| {
         let object = checker.object(Some(manifest), "", "nvelope.deps.Manifest");
         checker.strings(&object, "", "libs").unwrap_or_default()
+    })
+}
+
+/// The kinds of the virtual modules under `virtual`, which the project uses.
+pub fn virtual_modules(manifest: &Object, what: &str) -> Result<Vec<&'static str>> {
+    checked(what, |checker| {
+        let listed = checker.strings(manifest, "", "virtual").unwrap_or_default();
+        let mut kinds = Vec::new();
+        for (name, i) in listed.iter().zip(1..) {
+            match virtual_module::KINDS.into_iter().find(|kind| kind == name) {
+                Some(kind) => kinds.push(kind),
+                None => {
+                    let expected = virtual_module::KINDS.map(|kind| format!("{kind:?}")).join(" or ");
+                    checker.mismatch(&format!(".virtual[{i}]"), &expected, Some(&json!(name)));
+                }
+            }
+        }
+        kinds
     })
 }
 

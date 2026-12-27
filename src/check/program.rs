@@ -16,6 +16,7 @@ use crate::literal::Key;
 use crate::parser::{Constant, Kind, Next, NodeId, Span, Tree, Visit, parse};
 use crate::types::docs::{Access, Block, Doc, DocClass, DocReturn, SourceDocs};
 use crate::types::syntax::{self, FieldKey, Literal, TypeKind as Written, TypeParam};
+use crate::builtin::{self, Builtin};
 use crate::{Error, Result, files, in_parallel};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1299,7 +1300,15 @@ impl Checker {
         Some((found, is_indexed))
     }
 
+    /// The module of nvl with this name, unless the project has its own.
+    pub(super) fn builtin_module(&self, name: &str) -> Option<Builtin> {
+        builtin::named(name).filter(|builtin| self.libraries.standard.source(builtin.path).is_some())
+    }
+
     pub(super) fn find_module(&self, name: &str) -> Option<String> {
+        if let Some(builtin) = self.builtin_module(name) {
+            return Some(builtin.path.to_string());
+        }
         let relative = name.replace('.', "/");
         let bases = [format!("{}/lua", self.root), self.root.clone()];
         let paths = bases.iter().chain(&self.libraries.folders).chain(&self.libraries.sources).flat_map(|base| {

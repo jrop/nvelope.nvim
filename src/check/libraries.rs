@@ -2,7 +2,7 @@
 //! files. The checker itself knows only Lua, and what the libraries of a project tell it.
 use super::globals::{Described, Standard};
 use crate::manifest::{self, Lib, Manifest};
-use crate::{Error, Result, bail, deps, files, nvim, registry};
+use crate::{Error, Result, bail, builtin, deps, files, nvim, registry};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,6 +16,10 @@ struct Shipped {
     file: (&'static str, &'static str),
     /// A Lua function of the host that decodes a JSON text, with null as nil.
     json_decoder: &'static str,
+    /// A command that runs a Lua file in the host.
+    command: &'static str,
+    /// The Lua that says what `nvl test` does for each case there, a `nvl.test.Host`.
+    test: &'static str,
 }
 
 const SHIPPED: [Shipped; 1] = [Shipped {
@@ -23,12 +27,29 @@ const SHIPPED: [Shipped; 1] = [Shipped {
     manifest: include_str!("../../libs/neovim/nvelope.json"),
     file: ("<neovim>", include_str!("../../libs/neovim/neovim.lua")),
     json_decoder: "function(text) return vim.json.decode(text, { luanil = { object = true, array = true } }) end",
+    command: "nvim --clean -l",
+    test: include_str!("../../libs/neovim/host.lua"),
 }];
+
+/// How `nvl test` uses a host.
+pub struct Host {
+    pub command: &'static str,
+    pub test: &'static str,
+}
+
+/// The host where the libraries `libs` are, when this program knows one.
+pub fn host_of(libs: &[String]) -> Option<Host> {
+    let Shipped { command, test, .. } = shipped(libs)?;
+    Some(Host { command, test })
+}
+
+fn shipped(libs: &[String]) -> Option<Shipped> {
+    SHIPPED.into_iter().find(|shipped| libs.iter().any(|name| name == shipped.name))
+}
 
 /// The Lua function that decodes JSON where the libraries `libs` are.
 pub fn json_decoder(libs: &[String]) -> Option<&'static str> {
-    let mut shipped = SHIPPED.into_iter();
-    shipped.find(|shipped| libs.iter().any(|name| name == shipped.name)).map(|shipped| shipped.json_decoder)
+    shipped(libs).map(|shipped| shipped.json_decoder)
 }
 
 /// The files that say what the libraries of a project are, by path.
@@ -93,6 +114,14 @@ impl Libraries {
             called: BTreeMap::new(),
             applications: Vec::new(),
         };
+        for builtin in builtin::all().filter(|builtin| builtin.is_for(names)) {
+            // A module of the project hides the built-in one. An example is nvelope itself.
+            let module = format!("{root}/lua/{}", builtin.name.replace('.', "/"));
+            let file = read_input(&mut out.inputs, format!("{module}.lua"))?;
+            if file.or(read_input(&mut out.inputs, format!("{module}/init.lua"))?).is_none() {
+                out.standard.add(Described::carried(builtin.path, builtin.source));
+            }
+        }
         for (name, i) in names.iter().zip(1..) {
             if let Some(shipped) = SHIPPED.iter().find(|shipped| shipped.name == name) {
                 out.standard.add(Described::carried(shipped.file.0, shipped.file.1));

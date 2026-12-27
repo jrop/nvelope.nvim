@@ -206,7 +206,7 @@ local types = require 'foo.types'
 return function(opts) return types.check(opts, 'foo.Opts') end
 ";
     project.write("lua/foo/opts.lua", module);
-    project.write("lua/foo/types.build.lua", "return require('foo.vendor.nvl.types').generate()\n");
+    project.write("lua/foo/types.build.lua", "return require('nvl.types').generate()\n");
     project.nvl(&["build"]).ok();
     let script = "\
 vim.opt.rtp:prepend '.'

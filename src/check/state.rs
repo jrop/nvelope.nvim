@@ -165,27 +165,30 @@ impl Checker {
     /// Whether nothing that was known about `place` survives `change`. `fact` is its type, when
     /// one is known.
     fn undoes(&self, change: &Change, place: Place, fact: Option<&Type>) -> bool {
-        let places = self.places.borrow();
+        // To compare two types can read another file, which adds places. So no borrow of
+        // `places` lives until then.
+        let places = || self.places.borrow();
         match change {
             Change::Holds(..) | Change::Means(..) | Change::OneOf(..) => false,
-            Change::Assigned(other) => places.depends(place, *other),
-            Change::AllWritten => places.step(place).is_some(),
-            Change::Removed(list) => places.goes_through_item(place, *list),
+            Change::Assigned(other) => places().depends(place, *other),
+            Change::AllWritten => places().step(place).is_some(),
+            Change::Removed(list) => places().goes_through_item(place, *list),
             // Another path may reach the same table, so a fact about a field with this name
             // holds only when the new value agrees with it.
             Change::Written(written) => {
-                let Some(step) = places.step(place) else { return false };
-                let Some(value) = written.get(step) else { return false };
+                let Some(step) = places().step(place).cloned() else { return false };
+                let Some(value) = written.get(&step) else { return false };
                 let Some(fact) = fact else { return true };
                 // A number that is put in `rows[i][j]` is not put in `rows`, whose items are
                 // tables, although both are items.
-                let may_be_same = *step != Step::Item
+                let may_be_same = step != Step::Item
                     || self.non_nil(value).is_never()
                     || self.is_sub(&self.widen(fact), &self.widen(value));
                 may_be_same && !self.is_sub(value, fact)
             }
             Change::WrittenIn(table, value) => {
-                places.base(place) == Some(*table) && fact.is_none_or(|fact| !self.is_sub(value, fact))
+                let base = places().base(place);
+                base == Some(*table) && fact.is_none_or(|fact| !self.is_sub(value, fact))
             }
         }
     }

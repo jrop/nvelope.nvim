@@ -31,7 +31,7 @@ also the folder under `lua/`.
 | `nvelope.lock.json` | `nvl` | Never edit it. Commit it. |
 | `nvelope.local.json` | one machine | Overrides for local work. Never commit it. |
 | `lua/<name>/vendor/` | `nvl` | Never edit a file in it. `nvl install` deletes files the lock does not record. |
-| `lua/<name>/vendor/nvl/` | `nvl` | Development versions of the virtual modules. Never edit them. Commit them. |
+| `lua/<name>/vendor/nvl/` | `nvl` | Development versions of the virtual modules under `virtual` in `nvelope.json`. Never edit them. Commit them. |
 | `.nvim.lua` | you | Runs `nvl build` when you save a Lua file, and makes `:make` run `nvl check`, once you set `'exrc'` and `:trust` it. |
 | `<module>.build.lua` | you | A build script. Its output is `<module>.lua`. Edit the script, never the output. |
 | `dist/` | `nvl bundle` | Build output. git ignores it. |
@@ -42,8 +42,7 @@ also the folder under `lua/`.
   `nvelope.json` by hand, then run `nvl install`. It writes a clean lock from
   the two sides.
 - Run `nvl install` once after a clone, a pull, or a branch switch. git
-  ignores the dev dependencies and the virtual modules, so a fresh clone has
-  no test runner until then.
+  ignores the dev dependencies, so a fresh clone does not have them until then.
 - In CI, run `nvl install --frozen`. It restores the git-ignored files, and it
   fails when a tracked file differs from the lock.
 - Require a vendored dependency through the project's vendor path:
@@ -171,8 +170,9 @@ a library's own main guard never runs.
 
 ## Virtual modules
 
-nvl supplies two modules under `<name>.vendor.nvl.*`. Each has a
-development version, which `nvl install` writes, and a build-time version,
+nvl supplies two modules under `<name>.vendor.nvl.*`. A project turns them on with
+`"virtual": ["build", "embed"]` in `nvelope.json`, and lists only the ones it uses.
+Each has a development version, which `nvl install` writes, and a build-time version,
 which `nvl bundle` puts in the bundle. Bind each to a local, and pass literal
 arguments.
 
@@ -192,13 +192,13 @@ local embed = require 'myplugin.vendor.nvl.embed'
 
 ## Types
 
-A build script writes a types module through the build-time virtual module
-`<name>.vendor.nvl.types`, whose `generate()` only `nvl build` implements.
+A build script writes a types module through `nvl.types`, which exists only in a
+build script and needs no entry in `nvelope.json`.
 Commit the output with the script:
 
 ```lua
 -- lua/myplugin/types.build.lua
-return require('myplugin.vendor.nvl.types').generate()
+return require('nvl.types').generate()
 ```
 
 ```lua
@@ -348,7 +348,7 @@ before you use it. The `lint` script of a new project runs `nvl check`.
 
 `nvl lsp` is a language server that shows these findings in an editor after each
 save, and that has hover, completion, signature help, go to definition, rename,
-formatting, document symbols, and highlights. Coding agents use `nvl check` instead.
+formatting, document symbols, semantic tokens, and highlights. Coding agents use `nvl check` instead.
 
 ## Neovim versions for tests
 
@@ -371,6 +371,37 @@ eval "$(nvl nvim env 0.11.7)"                             # this version, in thi
 - nvl compares an installed nightly with its release at most once a day.
   `nvl nvim upgrade nightly` compares it now.
 
+## Specs
+
+`nvl test` runs the `*_spec.lua` files under `spec/`. A project with `neovim` in `libs`
+runs them in Neovim, and any other project in the LuaJIT inside `nvl`:
+
+```sh
+nvl test
+nvl test spec/words_spec.lua --filter 'splits'
+nvl test --neovim 0.10.4,nightly
+nvl test --isolate case --timeout 5000   # each case in a process of its own
+```
+
+```lua
+local Test = require 'nvl.test'
+local describe, it, assert = Test.describe, Test.it, Test.assert
+
+describe('words', function()
+  it('splits a line', function()
+    assert.deep_equal(require('myplugin.words').split 'a b', { 'a', 'b' })
+  end)
+end)
+```
+
+- `nvl.test` also has `pending`, `before_all`, `after_all`, `before_each`, `after_each`.
+- `assert` has `ok`, `is_nil`, `equal`, `not_equal`, `deep_equal`, `not_deep_equal`,
+  `contains`, `matches`, and `raises`. The value comes first, then the expected one.
+- A spec requires everything it uses. `nvl test` sets no global.
+- In Neovim, `require('nvl.test.neovim').Nvim.start()` starts a second Neovim that a
+  spec drives with `run`, `input`, and `screen`. Call `stop()` at the end. `run` sends a
+  function without its upvalues.
+
 ## Scripts
 
 A script is a shell command under `scripts` in `nvelope.json`. `nvl run <script>`
@@ -380,6 +411,7 @@ runs it in the project folder and exits with its status:
 nvl run                                       # list the scripts
 nvl run test -- --filter 'setup'              # add arguments to the end of the command
 nvl run test -- spec/config_spec.lua
+nvl run tools/show.lua -- a b                 # a Lua file, where the project's code runs
 nvl run --neovim 0.10.4 test                  # on another Neovim
 nvl run --neovim 0.10.4,0.11.7,nightly test   # on each, then exit 1 if any failed
 ```
@@ -405,6 +437,8 @@ nvl run --neovim 0.10.4,0.11.7,nightly test   # on each, then exit 1 if any fail
 | Message | Cause and fix |
 | --- | --- |
 | `not installed: <alias>; run \`nvl install\`` | A fresh clone. Run `nvl install`. |
+| `... .vendor.nvl.types is now nvl.types` | A build script has the old name. Write `require('nvl.types')`. |
+| `cannot find the module ...: add "embed" to \`virtual\` ...` | The project does not list this virtual module. Do what the message says. |
 | `undefined-global: 'vim' ...` | `nvelope.json` does not say that the project runs in Neovim. Add `"libs": ["neovim"]`. |
 | `<script> failed on Neovim <versions>` | Run one of them alone: `nvl run --neovim <version> <script>`. |
 | `vendor/ holds files the lock does not record; ...` | Stray files, often from a merge. Run `nvl install` to delete them. |

@@ -67,6 +67,10 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - An author sees the findings in the editor after each save, and the type of the
   name under the cursor while the code is being written (owner: jrop, 2026-12-23,
   consumer: nvelope's own `.nvim.lua`).
+- An author sees correct colors for the code and its annotations, also for syntax that the
+  editor does not know (owner: jrop, 2026-12-27, consumer: the author's editor).
+- An author reads what a type, a name, or a tag in an annotation means (owner: jrop,
+  2026-12-27, consumer: the author's editor).
 - An author sees the parameters of the call that they write (owner: jrop, 2026-12-25,
   consumer: the author's editor).
 - An author goes from a name to the place that defines it (owner: jrop, 2026-12-25,
@@ -101,8 +105,15 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 
 - An author starts a new plugin with a passing spec, a lint, and CI already set
   up (consumer: jrop).
-- An author runs a project's own commands by name, on one Neovim version or on
-  several (consumers: the sibling plugins, and their CI).
+- An author runs a project's own commands by name, or one Lua file, on one Neovim
+  version or on several (consumers: the sibling plugins, and their CI. The Lua file:
+  owner jrop, 2026-12-27).
+- An author runs a project's specs without another library, in the host that the project
+  names or in plain LuaJIT, and picks them by path or by name (owner: jrop, 2026-12-27,
+  consumers: the sibling plugins once they leave test.nvim, and nvelope).
+- A spec drives a second Neovim as a person would, with keys and a screen, when the
+  project runs in Neovim (owner: jrop, 2026-12-27, consumers: morph.nvim and the other
+  sibling plugins with a user interface).
 - An author installs and runs an exact Neovim release or the nightly
   (consumers: the sibling plugins, for their specs).
 - nvelope is one program for Linux, macOS, and Windows, on x64 and arm64, that needs
@@ -117,6 +128,8 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 
 ### What nvelope writes
 
+- A project gets a file of nvelope's own only when it asks for the module in it (owner:
+  jrop, 2026-12-27. All 13 sibling plugins tracked two such files, and none used them).
 - A clone of a plugin works before anyone runs nvelope (hard constraint: a
   Neovim package manager copies the repository and runs no build).
 - What nvelope writes loads in every Neovim build (hard constraint: a build
@@ -136,6 +149,17 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - A library inside another program never takes that program's arguments
   (guard.nvim is also a command, and would run its own command line on the
   arguments of a program that bundles it).
+
+### What a run of the specs says
+
+- A run passes only when each case that exists ran to its end. A crash, a hang with a
+  time limit, or an exit in the middle fails the case and names those that never ran (on
+  2026-12-27, a worker that ended with success before it loaded a spec counted as a pass
+  in the first version).
+- A case fails when Neovim reports an error that the case did not see, such as one in a
+  callback (without this, Neovim prints a message and the case passes).
+- What a spec starts ends with the spec, also when a person stops the run (a child in
+  an endless loop otherwise runs until the machine restarts).
 
 ### What nvelope records
 
@@ -177,6 +201,8 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - A check of a project of about 130 files takes about a second (on 2026-12-26, the
   check of nvelope's 129 Lua files took 1.2 s, and 10 s before nvelope was a Rust
   program).
+- A check never crashes because of the order in which it reads files (on 2026-12-27, the
+  check of morph.nvim against Neovim 0.11.7 did).
 - A check ends, whatever the code (on 2026-12-26, the check of Neovim's own `health.lua`
   did not, because its generic methods call each other).
 

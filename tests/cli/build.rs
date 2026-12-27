@@ -107,7 +107,7 @@ fn runs_scripts_on_install_and_a_frozen_install_fails_on_an_output_that_nobody_c
 
 #[test]
 fn writes_the_virtual_modules_development_files_of_a_project_with_a_manifest() {
-    let project = Project::new(&[("nvelope.json", r#"{ "name": "my" }"#)]);
+    let project = Project::new(&[("nvelope.json", r#"{ "name": "my", "virtual": ["embed"] }"#)]);
     contains(&project.nvl(&["build"]).ok(), "wrote virtual module embed");
     assert!(project.has("lua/my/vendor/nvl/embed.lua"));
 }

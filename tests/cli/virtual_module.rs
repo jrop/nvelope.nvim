@@ -5,7 +5,7 @@ const EMBEDS_IN_DEP: &str =
 
 fn myplug(init: &str, files: &[(&str, &str)]) -> Project {
     let project = Project::new(files);
-    project.write("nvelope.json", r#"{ "name": "myplug" }"#);
+    project.write("nvelope.json", r#"{ "name": "myplug", "virtual": ["build", "embed"] }"#);
     project.write("lua/myplug/init.lua", init);
     project
 }
@@ -121,10 +121,10 @@ fn rejects_a_missing_asset_a_dynamic_path_and_an_unknown_method() {
 }
 
 #[test]
-fn installs_every_virtual_module_for_git_to_commit_when_source_uses_none() {
+fn installs_the_virtual_modules_that_the_manifest_lists_for_git_to_commit() {
     let project = myplug("return {}\n", &[]);
     project.install(&[]);
-    for kind in ["build", "embed", "types"] {
+    for kind in ["build", "embed"] {
         assert!(project.has(&format!("lua/myplug/vendor/nvl/{kind}.lua")), "{kind}");
     }
     commits_development_files(&project);
@@ -194,16 +194,42 @@ fn generates_and_restores_a_development_module_during_install() {
 }
 
 #[test]
-fn keeps_development_stubs_when_the_source_stops_using_one() {
-    let project = myplug("local embed = require 'myplug.vendor.nvl.embed'\nreturn embed\n", &[]);
+fn installs_no_virtual_module_that_the_manifest_does_not_list() {
+    let project = myplug("return {}\n", &[]);
     project.install(&[]);
-    assert!(project.has("lua/myplug/vendor/nvl/embed.lua"));
-
-    project.write("lua/myplug/init.lua", "return {}\n");
+    project.write("nvelope.json", r#"{ "name": "myplug", "virtual": ["build"] }"#);
+    project.nvl(&["install", "--frozen"]).fails("lua/myplug/vendor/nvl/embed.lua");
     project.install(&[]);
-    assert!(project.has("lua/myplug/vendor/nvl/embed.lua"));
     assert!(project.has("lua/myplug/vendor/nvl/build.lua"));
-    commits_development_files(&project);
+    assert!(!project.has("lua/myplug/vendor/nvl/embed.lua"));
+
+    project.write("nvelope.json", r#"{ "name": "myplug" }"#);
+    project.install(&[]);
+    assert!(!project.has("lua/myplug/vendor/nvl"));
+}
+
+#[test]
+fn keeps_the_list_of_virtual_modules_when_install_writes_the_manifest() {
+    let project = myplug("return {}\n", &[]);
+    project.install(&[]);
+    assert_eq!(project.json("nvelope.json")["virtual"], json!(["build", "embed"]));
+}
+
+#[test]
+fn refuses_a_virtual_module_that_does_not_exist() {
+    let project = myplug("return {}\n", &[]);
+    project.write("nvelope.json", r#"{ "name": "myplug", "virtual": ["build", "types"] }"#);
+    let message = r#"nvelope.json: .virtual[2]: expected "build" or "embed", got "types""#;
+    project.nvl(&["install"]).fails(message);
+}
+
+#[test]
+fn says_how_to_get_a_virtual_module_that_the_manifest_does_not_list() {
+    let project = myplug("local embed = require 'myplug.vendor.nvl.embed'\nreturn embed.text 'a'\n", &[("a", "a")]);
+    project.write("nvelope.json", r#"{ "name": "myplug" }"#);
+    let advice = r#"add "embed" to `virtual` in nvelope.json"#;
+    contains(&project.nvl(&["check"]).stdout, advice);
+    project.nvl(&["bundle", "--out", &project.beside("myplug.lua"), "myplug"]).fails(advice);
 }
 
 /// Vendors a dependency that embeds a file into `project`, and returns what it embeds.

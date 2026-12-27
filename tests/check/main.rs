@@ -1,5 +1,6 @@
 //! What `nvl check` finds in small projects.
 mod arguments;
+mod builtin;
 mod calls;
 mod casts;
 mod comments;

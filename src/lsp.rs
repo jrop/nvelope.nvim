@@ -1,7 +1,8 @@
 //! `nvl lsp`: a language server on stdin and stdout. It keeps the text of the open files, and
 //! one checker that answers every question about them. A check of the whole project goes file
 //! by file, and the server reads its messages in between.
-use crate::check::{Checker, Completion, CompletionKind, Finding, Origin, SignatureHelp, Symbol, SymbolKind};
+use crate::check::{Checker, Completion, CompletionKind, Finding, Origin, SignatureHelp, Symbol, SymbolKind, TypedToken};
+use crate::types::syntax::TokenType;
 use crate::parser::pretty;
 use crate::{Error, Result, files, nvim};
 use serde::{Deserialize, Serialize};
@@ -310,6 +311,38 @@ fn document_symbol(lines: &[&[u8]], symbol: &Symbol) -> Value {
     })
 }
 
+/// The names that the protocol has for the types of tokens. A token names its type by the place
+/// in this list.
+const TOKEN_TYPES: [(TokenType, &str); 10] = [
+    (TokenType::Keyword, "keyword"),
+    (TokenType::Operator, "operator"),
+    (TokenType::Number, "number"),
+    (TokenType::String, "string"),
+    (TokenType::Type, "type"),
+    (TokenType::Variable, "variable"),
+    (TokenType::Parameter, "parameter"),
+    (TokenType::Property, "property"),
+    (TokenType::Function, "function"),
+    (TokenType::Method, "method"),
+];
+
+/// Five numbers for each token: how many lines and units it starts after the one before it,
+/// its length, its type, and its modifiers, of which there are none.
+fn token_numbers(lines: &[&[u8]], tokens: &[TypedToken]) -> Vec<u32> {
+    let mut last = Position { line: 0, character: 0 };
+    let numbers = tokens.iter().flat_map(|token| {
+        let start = position(lines, token.span.line, token.span.column as usize - 1);
+        let end = position(lines, token.span.line, token.span.end_column as usize - 1);
+        let is_same_line = start.line == last.line;
+        let units = start.character - if is_same_line { last.character } else { 0 };
+        let kind = TOKEN_TYPES.iter().position(|(kind, _)| *kind == token.kind).expect("the list has each type");
+        let numbers = [start.line - last.line, units, end.character - start.character, kind as u32, 0];
+        last = start;
+        numbers
+    });
+    numbers.collect()
+}
+
 /// The file to open for a source. The checker carries its description of Lua inside it, so
 /// the editor gets a copy in the cache.
 fn file_of(checker: &Checker, path: &str) -> Result<String> {
@@ -500,6 +533,7 @@ impl Server {
             }),
             "textDocument/documentHighlight" => self.highlight(params),
             "textDocument/documentSymbol" => self.document_symbols(params),
+            "textDocument/semanticTokens/full" => self.semantic_tokens(params),
             "textDocument/formatting" => self.format(params),
             "textDocument/prepareRename" => self.prepare_rename(params),
             "textDocument/rename" => self.rename(params),
@@ -527,6 +561,10 @@ impl Server {
                 "documentSymbolProvider": true,
                 "renameProvider": { "prepareProvider": true },
                 "completionProvider": { "triggerCharacters": [".", ":"] },
+                "semanticTokensProvider": {
+                    "legend": { "tokenTypes": TOKEN_TYPES.map(|(_, name)| name), "tokenModifiers": [] },
+                    "full": true,
+                },
                 "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
             },
         }))
@@ -566,6 +604,16 @@ impl Server {
         let text = self.text(&path)?;
         let lines = lines_of(&text);
         Ok(symbols.iter().map(|symbol| document_symbol(&lines, symbol)).collect())
+    }
+
+    fn semantic_tokens(&mut self, params: Value) -> Result<Value> {
+        let params: DocumentParams = read_params(params)?;
+        let Some(path) = self.path_of(&params.text_document) else {
+            return Ok(Value::Null);
+        };
+        let tokens = self.ask(|checker| Ok(checker.typed_tokens(&path)))?;
+        let text = self.text(&path)?;
+        Ok(json!({ "data": token_numbers(&lines_of(&text), &tokens) }))
     }
 
     /// Lays a file out as `nvl fmt` does, which has no options.

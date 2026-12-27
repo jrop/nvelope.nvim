@@ -3,11 +3,13 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, Parser, Subcommand};
 use nvelope::bundle::{self, DEFAULT_ROOT, Settings};
 use nvelope::manifest::Section;
-use nvelope::{Error, RELEASE, Result, VERSION, bail, build, check, deps, fmt, lsp, nvim, scaffold, scripts, self_update};
+use nvelope::{Error, RELEASE, Result, VERSION, bail, build, check, deps, fmt, interpreter, lsp, nvim, scaffold, scripts, self_update, test};
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read, Write};
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 /// With the allocator of musl, which the static Linux build would use, a check takes about
 /// half as long again.
@@ -50,6 +52,7 @@ enum Command {
     Ls(Ls),
     Fmt(Fmt),
     Check(Check),
+    Test(Test),
     Lsp(Lsp),
     Nvim(Nvim),
     Run(Run),
@@ -57,6 +60,8 @@ enum Command {
     SelfUpdate(SelfUpdate),
     #[command(name = build::COMMAND, hide = true)]
     RunBuildScript(RunBuildScript),
+    #[command(name = interpreter::COMMAND, hide = true)]
+    RunLua(RunLua),
 }
 
 /// What a command prints to stdout, and the exit status.
@@ -572,14 +577,97 @@ impl Nvim {
     }
 }
 
-/// Run a script from nvelope.json, or list the scripts
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Unit {
+    File,
+    Case,
+}
+
+/// Run the project's specs
+///
+/// Runs the cases in each <path>: a spec file, a folder with *_spec.lua files, or a
+/// glob. Without a <path>, runs spec/. Each file runs in a process of its own.
+#[derive(Args)]
+#[command(
+    override_usage = "nvl test [<path>...] [options]",
+    after_help = "Examples:
+  nvl test
+  nvl test --neovim 0.10.4,nightly
+  nvl test spec/ui --filter 'renders' --isolate case --timeout 5000",
+    verbatim_doc_comment
+)]
+struct Test {
+    #[arg(hide = true)]
+    paths: Vec<String>,
+
+    /// The command that runs a Lua file where the project's code runs (default:
+    /// 'nvim --clean -l' with "neovim" in `libs`, and the LuaJIT inside nvl without `libs`)
+    #[arg(long, value_name = "command")]
+    host: Option<String>,
+
+    /// Run the specs on this Neovim, installing it first. With several versions, such as
+    /// 0.11.7,nightly, run them on each in turn, then exit 1 if they failed on any
+    #[arg(long, value_name = "versions", value_delimiter = ',', conflicts_with = "host")]
+    neovim: Vec<String>,
+
+    /// Skip the paths that match <glob>; repeatable
+    #[arg(long, value_name = "glob")]
+    exclude: Vec<String>,
+
+    /// Run only the cases whose full name contains <text>
+    #[arg(long, value_name = "text", default_value = "", hide_default_value = true)]
+    filter: String,
+
+    /// Run each file, or each case, in a process of its own
+    #[arg(long, value_name = "unit", value_enum, default_value = "file")]
+    isolate: Unit,
+
+    /// Run at most <n> processes at once (default: the number of CPUs)
+    #[arg(short, long, value_name = "n")]
+    jobs: Option<NonZeroUsize>,
+
+    /// Stop a process that reports nothing for <ms>, and fail the case that it ran
+    #[arg(long, value_name = "ms")]
+    timeout: Option<NonZeroU64>,
+
+    /// Color the output even when stdout is not a terminal
+    #[arg(long)]
+    color: bool,
+}
+
+impl Test {
+    fn run(self) -> Result<Output> {
+        let cpus = || std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        let options = test::Options {
+            paths: self.paths,
+            exclude: self.exclude,
+            filter: self.filter,
+            isolate: match self.isolate {
+                Unit::File => test::Unit::File,
+                Unit::Case => test::Unit::Case,
+            },
+            jobs: self.jobs.map_or_else(cpus, NonZeroUsize::get),
+            timeout: self.timeout.map(|ms| Duration::from_millis(ms.get())),
+            host: self.host,
+            neovim: self.neovim,
+            has_color: self.color || std::io::stdout().is_terminal(),
+        };
+        test::run(&options).map(Output::status)
+    }
+}
+
+/// Run a script from nvelope.json or a Lua file, or list the scripts
 ///
 /// Runs <script>, a shell command under "scripts" in nvelope.json, with <args> added
 /// to its end, and exits with its status. Without <script>, lists the scripts. In a
 /// script, `nvl` is this nvl, and VIMRUNTIME is the runtime of the script's Neovim.
+///
+/// Runs <file.lua> where the project's code runs: in Neovim with "neovim" in `libs`
+/// or with --neovim, and in the LuaJIT inside nvl without `libs`. The file can
+/// require the project's modules.
 #[derive(Args)]
 #[command(
-    override_usage = "nvl run [--neovim <versions>] [<script>] [-- <args>]",
+    override_usage = "nvl run [--neovim <versions>] [<script>|<file.lua>] [-- <args>]",
     verbatim_doc_comment
 )]
 struct Run {
@@ -634,6 +722,14 @@ struct RunBuildScript {
     script: String,
     out: PathBuf,
     libs: Vec<String>,
+}
+
+#[derive(Args)]
+struct RunLua {
+    script: String,
+
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
 }
 
 /// The versions of this program and of the Neovim on PATH, whose definitions `check` reads.
@@ -716,6 +812,7 @@ fn run() -> Result<Output> {
         Command::Ls(_) => deps::list().map(report),
         Command::Fmt(command) => command.run(),
         Command::Check(command) => command.run(),
+        Command::Test(command) => command.run(),
         Command::Lsp(_) => Ok(Output::status(lsp::run()?)),
         Command::Nvim(command) => command.run(),
         Command::Run(command) => command.run(),
@@ -726,6 +823,10 @@ fn run() -> Result<Output> {
         Command::RunBuildScript(RunBuildScript { script, out, libs }) => {
             // The nvl that runs this command reports the message as its own.
             let result = build::run_script(&script, &out, libs);
+            Ok(Output::status(result.map_or_else(|Error(message)| { eprintln!("{message}"); 1 }, |()| 0)))
+        }
+        Command::RunLua(RunLua { script, args }) => {
+            let result = interpreter::run_lua(&script, args);
             Ok(Output::status(result.map_or_else(|Error(message)| { eprintln!("{message}"); 1 }, |()| 0)))
         }
     }

@@ -499,12 +499,16 @@ the build mode, version, and commit. What makes them virtual is that one
 gets the same code in both, so it is an ordinary module that a build script
 writes.
 
+A project lists the virtual modules that it uses under `virtual` in
+`nvelope.json`, because each one is a file that git tracks. A project that uses
+none gets none.
+
 The development files at `lua/<name>/vendor/nvl/build.lua` and
 `lua/<name>/vendor/nvl/embed.lua` are real implementations, not no-ops. The
 build module reports development values. The embed module reads the referenced
 file from disk. Tests and a plugin running from its source tree therefore see
-the same behavior they will ship. `nvl install` generates and restores every
-virtual module development file, and git tracks them. The source requires
+the same behavior they will ship. `nvl install` generates and restores the
+development file of each listed module, and git tracks them. The source requires
 these files at run time, so a clone straight from the repository runs without
 `nvl install`.
 
@@ -517,8 +521,7 @@ removal. The generated development files are skipped during discovery, and an
 installed dependency carries the production values rather than a reference to
 the source files.
 
-The build does not need a manifest entry to recognize these modules. Their
-reserved module ids and literal uses are enough. The transform follows one
+A build recognizes these modules by their reserved ids. The transform follows one
 local binding. `nvelope.parser` has scope analysis, so a later version can
 handle shadowing and reassignment with real lexical scope; see
 [`TODO.md`](../TODO.md).
@@ -540,7 +543,7 @@ Development and a bundle run the same generated module, so the annotations are
 read ahead of time in both. An example is `myplugin.Opts`:
 
 1. The build script `lua/myplugin/types.build.lua` calls
-   `require('myplugin.vendor.nvl.types').generate()`.
+   `require('nvl.types').generate()`.
 2. That reads the annotations under `lua/` and the literal names that the
    checks through `myplugin.types` pass.
 3. It writes each reached class as the calls that make its checker, such as
@@ -561,12 +564,11 @@ The module follows the annotations whenever `nvl build` runs, i.e. in the
 test scripts, `install`, `bundle`, and the `.nvim.lua` save hook, and
 `install --frozen` fails in CI on a module that does not match them.
 
-The build script reaches the generator through a plain `require` of a
-virtual module, so the editor checks the script against the module's stub.
-The stub's `generate()` raises: only `nvl build` implements it, as a
-compiler implements an intrinsic. A virtual module is therefore either real
-code that a build evaluates ahead of time, such as `build` and `embed`, or a
-stub that a build resolves to its own code, such as `types`.
+The build script reaches the generator through `nvl.types`, a built-in module. Such
+a module exists only while `nvl` runs the code, i.e. in a build script or in a spec.
+So it needs no file in the project and no entry in the manifest, and a virtual module
+does, because it runs in the plugin of a user who has no `nvl`. `nvl check` knows the
+types of the built-in modules, and reports a use of one anywhere else.
 
 The checkers use the LuaCATS words, such as `t.optional` and `t.union`, so a
 reader of the bundle recognizes each annotation in its checker.
@@ -939,6 +941,19 @@ Nightly changes every day, so nvl compares an installed nightly with its
 release at most once a day. A run of the specs a few times an hour then needs
 no network, and still uses a nightly at most one day old.
 
+## Why the specs run in other processes
+
+`nvl test` starts a process for each spec file, and that process is the host of the
+project's code, such as `nvim --clean -l`. A spec that crashes the host, never ends, or
+leaves a global behind then cannot change the result of another file. The process writes
+each event to a file as it happens, and `nvl` reads the file afterwards, so it knows which
+cases a crash left out.
+
+The host decides as little as possible. `nvl.test` is plain Lua without `vim`, so a library
+that needs no Neovim can prove it: its specs run in the LuaJIT inside `nvl`. What only
+Neovim has is in `nvl.test.neovim`, which exists for a project with that library. An
+example is a second Neovim that a spec drives.
+
 ## Why scripts are plain shell commands
 
 A project needs a few commands, such as one that runs its specs on every
@@ -947,8 +962,7 @@ not know what nvl knows: 1. which files `nvl install` still has to write,
 2. where each Neovim version is, and 3. which runtime the type checker must
 read. So every project repeated that setup in its own configuration, and the
 copies drifted apart. `nvl run` supplies those three, and the command itself
-stays the project's own, i.e. nvl does not know which test runner or formatter
-it runs.
+stays the project's own, i.e. nvl does not know what it runs.
 
 A script is one string, with no list of dependencies, no environment table, and
 no cache. The shell already joins steps with `&&`, and stops at the first one

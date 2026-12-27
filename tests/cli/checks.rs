@@ -26,7 +26,7 @@ fn project_of(files: &[(&str, &str)], refined: &[&str]) -> Project {
     let uses: String = checks.chain(refines).collect();
     let project = Project::new(files);
     project.write("nvelope.json", r#"{ "name": "my", "libs": ["neovim"] }"#);
-    project.write("lua/my/checks.build.lua", "return require('my.vendor.nvl.types').generate()\n");
+    project.write("lua/my/checks.build.lua", "return require('nvl.types').generate()\n");
     project.write("lua/my/uses.lua", &format!("local types = require 'my.checks'\n{uses}return types\n"));
     project
 }

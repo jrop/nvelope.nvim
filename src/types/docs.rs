@@ -1,7 +1,7 @@
 //! Reads the annotation comments of a source, and finds which line of code each one is about.
 //! Everything that needs an annotation reads it from here: the lexer finds the comments, so
 //! text in a string never counts as one.
-use super::syntax::{self, Field, FieldKey, Type, TypeKind, TypeParam, is_blank, is_word, skip, word};
+use super::syntax::{self, Field, FieldKey, Type, TokenType, TypeKind, TypeParam, Word, is_blank, is_word, skip, word};
 use crate::parser::{Edit, Lines, Outline, Span, Trivia, outline};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -176,6 +176,8 @@ pub struct Doc {
     pub written: Vec<Type>,
     /// Every type parameter that a tag declares.
     pub type_params: Vec<TypeParam>,
+    /// Every word and sign that is not a description.
+    pub words: Vec<Word>,
 }
 
 /// One run of comment lines, or a comment beside code.
@@ -276,6 +278,20 @@ impl<'a> Reader<'a> {
         self.source.get(pos).copied()
     }
 
+    /// Notes what some of the text is.
+    fn note(&mut self, range: Range<usize>, kind: TokenType) {
+        self.doc.words.push(Word { range, kind });
+    }
+
+    /// Notes the `?` at `pos`, when there is one, and says whether there is.
+    fn is_optional(&mut self, pos: usize) -> bool {
+        let found = self.at(pos) == Some(b'?');
+        if found {
+            self.note(pos..pos + 1, TokenType::Operator);
+        }
+        found
+    }
+
     fn blanks(&self, pos: usize) -> usize {
         skip(self.source, pos, is_blank)
     }
@@ -300,14 +316,14 @@ impl<'a> Reader<'a> {
     }
 
     fn read_type(&mut self, pos: usize) -> (Type, usize) {
-        let (read, end) = syntax::parse(self.source, pos);
+        let (read, end) = syntax::parse(self.source, pos, &mut self.doc.words);
         self.consumed = end;
         self.doc.written.push(read.clone());
         (read, end)
     }
 
     fn read_type_params(&mut self, pos: usize) -> (Vec<TypeParam>, usize) {
-        let (params, end) = syntax::type_params(self.source, pos);
+        let (params, end) = syntax::type_params(self.source, pos, &mut self.doc.words);
         self.consumed = end;
         self.doc.type_params.extend(params.iter().cloned());
         self.doc.written.extend(params.iter().filter_map(|param| param.bound.clone()));
@@ -335,9 +351,19 @@ impl<'a> Reader<'a> {
     /// The name of a declaration, such as `my.Box<T>` after `(exact)`, its type parameters,
     /// and where it stops.
     fn generic_name(&mut self, pos: usize) -> Option<(NamePlace, Vec<TypeParam>, usize)> {
-        let start = balanced(self.source, pos).map_or(pos, |end| self.blanks(end));
+        let brackets = balanced(self.source, pos);
+        let start = brackets.map_or(pos, |end| self.blanks(end));
         let mut end = word(self.source, start, |byte| is_word(byte) || byte == b'.')?;
         end += usize::from(self.at(end) == Some(b'*'));
+        let mut inside = pos;
+        while let Some(stop) = brackets.filter(|stop| inside < *stop) {
+            let modifier = inside..skip(self.source, inside, is_word).min(stop);
+            inside = modifier.end + 1;
+            if !modifier.is_empty() {
+                self.note(modifier, TokenType::Keyword);
+            }
+        }
+        self.note(start..end, TokenType::Type);
         let name = NamePlace { name: syntax::text(self.source, start, end), start };
         if self.at(end) != Some(b'<') {
             return Some((name, Vec::new(), end));
@@ -386,6 +412,7 @@ impl<'a> Reader<'a> {
             }
             "return_cast" => {
                 let Some((name, end)) = self.text_of(pos, is_word) else { return };
+                self.note(pos..end, TokenType::Parameter);
                 let start = self.blanks(end);
                 if start > end {
                     self.doc.return_cast = Some((name, self.read_type(start).0));
@@ -403,8 +430,11 @@ impl<'a> Reader<'a> {
             "module" => {
                 let is_quote = |byte: u8| matches!(byte, b'"' | b'\'');
                 let quoted = self.at(pos).is_some_and(is_quote);
-                let name = self.text_of(pos + 1, |byte| !is_quote(byte)).filter(|_| quoted);
-                self.doc.module = name.map(|(name, _)| name);
+                self.doc.module = None;
+                if let Some((name, end)) = self.text_of(pos + 1, |byte| !is_quote(byte)).filter(|_| quoted) {
+                    self.note(pos..end + 1, TokenType::String);
+                    self.doc.module = Some(name);
+                }
             }
             "private" | "package" | "protected" => self.doc.access = Access::new(tag),
             "deprecated" => {
@@ -413,12 +443,14 @@ impl<'a> Reader<'a> {
             }
             "nodiscard" => self.doc.is_nodiscard = true,
             "intrinsic" => {
-                if let Some((name, _)) = self.text_of(pos, |byte| is_word(byte) || byte == b'.') {
+                if let Some((name, end)) = self.text_of(pos, |byte| is_word(byte) || byte == b'.') {
+                    self.note(pos..end, TokenType::Function);
                     self.doc.intrinsic = Some(NamePlace { name, start: pos });
                 }
             }
             "shares_name" => {
-                let Some((name, _)) = self.text_of(pos, is_word) else { return };
+                let Some((name, end)) = self.text_of(pos, is_word) else { return };
+                self.note(pos..end, TokenType::Parameter);
                 self.doc.shares_name = Some(name.clone());
                 self.doc.param_names.push(NamePlace { name, start: pos });
             }
@@ -469,6 +501,7 @@ impl<'a> Reader<'a> {
             return;
         }
         let mark = pos + 1 + usize::from(matches!(self.at(pos + 1), Some(b'>' | b'+')));
+        self.note(pos..mark, TokenType::Operator);
         let (read, _) = self.read_type(self.blanks(mark));
         self.doc.aliases.last_mut().expect("an alias is open").types.push(read);
     }
@@ -481,6 +514,7 @@ impl<'a> Reader<'a> {
         let first = syntax::text(self.source, pos, access_end);
         let mut access = Access::new(&first);
         if (access.is_some() || first == "public") && self.blanks(access_end) > access_end {
+            self.note(pos..access_end, TokenType::Keyword);
             pos = self.blanks(access_end);
         } else {
             access = None;
@@ -488,7 +522,8 @@ impl<'a> Reader<'a> {
         let mut start = pos;
         let field = if let Some(end) = word(self.source, pos, |byte| is_word(byte) || byte == b'.') {
             let key = FieldKey::Literal(syntax::Literal::String(self.source[pos..end].to_vec()));
-            let optional = self.at(end) == Some(b'?');
+            self.note(pos..end, TokenType::Property);
+            let optional = self.is_optional(end);
             let (value, _) = self.read_type(self.blanks(end + usize::from(optional)));
             Field { key, optional, value }
         } else if self.at(pos) == Some(b'[') {
@@ -496,7 +531,7 @@ impl<'a> Reader<'a> {
             let (key, end) = self.read_type(pos + 1);
             let bracket = self.blanks(end);
             let is_closed = self.at(bracket) == Some(b']');
-            let optional = is_closed && self.at(bracket + 1) == Some(b'?');
+            let optional = is_closed && self.is_optional(bracket + 1);
             let start = if is_closed { self.blanks(bracket + 1 + usize::from(optional)) } else { end };
             let (value, _) = self.read_type(start);
             Field { key: key.into(), optional, value }
@@ -508,11 +543,16 @@ impl<'a> Reader<'a> {
 
     fn cast(&mut self, pos: usize, comment: usize) {
         let Some((name, end)) = self.text_of(pos, |byte| is_word(byte) || byte == b'.') else { return };
+        self.note(pos..end, TokenType::Variable);
         let mut steps = Vec::new();
         let mut next = Some(self.blanks(end)).filter(|start| *start > end);
         while let Some(pos) = next {
             let sign = self.at(pos).filter(|byte| matches!(byte, b'+' | b'-'));
-            let end = if sign.is_some() && self.at(pos + 1) == Some(b'?') {
+            let is_nil = sign.is_some() && self.at(pos + 1) == Some(b'?');
+            if sign.is_some() {
+                self.note(pos..pos + 1 + usize::from(is_nil), TokenType::Operator);
+            }
+            let end = if is_nil {
                 steps.push(CastStep { sign, value: None });
                 pos + 2
             } else {
@@ -527,9 +567,10 @@ impl<'a> Reader<'a> {
 
     fn param(&mut self, pos: usize) {
         let Some((name, end)) = self.text_of(pos, |byte| is_word(byte) || byte == b'.') else { return };
+        self.note(pos..end, TokenType::Parameter);
         self.doc.has_signature = true;
         self.doc.param_names.push(NamePlace { name: name.clone(), start: pos });
-        let optional = self.at(end) == Some(b'?');
+        let optional = self.is_optional(end);
         if self.doc.params.contains_key(&name) {
             self.doc.repeated_params.push(NamePlace { name: name.clone(), start: pos });
         }
@@ -547,6 +588,7 @@ impl<'a> Reader<'a> {
         if name_end == pos || self.at(colon) != Some(b':') {
             return;
         }
+        self.note(pos..name_end, TokenType::Function);
         let has_operand =
             self.at(name_end) == Some(b'(') && !matches!(self.at(name_end + 1), Some(b'(' | b')'));
         let operand = has_operand.then(|| self.read_type(name_end + 1).0);
@@ -560,6 +602,7 @@ impl<'a> Reader<'a> {
     /// Such as `a or b`.
     fn writes(&mut self, mut pos: usize) {
         while let Some((name, end)) = self.text_of(pos, is_word) {
+            self.note(pos..end, TokenType::Parameter);
             self.doc.writes.push(name.clone());
             self.doc.param_names.push(NamePlace { name, start: pos });
             let or = self.blanks(end);
@@ -567,6 +610,7 @@ impl<'a> Reader<'a> {
             if or == end || !self.source[or..].starts_with(b"or") || next == or + 2 {
                 return;
             }
+            self.note(or..or + 2, TokenType::Keyword);
             pos = next;
         }
     }
@@ -587,6 +631,11 @@ pub struct Declared {
 impl Comment {
     pub fn tag<'a>(&self, source: &'a [u8]) -> &'a str {
         std::str::from_utf8(&source[self.tag.clone()]).expect("a tag holds only letters and _")
+    }
+
+    /// Where the tag is, with its `@`. It is empty without a tag.
+    pub fn tag_range(&self) -> Range<usize> {
+        self.tag.start - usize::from(!self.tag.is_empty())..self.tag.end
     }
 
     /// Nothing for a plain comment. The second value says whether it is a `---` line, not
@@ -692,6 +741,12 @@ impl SourceDocs {
         }
     }
 
+    /// The place of one byte of the source.
+    pub fn span(&self, start: usize) -> Span {
+        let (line, column) = self.lines.position(start);
+        Span { start: start as u32, end: start as u32 + 1, line, column, end_line: line, end_column: column + 1 }
+    }
+
     /// The block above a line of code.
     pub fn before(&self, line: u32) -> Option<usize> {
         self.before.get(&line).copied()
@@ -710,6 +765,9 @@ impl SourceDocs {
                 let comment = &self.comments[id];
                 // A type can continue on the lines below its tag.
                 if comment.span.start as usize >= reader.consumed {
+                    if !comment.tag_range().is_empty() {
+                        reader.note(comment.tag_range(), TokenType::Keyword);
+                    }
                     reader.read_tag(comment.tag(&self.source), comment.pos, id, comment.span.line);
                 }
             }

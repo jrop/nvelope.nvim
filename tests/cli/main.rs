@@ -16,6 +16,7 @@ mod lsp;
 mod lower;
 mod project_files;
 mod require;
+mod test;
 mod types;
 mod vendored;
 mod virtual_module;

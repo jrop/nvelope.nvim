@@ -75,3 +75,28 @@ fn a_function_may_require_the_module_that_loads_its_own() {
     ]);
     assert!(!check(&folder.0).iter().any(|finding| finding.code == "require-cycle"));
 }
+
+#[test]
+fn compares_a_known_item_with_a_new_value_when_that_reads_another_file_first() {
+    let x = "\
+--- @class x.X
+--- @field name string
+local X = {}
+function X.start() end
+print 'loaded'
+return X
+";
+    let a = "\
+--- @param known { name: string, start: fun() }[]
+--- @param given x.X[]
+--- @param x x.X
+return function(known, given, x)
+  if not known[1] then return end
+  given[1] = x
+  return known[1].name
+end
+";
+    let folder = project(&[("lua/a.lua", a), ("lua/x.lua", x)]);
+    let errors: Vec<Finding> = check(&folder.0).into_iter().filter(|finding| finding.code != "unused-function").collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}

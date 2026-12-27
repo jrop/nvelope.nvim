@@ -58,7 +58,7 @@ fn show(node: &Type) -> String {
 }
 
 fn read(text: &str) -> Type {
-    parse(text.as_bytes(), 0).0
+    parse(text.as_bytes(), 0, &mut Vec::new()).0
 }
 
 #[track_caller]
@@ -89,14 +89,14 @@ fn reads_literals() {
 #[test]
 fn stops_after_the_type_where_a_description_starts() {
     let text = "string[] the names, in order";
-    let (read, end) = parse(text.as_bytes(), 0);
+    let (read, end) = parse(text.as_bytes(), 0, &mut Vec::new());
     assert_eq!(read.text, "string[]");
     assert_eq!(&text[end..], " the names, in order");
 }
 
 #[test]
 fn gives_each_node_its_text_and_where_it_starts_in_the_source() {
-    let (read, _) = parse(b"--- @type string|my.Class", 10);
+    let (read, _) = parse(b"--- @type string|my.Class", 10, &mut Vec::new());
     assert_eq!(read.start, 10);
     let TypeKind::Union(members) = &read.kind else { panic!("{read:?}") };
     assert_eq!((members[1].start, &*members[1].text), (17, "my.Class"));
@@ -120,7 +120,7 @@ fn reads_table_types_and_tuples() {
 #[test]
 fn reads_a_type_that_continues_on_the_next_comment_line_inside_brackets() {
     let text = "{\n---   x: A,\n---   y: B,\n--- }\n--- more";
-    let (read, end) = parse(text.as_bytes(), 0);
+    let (read, end) = parse(text.as_bytes(), 0, &mut Vec::new());
     assert_eq!(show(&read), r#"table("x": A, "y": B)"#);
     assert_eq!(read.text, "{ x: A, y: B, }");
     assert_eq!(&text[end..], "\n--- more");

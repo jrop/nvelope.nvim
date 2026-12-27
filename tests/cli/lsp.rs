@@ -15,6 +15,8 @@ struct Client {
     stdin: ChildStdin,
     messages: Receiver<Json>,
     requests: u32,
+    /// What the server says that it can do.
+    capabilities: Json,
     /// The text of each open file, by its path in the project.
     texts: HashMap<String, String>,
     /// The latest diagnostics of each file, by its URI.
@@ -101,9 +103,10 @@ impl Client {
         });
         let stdin = server.stdin.take().unwrap();
         let (texts, diagnostics) = (HashMap::new(), HashMap::new());
-        let mut client = Client { project, server, stdin, messages, requests: 0, texts, diagnostics };
+        let mut client = Client { project, server, stdin, messages, requests: 0, capabilities: Json::Null, texts, diagnostics };
         let root = client.uri("");
-        client.request("initialize", json!({ "rootUri": root.trim_end_matches('/'), "capabilities": {} }));
+        let params = json!({ "rootUri": root.trim_end_matches('/'), "capabilities": {} });
+        client.capabilities = client.request("initialize", params)["capabilities"].clone();
         client.notify("initialized", json!({}));
         client.open_file(INIT);
         client
@@ -1560,4 +1563,226 @@ function Box.nested.run [run] 25-25
 function helper [helper] 26-26
 "
     );
+}
+
+// ----------------------------------------------------------------------------
+// Semantic tokens
+// ----------------------------------------------------------------------------
+
+impl Client {
+    /// The tokens of the text, one line for each line that has some, as `text:type`.
+    fn tokens(&mut self, text: &str) -> String {
+        self.change(INIT, text);
+        let types = self.capabilities["semanticTokensProvider"]["legend"]["tokenTypes"].clone();
+        let params = json!({ "textDocument": { "uri": self.uri(INIT) } });
+        let answer = self.request("textDocument/semanticTokens/full", params);
+        let data: Vec<usize> = serde_json::from_value(answer["data"].clone()).unwrap();
+        let lines: Vec<Vec<u16>> = text.split('\n').map(|line| line.encode_utf16().collect()).collect();
+        let (mut out, mut line, mut start) = (String::new(), 0, 0);
+        for token in data.chunks(5) {
+            let &[lines_on, units_on, length, kind, modifiers] = token else { panic!("{token:?} is no token") };
+            assert_eq!(modifiers, 0);
+            if lines_on > 0 {
+                (line, start) = (line + lines_on, 0);
+            }
+            if !out.is_empty() {
+                out.push(if lines_on > 0 { '\n' } else { ' ' });
+            }
+            start += units_on;
+            let text = String::from_utf16(&lines[line][start..start + length]).unwrap();
+            out.push_str(&format!("{text}:{}", types[kind].as_str().unwrap()));
+        }
+        out
+    }
+}
+
+#[test]
+fn tells_the_type_of_each_token_also_in_the_extended_syntax() {
+    let mut client = Client::open(&[(INIT, "")]);
+    let mut are = |code: &str, wanted: &str| assert_eq!(client.tokens(code), wanted, "{code}");
+    are(
+        "const a = b?.c ?? 0b1\n",
+        "const:keyword a:variable =:operator b:variable ?.:operator c:property ??:operator 0b1:number",
+    );
+    are(
+        "while x do continue end\n",
+        "while:keyword x:variable do:keyword continue:keyword end:keyword",
+    );
+    // Without their meaning as a statement, the two words are names.
+    are("continue = const\n", "continue:variable =:operator const:variable");
+    are(
+        "local f = |a| -> a * 2\n",
+        "local:keyword f:function =:operator |:operator a:parameter |:operator ->:operator a:parameter \
+         *:operator 2:number",
+    );
+    are(
+        "x += y != 1 ? 'a' : z\n",
+        "x:variable +=:operator y:variable !=:operator 1:number ?:operator ::operator z:variable",
+    );
+    are(
+        "if a || !b and not c then end\n",
+        "if:keyword a:variable ||:operator !:operator b:variable and:keyword not:keyword c:variable \
+         then:keyword end:keyword",
+    );
+    are(
+        "function M.go(self, n, ...)\n  return n, self, M\nend\n",
+        "function:keyword M:variable go:function self:parameter n:parameter\n\
+         return:keyword n:parameter self:parameter M:variable\nend:keyword",
+    );
+    are(
+        "function M:go() end\nm:go()\nm.a.go 'x'\ngo {}\n",
+        "function:keyword M:variable go:method end:keyword\nm:variable go:method\n\
+         m:variable a:property go:function\ngo:function",
+    );
+    are(
+        "local t = { a = 1, b = function() end, ['c'] = true, d }\n",
+        "local:keyword t:variable =:operator a:property =:operator 1:number b:function =:operator \
+         function:keyword end:keyword =:operator d:variable",
+    );
+    are(
+        "local function go() end\nM.x, M.y = go, function() end\n",
+        "local:keyword function:keyword go:function end:keyword\n\
+         M:variable x:property M:variable y:function =:operator go:variable function:keyword end:keyword",
+    );
+    are("goto done\n::done::\n", "goto:keyword");
+}
+
+#[test]
+fn tells_the_tokens_of_a_text_that_is_not_complete_in_utf_16_units() {
+    let mut client = Client::open(&[(INIT, "")]);
+    let text = "local a = '😀' .. b\n-- a comment\nlocal c = a.\n";
+    let wanted = "local:keyword a:variable =:operator ..:operator b:variable\n\
+                  local:keyword c:variable =:operator a:variable";
+    assert_eq!(client.tokens(text), wanted);
+    assert_eq!(client.tokens(""), "");
+}
+
+#[test]
+fn tells_the_tokens_of_the_annotations_and_none_in_their_descriptions() {
+    let mut client = Client::open(&[(INIT, "")]);
+    let mut are = |code: &str, wanted: &str| assert_eq!(client.tokens(code), wanted, "{code}");
+    are(
+        "--- Reads a string.\n--- @param box? my.Box|nil the integer box\n--- @return string the text\n",
+        "@param:keyword box:parameter ?:operator my.Box:type |:operator nil:type\n@return:keyword string:type",
+    );
+    are(
+        "--- @class (exact) my.Box<T: table>: my.Base, { x: 1 }\n--- @field private name? T[]\n\
+         --- @field ['a b'] table<string, `T`>\n--- @operator add(integer): my.Box\n",
+        "@class:keyword exact:keyword my.Box:type T:type table:type my.Base:type x:property 1:number\n\
+         @field:keyword private:keyword name:property ?:operator T:type\n\
+         @field:keyword 'a b':string table:type string:type `T`:type\n\
+         @operator:keyword add:function integer:type my.Box:type",
+    );
+    are(
+        "--- @alias Mode\n--- | 'on' # the integer\n--- | false\n",
+        "@alias:keyword Mode:type\n|:operator 'on':string\n|:operator false:type",
+    );
+    are(
+        "--- @type async fun<K>(key: keyof K, ...: string?): (ok: boolean, why: string)\n",
+        "@type:keyword async:keyword fun:keyword K:type key:parameter keyof:keyword K:type string:type \
+         ?:operator ok:variable boolean:type why:variable string:type",
+    );
+    are("--- @type fun(): (string)\n", "@type:keyword fun:keyword string:type");
+    // A type can go on in the next line.
+    are(
+        "--- @type {\n---   [string]: integer,\n---   name: T }\n",
+        "@type:keyword\nstring:type integer:type\nname:property T:type",
+    );
+    are("--- @type { [K in keyof T]: K }\n", "@type:keyword K:type in:keyword keyof:keyword T:type K:type");
+    are(
+        "--- @cast x.y +string, -?\nprint(x --[[@as my.Box]])\n",
+        "@cast:keyword x.y:variable +:operator string:type -?:operator\n\
+         print:function x:variable @as:keyword my.Box:type",
+    );
+    are("-- @param x string\nlocal s = '--- @type string'\n", "local:keyword s:variable =:operator");
+}
+
+const ANNOTATED: &str = "\
+--- A box of things.
+--- @class demo.Box<T: table>
+--- @field name? string
+--- @field items T[]
+
+--- How fast.
+--- @alias demo.Mode 'slow'|'fast'
+
+--- @generic K: table
+--- @param box? demo.Box<K> the box
+--- @param mode demo.Mode
+--- @param each fun(box: integer): missing.Type
+--- @return integer count
+--- @nodiscard
+local function read(box, mode, each) return 1, box, mode, each end
+return read
+";
+
+#[test]
+fn shows_what_the_names_in_an_annotation_mean() {
+    let mut client = Client::open(&[(INIT, ANNOTATED)]);
+    let class = |of: &str| format!("demo.Box<{of}> {{\n  items: {of}[],\n  name?: string,\n}}");
+    let mut is = |marked: &str, code: &str, text: &str| {
+        let text = if text.is_empty() { String::new() } else { format!("\n\n{text}") };
+        assert_eq!(client.hover(marked), Some(lua_block(code) + &text), "{marked}");
+    };
+    is("--- @class demo.B|ox<T: table>", &class("T"), "A box of things.");
+    is("--- @param box? demo|.Box<K> the box", &class("K"), "A box of things.");
+    is("--- @param box? demo.Box<|K> the box", "K: table", "");
+    is("--- @param b|ox? demo.Box<K> the box", "box: demo.Box<K>?", "");
+    is("--- @field na|me? string", "name: string?", "");
+    is("--- @field items |T[]", "T: table", "");
+    is("--- @param mode demo.Mo|de", "demo.Mode = 'slow'|'fast'", "How fast.");
+    is("--- @alias demo.M|ode 'slow'|'fast'", "demo.Mode = 'slow'|'fast'", "How fast.");
+    is("--- @return inte|ger count", "integer", "");
+    for marked in [
+        "--- @param box? demo.Box<K> the b|ox",
+        "--- @param each fun(box: integer): miss|ing.Type",
+        "--- How f|ast.",
+    ] {
+        assert_eq!(client.hover(marked), None, "{marked}");
+    }
+}
+
+#[test]
+fn shows_the_type_of_each_name_that_an_annotation_describes() {
+    let source = "\
+--- @param box { size?: integer, near: demo.Near }
+--- @param each fun(first?: string, rest): (ok: boolean)
+--- @writes box
+--- @return_cast each function
+local function read(box, each) box.size = 1 return each end
+
+--- @param value string|integer|nil
+local function show(value)
+  print(value)
+  --- @cast value -nil
+  print(value)
+end
+
+--- @class demo.Near
+return { read = read, show = show }
+";
+    let mut client = Client::open(&[(INIT, source)]);
+    let shape = "box: {\n  near: demo.Near,\n  size?: integer,\n}";
+    for (marked, code) in [
+        ("--- @param box { si|ze?: integer, near: demo.Near }", "size: integer?"),
+        ("--- @param box { size?: integer, ne|ar: demo.Near }", "near: demo.Near"),
+        ("--- @param each fun(fi|rst?: string, rest): (ok: boolean)", "first: string?"),
+        ("--- @param each fun(first?: string, rest): (o|k: boolean)", "ok: boolean"),
+        ("--- @writes b|ox", shape),
+        ("--- @param b|ox { size?: integer, near: demo.Near }", shape),
+        ("--- @return_cast ea|ch function", "each: function"),
+        ("  --- @cast va|lue -nil", "value: integer|string"),
+    ] {
+        client.hovers(marked, code);
+    }
+    assert_eq!(client.hover("--- @param each fun(first?: string, re|st): (ok: boolean)"), None);
+}
+
+#[test]
+fn shows_what_a_tag_means() {
+    let mut client = Client::open(&[(INIT, ANNOTATED)]);
+    let wanted = lua_block("@nodiscard") + "\n\nA call has to use what the function returns.";
+    assert_eq!(client.hover("--- @nodis|card"), Some(wanted.clone()));
+    assert_eq!(client.hover("--- |@nodiscard"), Some(wanted));
+    contains(&client.hover("--- @pa|ram mode demo.Mode").unwrap(), "@param <name>[?] <type>");
 }

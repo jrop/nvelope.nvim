@@ -523,9 +523,6 @@ fn restores_the_ignored_files_of_a_fresh_clone_under_a_frozen_install() {
     }
     assert_eq!(project.nvl(&["install", "--frozen"]).ok(), "restored tool\n");
     assert_eq!(project.lua("return type(require('myplug.vendor.tool').util)"), json!("table"));
-    for kind in ["build", "embed"] {
-        assert!(project.has(&format!("lua/myplug/vendor/nvl/{kind}.lua")), "{kind}");
-    }
 }
 
 #[test]

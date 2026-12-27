@@ -5,7 +5,7 @@ use crate::{Result, files, git};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const KINDS: [&str; 3] = ["build", "embed", "types"];
+pub const KINDS: [&str; 2] = ["build", "embed"];
 
 const BUILD: &str = "return { commit = 'dev', mode = 'development', version = 'dev' }\n";
 
@@ -26,22 +26,6 @@ end
 return M
 "#;
 
-const TYPES: &str = r#"local M = {}
-
---- The source of the types module that the calling build script writes: a
---- checker for each class that a check through that module names. Only
---- `nvl build` implements it, so a script returns its result:
----
---- ```lua
---- -- lua/<name>/types.build.lua
---- return require('@MODULE@').generate()
---- ```
---- @return string
-function M.generate() error('@MODULE@.generate runs only inside nvl build', 2) end
-
-return M
-"#;
-
 /// The kind of the virtual module `module`, or nothing for an ordinary module.
 pub fn kind(module: &str) -> Option<&'static str> {
     let (package, name) = module.rsplit_once('.')?;
@@ -54,14 +38,19 @@ pub fn is_dev_path(path: &str) -> bool {
     path.split_once('/').is_some_and(|(_, below)| below.starts_with("vendor/nvl/"))
 }
 
-/// The file of each virtual module, by path below the project, with its kind.
-pub fn dev_files(project: &str) -> BTreeMap<String, (&'static str, String)> {
+/// What to do when the module of a kind is not there.
+pub fn advice(kind: &str) -> String {
+    format!("add {kind:?} to `virtual` in nvelope.json, and run `nvl install`")
+}
+
+/// The file of each virtual module in `kinds`, by path below the project, with its kind.
+pub fn dev_files(project: &str, kinds: &[&'static str]) -> BTreeMap<String, (&'static str, String)> {
     let file = |(kind, source): (&'static str, &str)| {
         let path = format!("lua/{project}/vendor/nvl/{kind}.lua");
         let module = format!("{project}.vendor.nvl.{kind}");
         (path.clone(), (kind, source.replace("@MODULE@", &module).replace("@PATH@", &path)))
     };
-    KINDS.into_iter().zip([BUILD, EMBED, TYPES]).map(file).collect()
+    KINDS.into_iter().zip([BUILD, EMBED]).filter(|(kind, _)| kinds.contains(kind)).map(file).collect()
 }
 
 /// The directory that embedded paths are relative to: the project holding the nearest

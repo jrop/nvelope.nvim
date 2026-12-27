@@ -29,11 +29,11 @@ file calls bundled module functions directly. Calls it cannot resolve stay
 ordinary host `require` calls. The generated file returns the module you name,
 as `require` would, or a registry of lazy loaders when you name none.
 
-Nvelope also supplies virtual modules under `<name>.vendor.nvl.*`. `embed`
-reads a file from disk during development and embeds its contents in a
-production bundle. `build` reports development or production metadata,
-version, and commit. `types` checks a value against a LuaCATS class at
-runtime. See [Stamp build metadata](docs/how-to.md#stamp-build-metadata),
+Nvelope also supplies virtual modules, which a project turns on in
+`nvelope.json`. `embed` reads a file from disk during development and embeds its
+contents in a production bundle. `build` reports development or production
+metadata, version, and commit. A build script can write a module that checks a
+value against a LuaCATS class at runtime. See [Stamp build metadata](docs/how-to.md#stamp-build-metadata),
 [Embed a file in the bundle](docs/how-to.md#embed-a-file-in-the-bundle), and
 [Check a value against its annotation](docs/how-to.md#check-a-value-against-its-annotation).
 
@@ -46,9 +46,14 @@ of such data into a literal. See
 its published sha256, and runs them. See
 [Run a specific Neovim version](docs/how-to.md#run-a-specific-neovim-version).
 
+`nvl test` runs the project's specs, each file in a process of its own. They run in
+Neovim for a Neovim plugin, and in the LuaJIT inside `nvl` for a plain LuaJIT
+project. See [Test a project](docs/how-to.md#test-a-project).
+
 `nvl run` runs the project's own commands, which are under `scripts` in
-`nvelope.json`. An example is `nvl run --neovim 0.10.4,nightly test`, which runs
-the `test` script on two Neovim versions. See [`run`](docs/reference.md#run).
+`nvelope.json`, or a Lua file. An example is `nvl run --neovim 0.10.4,nightly ci`,
+which runs the `ci` script on two Neovim versions. See
+[`run`](docs/reference.md#run).
 
 `nvl skill` prints a SKILL.md that teaches a coding agent to use nvelope. See
 [Teach a coding agent to use nvelope](docs/how-to.md#teach-a-coding-agent-to-use-nvelope).

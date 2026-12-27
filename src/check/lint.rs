@@ -134,7 +134,6 @@ impl Checker {
 impl File {
     /// The place of one byte of the source.
     pub fn position(&self, start: usize) -> Span {
-        let (line, column) = self.docs.lines.position(start);
-        Span { start: start as u32, end: start as u32 + 1, line, column, end_line: line, end_column: column + 1 }
+        self.docs.span(start)
     }
 }

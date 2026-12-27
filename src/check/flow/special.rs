@@ -7,6 +7,7 @@ use crate::check::relate::Lookup;
 use crate::check::state::{Change, Dead};
 use crate::check::types::{Facts, Field, Fields, Function, Kind as TypeKind, Pack, Param, Shape, Type};
 use crate::literal::Key;
+use crate::{builtin, virtual_module};
 use crate::parser::{Kind, NodeId};
 use std::rc::Rc;
 
@@ -21,8 +22,8 @@ impl Checker {
                 let Key::String(name) = constant(self.current().tree(), first)? else { return None };
                 let name = String::from_utf8_lossy(&name);
                 let module = self.module(&name);
-                if module.is_none() {
-                    self.report(first, "unresolved-require", || format!("cannot find the module `{name}`"));
+                if let Some(problem) = self.problem_of_require(&name, module.is_some()) {
+                    self.report(first, "unresolved-require", || problem);
                 }
                 Some(one(module.unwrap_or_else(|| self.any())))
             }
@@ -48,6 +49,24 @@ impl Checker {
             "ipairs" => Some(one(self.call_ipairs(first))),
             _ => None,
         }
+    }
+
+    /// Why the running code cannot require the module `name`.
+    fn problem_of_require(&self, name: &str, is_found: bool) -> Option<String> {
+        if let Some(builtin) = self.builtin_module(name) {
+            let file = self.current();
+            let is_script = file.path.ends_with(".build.lua");
+            let is_there = if name == builtin::TYPES.name { is_script } else { !is_script && !file.is_shipped };
+            return (!is_there).then(|| format!("`{name}` exists only in {}", builtin.place));
+        }
+        if is_found {
+            return None;
+        }
+        let virtual_kind = virtual_module::kind(name).map(virtual_module::advice);
+        let lib = builtin::named(name).and_then(|builtin| builtin.lib);
+        let advice = virtual_kind.or(lib.map(|lib| format!("add {lib:?} to `libs` in nvelope.json")));
+        let advice = advice.map(|advice| format!(": {advice}"));
+        Some(format!("cannot find the module `{name}`{}", advice.unwrap_or_default()))
     }
 
     fn call_assert(&self, first: NodeId, others: &[NodeId]) -> Option<Vec<Pack>> {

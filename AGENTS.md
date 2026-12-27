@@ -5,28 +5,33 @@
 nvelope is a package manager and bundler for Neovim plugin developers, not a
 plugin manager for end users. Its command, `nvl`, scaffolds a plugin (`init`),
 vendors its dependencies under the plugin's own module name with a lock
-(`install`, `update`, `remove`), runs its build scripts (`build`), bundles it
+(`install`, `update`, `remove`), runs its build scripts (`build`) and its specs
+(`test`), bundles it
 (`bundle`), formats it (`fmt`), and checks its types and style (`check`, and `lsp`
 in an editor).
 
 `nvl` is one Rust program with LuaJIT inside. It reads and writes Lua, but the only
-Lua in this repository is what it carries: definitions for the checker, and the
-runtime of the types modules that it writes.
+Lua in this repository is what it carries: definitions for the checker, the runtime of
+the types modules that it writes, and the library of the specs.
 
 `FEATURES.md` lists what nvelope does and guarantees, and why. Before you add,
 change, or remove a feature, read it, and update it in the same change. It never
 names a file or a function.
 
-nvelope also owns virtual modules under `<name>.vendor.nvl.*`. `build` exposes
-build mode, version, and commit, and `embed` inlines file contents. `nvl
-install` writes real development implementations under
-`lua/<name>/vendor/nvl/`, which git tracks so a fresh clone runs, and
-restores them when they are missing. Bundles and dependency installs evaluate
-both modules ahead of time. `types` is build-time only: a build script
-(`return require('myplugin.vendor.nvl.types').generate()`) writes a module with
-one checker per class that a literal `check` name reaches. It
-is the only build-time API; do not add others without the user. No
-annotation reader ships.
+nvelope supplies two kinds of modules:
+
+- A **virtual module**, `<name>.vendor.nvl.build` or `.embed`, runs in the plugin itself.
+  `build` exposes build mode, version, and commit, and `embed` inlines file contents. A
+  project lists the ones it uses under `virtual` in `nvelope.json`, and `nvl install`
+  writes real development implementations of those under `lua/<name>/vendor/nvl/`. Git
+  tracks them, so a fresh clone runs. Bundles and dependency installs evaluate them ahead
+  of time.
+- A **built-in module**, `nvl.*`, exists only while `nvl` runs the code, so it needs no
+  file and no entry. `nvl.types` exists in a build script:
+  `return require('nvl.types').generate()` writes a module with one checker per class that
+  a literal `check` name reaches. `nvl.test` exists in a spec, and `nvl.test.neovim` too
+  when `libs` names `neovim`. Do not add others without the user. No annotation reader
+  ships.
 
 A build script `x.build.lua` returns Lua source (a string) or data (a table),
 and `nvl build` writes it to `x.lua`. Outputs are committed, so a
@@ -43,7 +48,7 @@ cargo run --release -- run ci  # what CI runs
 
 The scripts are in `nvelope.json`, and `nvl run` runs them:
 
-- `fmt`, `fmt:check` - format the Lua files that `nvl` carries, or check that
+- `fmt`, `fmt:check` - format the Lua files, or check that
 - `lint` - `nvl check` for these Lua files, and clippy for the Rust code. A warning
   fails both
 - `test` - `cargo test`
@@ -75,7 +80,7 @@ change before it is released, run the `nvl` of this checkout from the consumer's
 root, for example `../nvelope.nvim/target/release/nvl build` in `tuis.nvim`. Then run
 the consumer's lint and tests.
 
-The virtual modules are tracked, so the consumer's diff shows them: do not commit them
+The virtual modules that a project lists are tracked, so the consumer's diff shows them: do not commit them
 from an unreleased checkout. The pinned `nvl` writes them again on its next `nvl install`,
 including `install --frozen`, and then the consumer loses the change. Do not change the
 consumer's pin until the release exists.
@@ -113,6 +118,17 @@ Each module says at its top what it is for. This list says what is not in one fi
   record, and `bundle` refuses to run while one is there. `install --frozen` changes no
   tracked file. An override in `nvelope.local.json` never reaches the manifest or
   the lock.
+- **`lua/nvl/`** and **`src/builtin.rs`** - the built-in modules. They have the paths that
+  `require` expects, so `nvl check` and the specs here read them as modules of this project.
+  In any other project, the checker reads the copy inside `nvl`, unless the project has a
+  module with the same name.
+- **`src/interpreter.rs`** - which program runs a Lua file of the project: `--neovim`, then
+  the host of `libs`, then the LuaJIT inside `nvl`. `nvl test` and `nvl run` both ask it.
+- **`src/test/`** - `nvl test`. The Rust side never runs a spec: it starts workers, and
+  reads the file of events that each one writes (`worker.rs`, `lua/nvl/test/worker.lua`).
+  The first event with a case says that it exists, so a crash fails each case that did not
+  run. The last event is `done`: a worker without it ended early, also with status 0.
+  `libs/<host>/host.lua` says what a host adds around each case.
 - **`src/build.rs`** - runs each `*.build.lua` in its own LuaJIT inside `nvl`, so a
   script has no `vim`. Outputs lie between `-- stylua: ignore start` and `end`.
 - **`src/types/`** - `docs.rs` is the only reader of annotation comments, and
@@ -256,8 +272,9 @@ explanation instead.
 - **`tests/cli/`** runs the built `nvl` on projects in temporary folders, as a user
   does. A case for a new behavior of a command goes there, and `main.rs` holds what the
   cases share. Dependency cases run offline: a remote is a local repository with a
-  `file://` URL. A bundle runs in LuaJIT. Only a case about Neovim itself, or about
-  vendored files, whose loader calls `vim`, starts `nvim`.
+  `file://` URL. A bundle runs in LuaJIT. Only a case about Neovim itself starts `nvim`.
+- **`spec/`** holds the specs of `nvl.test` itself, which `nvl test` runs in Neovim. A case
+  in `tests/cli/test.rs` runs them, and runs those outside `spec/neovim/` in plain LuaJIT too.
 - **`tests/check/`** checks small projects in process. `-- expect: <code>` names what a
   line must report, and a case fails on any other finding.
 - **`tests/parser/`**, **`tests/types/`** and the single files test modules of the crate.
@@ -286,9 +303,8 @@ push. Do not compare text that the host writes, only the part that `nvl` decides
   them: the two disagree on some lines.
 - What `nvl` writes into a project is Lua 5.1 that every Neovim build loads, and
   `dist/` is where a bundle goes.
-- Virtual modules use the reserved namespace `<name>.vendor.nvl.*` and need no
-  manifest entry. A development implementation is either real behavior, or, for
-  a build-time module such as `types`, a stub that raises.
+- Virtual modules use the reserved namespace `<name>.vendor.nvl.*`, and a project
+  turns each one on. A development implementation has real behavior, never a stub.
 - `TODO.md` records the planned `hot` and `trace` virtual modules. Do not
   add them yet.
 - Module ids follow Neovim's lookup order: `lua/foo.lua` shadows

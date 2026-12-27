@@ -1,40 +1,25 @@
 #!/bin/sh
 # Makes the GitHub release of a tag, in three steps that `.github/workflows/ci.yaml` runs:
 #   scripts/release.sh draft v1.2.3          creates the draft, which only maintainers see
-#   scripts/release.sh add v1.2.3 <file>...  puts files in the draft
+#   scripts/release.sh add v1.2.3 <file>...  puts files in the release
 #   scripts/release.sh publish v1.2.3        checks the files, and makes the release public
 # Each step can run again. An example is a build that failed once: when it runs again, it
-# finds the draft with the files of the other platforms.
+# finds the release with the files of the other platforms. A maintainer can publish the draft
+# before that, and each step still works.
 set -eu
 step="$1"
 tag="$2"
 shift 2
 
-is_draft() { gh release view "$tag" --json isDraft --jq .isDraft; }
-
-# People may have downloaded a published file already, so no step changes one.
-require_draft() {
-  draft=$(is_draft)
-  if [ "$draft" != true ]; then
-    echo "release.sh: the release $tag is public already: push a new tag" >&2
-    exit 1
-  fi
-}
-
 case "$step" in
   draft)
-    if is_draft > /dev/null 2>&1; then
-      require_draft
-    else
+    gh release view "$tag" > /dev/null 2>&1 ||
       gh release create "$tag" --draft --generate-notes --verify-tag
-    fi
     ;;
   add)
-    require_draft
     gh release upload "$tag" "$@" --clobber
     ;;
   publish)
-    require_draft
     # `gh` finds the repository from a folder inside it.
     folder=$(mktemp -d ./release.XXXXXX)
     folder=$(cd "$folder" && pwd)

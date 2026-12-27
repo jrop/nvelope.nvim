@@ -289,7 +289,7 @@ impl Neovim {
         self.root.join("bin")
     }
 
-    fn program(&self) -> PathBuf {
+    pub fn program(&self) -> PathBuf {
         self.bin().join(format!("nvim{}", std::env::consts::EXE_SUFFIX))
     }
 
@@ -300,7 +300,7 @@ impl Neovim {
     /// Makes `command` find this Neovim first. A child `nvim`, such as one that a spec
     /// starts, must be the same version, and a VIMRUNTIME that another version set would load
     /// the wrong runtime.
-    fn set_environment(&self, command: &mut Command, before: Option<&Path>) -> Result<()> {
+    pub fn set_environment(&self, command: &mut Command, before: Option<&Path>) -> Result<()> {
         command.env("VIMRUNTIME", self.runtime());
         command.env("PATH", path_with(before.into_iter().map(Path::to_path_buf).chain([self.bin()]))?);
         Ok(())
@@ -332,6 +332,30 @@ pub fn variable(name: &str) -> Option<String> {
         return default_runtime()?.into_os_string().into_string().ok();
     }
     std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Calls `run` with each of `versions` in turn, which it installs first, or once without a
+/// Neovim when there are none. Returns the exit status. `what` is the name of what runs.
+pub fn on_each(versions: &[String], what: &str, run: impl Fn(Option<&Neovim>) -> Result<u8>) -> Result<u8> {
+    let neovims: Vec<Neovim> = versions.iter().map(|version| Neovim::ensure(version)).collect::<Result<_>>()?;
+    match &neovims[..] {
+        [] => return run(None),
+        [neovim] => return run(Some(neovim)),
+        _ => {}
+    }
+
+    let mut failed = Vec::new();
+    for (version, neovim) in versions.iter().zip(&neovims) {
+        println!("--- Neovim {version}");
+        if run(Some(neovim))? != 0 {
+            failed.push(&**version);
+        }
+    }
+    if failed.is_empty() {
+        return Ok(0);
+    }
+    eprintln!("nvl: {what} failed on Neovim {}", failed.join(", "));
+    Ok(1)
 }
 
 /// Sets the environment of a script: `dir` comes first on PATH, then `neovim`, when there is

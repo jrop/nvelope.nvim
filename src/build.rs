@@ -4,7 +4,7 @@
 use crate::literal::{self, Fields, Key, Value};
 use crate::parser::pretty;
 use crate::types::code;
-use crate::{Error, Result, bail, files, in_parallel, manifest, virtual_module};
+use crate::{Error, Result, bail, builtin, files, in_parallel, manifest};
 use mlua::Lua;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -68,8 +68,8 @@ fn message(error: &mlua::Error) -> String {
     }
 }
 
-/// Lets the script require `<name>.vendor.nvl.types`, whose `generate` only a build
-/// implements: the source of the types module that the script stands for.
+/// Gives the script `nvl.types`, whose `generate` returns the source of the types module that
+/// the script stands for.
 fn add_types_module(lua: &Lua, script: &str, libs: Vec<String>) -> mlua::Result<()> {
     let output = script.strip_prefix("lua/").and_then(|path| path.strip_suffix(".build.lua"));
     let output = output.map(|path| path.strip_suffix("/init").unwrap_or(path).replace('/', "."));
@@ -82,11 +82,14 @@ fn add_types_module(lua: &Lua, script: &str, libs: Vec<String>) -> mlua::Result<
     })?;
     let types = lua.create_table_from([("generate", generate)])?;
     let load = lua.create_function(move |_, ()| Ok(types.clone()))?;
-    let find = lua.create_function(move |_, module: String| {
-        Ok((virtual_module::kind(&module) == Some("types")).then(|| load.clone()))
-    })?;
     let package: mlua::Table = lua.globals().get("package")?;
-    package.get::<mlua::Table>("loaders")?.raw_insert(2, find)
+    package.get::<mlua::Table>("preload")?.set(builtin::TYPES.name, load)?;
+    // A dependency of an older nvl still has a file with this name, whose error would mislead.
+    let refuse = lua.create_function(|_, module: String| match module.ends_with(".vendor.nvl.types") {
+        true => Err::<(), _>(mlua::Error::runtime(format!("{module} is now {}", builtin::TYPES.name))),
+        false => Ok(()),
+    })?;
+    package.get::<mlua::Table>("loaders")?.raw_insert(2, refuse)
 }
 
 /// Runs a build script of the project in the working directory, and returns the Lua

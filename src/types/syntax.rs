@@ -1,4 +1,27 @@
 //! Reads LuaCATS types, such as `string[]|{ x: number }`, into trees.
+use std::ops::Range;
+
+/// What a word or a sign is, in the code or in an annotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TokenType {
+    Keyword,
+    Operator,
+    Number,
+    String,
+    Type,
+    Variable,
+    Parameter,
+    Property,
+    Function,
+    Method,
+}
+
+/// A word or a sign of an annotation, by its bytes in the source.
+#[derive(Clone, Debug)]
+pub struct Word {
+    pub range: Range<usize>,
+    pub kind: TokenType,
+}
 
 /// The value of a literal type, or the key of a field.
 #[derive(Clone, Debug, PartialEq)]
@@ -182,11 +205,18 @@ struct Reader<'a> {
     depth: usize,
     /// Whether a comma separates the items of the innermost brackets.
     in_list: bool,
+    /// The words so far.
+    words: &'a mut Vec<Word>,
 }
 
 impl<'a> Reader<'a> {
-    fn new(source: &'a [u8], pos: usize) -> Reader<'a> {
-        Reader { source, pos, depth: 0, in_list: false }
+    fn new(source: &'a [u8], pos: usize, words: &'a mut Vec<Word>) -> Reader<'a> {
+        Reader { source, pos, depth: 0, in_list: false, words }
+    }
+
+    /// Notes what the text from `start` to here is.
+    fn note(&mut self, start: usize, kind: TokenType) {
+        self.words.push(Word { range: start..self.pos, kind });
     }
 
     fn at(&self, offset: usize) -> Option<u8> {
@@ -230,8 +260,21 @@ impl<'a> Reader<'a> {
         found
     }
 
-    fn take_name(&mut self) -> Option<String> {
-        word(self.source, self.pos, is_word).map(|end| self.take_to(end))
+    fn take_name(&mut self, kind: TokenType) -> Option<String> {
+        let start = self.pos;
+        let name = self.take_to(word(self.source, start, is_word)?);
+        self.note(start, kind);
+        Some(name)
+    }
+
+    /// Takes a sign, such as `?`.
+    fn take_operator(&mut self, text: &str) -> bool {
+        let start = self.pos;
+        let found = self.take(text);
+        if found {
+            self.note(start, TokenType::Operator);
+        }
+        found
     }
 
     fn accept(&mut self, byte: u8) -> bool {
@@ -304,16 +347,16 @@ impl<'a> Reader<'a> {
 
     fn type_param(&mut self) -> Read<TypeParam> {
         self.peek();
-        let name = self.take_name().ok_or("expected a type parameter")?;
-        let variadic = self.take("...");
+        let name = self.take_name(TokenType::Type).ok_or("expected a type parameter")?;
+        let variadic = self.take_operator("...");
         Ok(TypeParam { name, variadic, bound: self.bound()? })
     }
 
     fn param(&mut self) -> Read<Param> {
         self.peek();
-        let name = if self.take("...") { Some("...".to_string()) } else { self.take_name() };
+        let name = if self.take("...") { Some("...".to_string()) } else { self.take_name(TokenType::Parameter) };
         let name = name.ok_or("expected a parameter name")?;
-        let optional = self.take("?");
+        let optional = self.take_operator("?");
         Ok(Param { name, optional, value: self.bound()? })
     }
 
@@ -328,7 +371,7 @@ impl<'a> Reader<'a> {
             // In `fun(): string? : Iterator over x`, the text after ` : ` is a description.
             let colon = end + usize::from(self.source.get(end) == Some(&b'?'));
             if self.source.get(colon) == Some(&b':') {
-                name = Some(self.take_to(end));
+                name = self.take_name(TokenType::Variable);
                 self.pos = colon + 1;
             }
         }
@@ -338,13 +381,14 @@ impl<'a> Reader<'a> {
     /// In a list, a comma after the return type separates the items of the list, so several
     /// returns need parentheses there.
     fn returns(&mut self) -> Read<Vec<Return>> {
-        let start = self.pos;
+        let (start, known) = (self.pos, self.words.len());
         if self.accept(b'(') {
             let returns = self.list(b')', Self::named_return)?;
             if returns.len() != 1 || returns[0].name.is_some() {
                 return Ok(returns);
             }
             self.pos = start;
+            self.words.truncate(known);
         }
         let mut returns = vec![self.named_return()?];
         while !self.in_list && self.accept(b',') {
@@ -368,10 +412,10 @@ impl<'a> Reader<'a> {
             self.expect_or(b']', || "expected ']' after an index type".to_string())?;
             key.into()
         } else {
-            let name = self.take_name().ok_or("expected a field name")?;
+            let name = self.take_name(TokenType::Property).ok_or("expected a field name")?;
             FieldKey::Literal(Literal::String(name.into_bytes()))
         };
-        let optional = self.take("?");
+        let optional = self.take_operator("?");
         self.expect_or(b':', || "expected ':' after a field name".to_string())?;
         Ok(Field { key, optional, value: self.union()? })
     }
@@ -393,6 +437,8 @@ impl<'a> Reader<'a> {
         {
             let name = text(self.source, name_start, name_end);
             self.accept(b'[');
+            self.words.push(Word { range: name_start..name_end, kind: TokenType::Type });
+            self.words.push(Word { range: after - "in".len()..after, kind: TokenType::Keyword });
             self.pos = after;
             let keys = Box::new(self.union()?);
             self.expect(b']')?;
@@ -454,7 +500,11 @@ impl<'a> Reader<'a> {
         let is_fun = self.source[fun..].starts_with(b"fun")
             && matches!(self.source.get(fun + 3), Some(b'(' | b'<'));
         is_fun.then(|| {
+            if is_async {
+                self.words.push(Word { range: self.pos..self.pos + "async".len(), kind: TokenType::Keyword });
+            }
             self.pos = fun + 3;
+            self.note(fun, TokenType::Keyword);
             is_async
         })
     }
@@ -479,20 +529,26 @@ impl<'a> Reader<'a> {
         }
         if let Some(quote @ (b'"' | b'\'')) = first {
             let literal = self.quoted(quote)?;
+            self.note(start, TokenType::String);
             return Ok(self.node(start, literal));
         }
         if let Some(kind) = self.template().or_else(|| self.number()) {
+            let is_number = matches!(kind, TypeKind::Literal(_));
+            self.note(start, if is_number { TokenType::Number } else { TokenType::Type });
             return Ok(self.node(start, kind));
         }
         if let Some(is_async) = self.take_fun() {
             return self.function(start, is_async);
         }
         if self.starts_with("keyof") && self.at(5).is_some_and(is_blank) {
-            self.pos = skip(self.source, self.pos + 5, is_blank);
+            self.pos += "keyof".len();
+            self.note(start, TokenType::Keyword);
+            self.pos = skip(self.source, self.pos, is_blank);
             let inner = Box::new(self.postfix()?);
             return Ok(self.node(start, TypeKind::Keyof(inner)));
         }
         let name = self.dotted_name().ok_or("expected a type")?;
+        self.note(start, TokenType::Type);
         if name == "true" || name == "false" {
             return Ok(self.node(start, TypeKind::Literal(Literal::Boolean(name == "true"))));
         }
@@ -509,9 +565,9 @@ impl<'a> Reader<'a> {
         loop {
             let kind = if self.take("[]") {
                 TypeKind::Array(Box::new(read))
-            } else if self.take("?") {
+            } else if self.take_operator("?") {
                 TypeKind::Optional(Box::new(read))
-            } else if self.take("...") {
+            } else if self.take_operator("...") {
                 TypeKind::Variadic(Box::new(read))
             } else if self.at(0) == Some(b'[') {
                 self.accept(b'[');
@@ -537,6 +593,7 @@ impl<'a> Reader<'a> {
         let mut members = vec![first];
         let mut stop = self.pos;
         while self.accept(operator) {
+            self.note(self.pos - 1, TokenType::Operator);
             if self.peek().is_none() {
                 return Err(format!("expected a type after '{}'", operator as char));
             }
@@ -560,9 +617,9 @@ impl<'a> Reader<'a> {
 }
 
 /// The type at `pos`, which a description may follow, or an `Invalid` one that says why there
-/// is none. Also returns where it stops.
-pub fn parse(source: &[u8], pos: usize) -> (Type, usize) {
-    let mut reader = Reader::new(source, pos);
+/// is none. Also returns where it stops, and adds its words to `words`.
+pub fn parse(source: &[u8], pos: usize, words: &mut Vec<Word>) -> (Type, usize) {
+    let mut reader = Reader::new(source, pos, words);
     let reason = match reader.union() {
         Ok(read) => return (read, reader.pos),
         Err(reason) => reason,
@@ -573,9 +630,10 @@ pub fn parse(source: &[u8], pos: usize) -> (Type, usize) {
     (Type { start: pos, text: line, kind: TypeKind::Invalid(message) }, end)
 }
 
-/// The type parameters at `pos`, such as `T: table, U`, and where they stop.
-pub fn type_params(source: &[u8], pos: usize) -> (Vec<TypeParam>, usize) {
-    let (mut reader, mut params) = (Reader::new(source, pos), Vec::new());
+/// The type parameters at `pos`, such as `T: table, U`, and where they stop. Adds their words
+/// to `words`.
+pub fn type_params(source: &[u8], pos: usize, words: &mut Vec<Word>) -> (Vec<TypeParam>, usize) {
+    let (mut reader, mut params) = (Reader::new(source, pos, words), Vec::new());
     while let Ok(param) = reader.type_param() {
         params.push(param);
         if !reader.accept(b',') {

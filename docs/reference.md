@@ -21,9 +21,10 @@ Commands:
   ls           Print the tree of vendored dependencies
   fmt          Format the project's own Lua
   check        Check the types and the style of the project's own Lua
+  test         Run the project's specs
   lsp          Show what check finds in an editor (experimental)
   nvim         Install and run Neovim releases
-  run          Run a script from nvelope.json, or list the scripts
+  run          Run a script from nvelope.json or a Lua file, or list the scripts
   skill        Print a SKILL.md that teaches coding agents to use nvl
   self-update  Replace this nvl with the latest release
 
@@ -159,8 +160,7 @@ CI runs it to make sure the committed outputs are current.
 `install --frozen` fails instead of writing an output, so CI finds an output
 that nobody committed.
 
-A build script may require the build-time
-[virtual module](#virtual-modules) `<name>.vendor.nvl.types`. Its
+A build script may require the [built-in module](#built-in-modules) `nvl.types`. Its
 `generate()` writes a types module; see [Types](#types).
 
 ### `bundle`
@@ -1031,6 +1031,70 @@ lua/myplugin/init.lua:8:3: error: undefined-global: 'undefined_thing' is not a k
 
 The exit status is about what is left.
 
+### `test`
+
+```text
+Usage: nvl test [<path>...] [options]
+
+Options:
+  --host <command>     The command that runs a Lua file where the project's code runs
+  --neovim <versions>  Run on this Neovim, installing it first. Several versions,
+                       such as 0.11.7,nightly, run one after another
+  --exclude <glob>     Skip the paths that match <glob>; repeatable
+  --filter <text>      Run only the cases whose full name contains <text>
+  --isolate <unit>     Run each file, or each case, in a process of its own (default: file)
+  -j, --jobs <n>       Run at most <n> processes at once (default: the number of CPUs)
+  --timeout <ms>       Stop a process that reports nothing for <ms>
+  --color              Color the output even when stdout is not a terminal
+```
+
+`test` runs the specs of the project. A `<path>` is a spec file, a folder, in which
+`test` takes each `*_spec.lua`, or a glob, such as `spec/ui/**`. Without one, `test`
+runs `spec/`. The status is 0 when each case passed, and 1 when one failed or no file
+matched.
+
+The specs run where the project's code runs, by the same rule as a Lua file under
+[`run`](#run): `--neovim` first, then the host of `libs`, then the LuaJIT inside `nvl`.
+`--host 'nvim --clean -l'` names another command, whose words are split at spaces. A
+library that nvl does not know needs it.
+
+A spec can require the project's modules, and `nvl.test`:
+
+| Function                                | What it does                                                        |
+| --------------------------------------- | ------------------------------------------------------------------- |
+| `describe(name, fn)`                    | Groups the cases that `fn` declares.                                |
+| `it(name, fn)`                          | Declares a case. It fails when `fn` raises an error.                |
+| `pending(name)`                         | Declares a case that does not run.                                  |
+| `before_all(fn)`, `after_all(fn)`       | Runs `fn` once around the cases of the group.                       |
+| `before_each(fn)`, `after_each(fn)`     | Runs `fn` around each case of the group and of the groups inside it. |
+| `assert(value, msg)`, `assert.ok`       | Fails for false and nil, and returns `value` without nil.           |
+| `assert.is_nil(value, msg)`             | Accepts only nil. `vim.NIL` is not nil.                             |
+| `assert.equal(got, want, msg)`, `assert.not_equal` | Compares with `==`.                                      |
+| `assert.deep_equal(got, want, msg)`, `assert.not_deep_equal` | Compares what tables hold.                     |
+| `assert.contains(haystack, needle, msg)` | Finds a plain text in a string, or an equal item in a list.        |
+| `assert.matches(value, pattern, msg)`   | Finds a Lua pattern.                                                |
+| `assert.raises(fn, text, msg)`          | Calls `fn`, which must raise an error with `text`. Returns the error. |
+
+`test` sets no global: a spec requires what it uses, so `assert` stays Lua's own until a
+spec replaces it.
+
+A process that ends early, such as by a crash, `os.exit`, or the time limit, fails the case
+that it ran, and each case that it did not reach. A failed case shows what it printed.
+Whatever a process started ends with it.
+
+In Neovim, a case also fails when Neovim reports an error that the case did not raise,
+such as one in an autocommand or a scheduled callback. A case that expects one sets
+`vim.v.errmsg = ''`. `nvl.test.neovim` has:
+
+- `drain()`, which runs the callbacks that are already scheduled.
+- `Nvim.start(opts)`, which starts a second Neovim and returns its driver. The options are
+  `columns`, `rows`, `rtp`, and `env`. The driver has `run(fn, ...)`, `run_async(fn)`,
+  `input(keys)`, `screen()`, `drain()`, `wait_until(fn)`, `request(method, ...)`,
+  `notify(method, ...)`, and `stop()`. `run` sends the function without its upvalues, so
+  pass it what it needs.
+- `Nvim.script(path, args, opts)`, which runs a Lua file in the same Neovim, and returns
+  its output and its status.
+
 ### `lsp`
 
 `lsp` is a language server for editors. It talks to the editor over stdin and
@@ -1050,7 +1114,9 @@ It gives these things:
   code. An example is `box.name`, a `string?` that is a `string` inside
   `if box.name then`. A table lists up to 20 fields. A function also shows the
   text of the comment above it. Hover reads the text that you have not saved, also
-  when a line is not complete.
+  when a line is not complete. In an annotation, hover works on three things: a type
+  shows what it declares and the text above it, a name shows its type, such as the
+  one in `@param box`, `@cast box`, or `{ size: integer }`, and a tag such as `@cast` shows how to write it and what it means.
 - **Completion.** After a `.`, it offers the fields of the value before it. After a
   `:`, it offers only the functions that take that value as their first argument.
   Anywhere else, it offers the variables in scope and then the globals of Lua and
@@ -1081,6 +1147,12 @@ It gives these things:
 - **Document symbols.** It lists the functions, the top-level variables and fields, and the
   classes, aliases, and enums of a file. A class holds its declared fields, and a function
   holds the functions inside it.
+- **Semantic tokens.** It tells the editor what each word is, so the colors are right also
+  where the parser of the editor does not know the syntax. An example is `const x = a ?? b`:
+  the server says that `const` is a keyword and `??` an operator. The types are `keyword`,
+  `operator`, `number`, `variable`, `parameter`, `property`, `function`, and `method`. In
+  annotations there are also `type` and `string`, and the text of a description has none.
+  In the code, the server leaves strings, comments, `nil`, `true`, and `false` to the editor.
 - **Highlight.** It finds the other places in the file that use the variable or the
   field under the cursor, and tells reads from writes. Two uses of a field belong
   together when they have a definition in common. An example is `a.size` and `b.size`
@@ -1158,7 +1230,7 @@ requests than an anonymous client gets.
 ### `run`
 
 ```text
-Usage: nvl run [--neovim <versions>] [<script>] [-- <args>]
+Usage: nvl run [--neovim <versions>] [<script>|<file.lua>] [-- <args>]
 ```
 
 `run` runs a script: a shell command under `scripts` in
@@ -1169,7 +1241,7 @@ Usage: nvl run [--neovim <versions>] [<script>] [-- <args>]
 {
   "name": "myplugin",
   "scripts": {
-    "test": "nvl build && nvim --clean -l lua/myplugin/vendor/test.lua",
+    "test": "nvl build && nvl test",
     "test:all": "nvl run --neovim 0.10.4,0.11.7,nightly test"
   }
 }
@@ -1183,7 +1255,19 @@ signal's number, as in a shell. Without `<script>`, `run` lists the scripts.
 `nvl run test -- --filter 'two words'` passes the filter to the test runner,
 the last command of the script above.
 
-A script gets the environment of `nvl`, with two differences:
+A name that is no script and ends in `.lua` is a Lua file, as in
+`nvl run tools/show.lua -- a b`. It runs where the project's code runs:
+
+| The project or the option        | The file runs in                             |
+| -------------------------------- | -------------------------------------------- |
+| `--neovim <versions>`            | `nvim --clean -l`, on each of these versions |
+| `libs` in the manifest has `neovim` | `nvim --clean -l`, with the `nvim` on `PATH` |
+| no `libs`                        | the LuaJIT inside `nvl`                      |
+
+The file gets `<args>` in `arg` and `...`, and it can require the project's modules,
+because `run` puts `lua/` in `LUA_PATH`.
+
+A script or a Lua file gets the environment of `nvl`, with two differences:
 
 - `nvl` is the copy that runs the script, so a script that runs `nvl` never mixes
   two versions.
@@ -1462,6 +1546,7 @@ every update, and nvelope rewrites it rather than relying on a pattern.
 | `dev_dependencies` | The same, for [dev dependencies](#dev-dependencies). Omitted when empty.   |
 | `libs`             | The [libraries](#libraries) that the project runs in. Without it, `check` knows only LuaJIT. |
 | `scripts`          | Script name → shell command, for [`nvl run`](#run).                        |
+| `virtual`          | The [virtual modules](#virtual-modules) that the project uses, `"build"` and `"embed"`. Without it, none. |
 
 An alias may appear in only one of the two sections, because both name the
 same `vendor/<alias>.lua`. An object entry accepts only `repo`, `ref`, `entry`,
@@ -1626,23 +1711,25 @@ layout with `module id collision`.
 
 A module id of the form `<name>.vendor.nvl.<kind>` is reserved for nvelope.
 Nvelope supplies both its development implementation and its build-time
-evaluation. The current virtual modules are `build`, `embed`, and `types`.
-`types` is build-time only: its file is a stub whose `generate()` raises,
-and `nvl build` supplies the real function to build scripts. A bundle never
-holds it.
+evaluation. The virtual modules are `build` and `embed`. A project lists the ones
+that it uses in `nvelope.json`:
+
+```json
+{ "name": "myplugin", "virtual": ["embed"] }
+```
 
 Development behavior for every module:
 
-- `nvl install` writes `lua/<name>/vendor/nvl/<kind>.lua` for every current
-  virtual module, even when the source does not use it yet.
+- `nvl install` writes `lua/<name>/vendor/nvl/<kind>.lua` for each listed module,
+  and deletes the file of one that is no longer listed.
+- `check` and `bundle` report a `require` of one that is not listed, and say what to
+  add.
 - Each file is a real development implementation, not a no-op.
 - Git tracks the files: `vendor/.gitignore` does not list them, so a fresh
   clone runs without `nvl install`.
 - `nvl install` restores a missing or edited file, and reports it as
   `restored virtual module <kind>`. `install --frozen` fails on one instead.
 - `nvl bundle` skips the generated development files.
-
-No `nvelope.json` entry is needed.
 
 ### `build`
 
@@ -1702,15 +1789,33 @@ Build and install behavior:
 - Installed dependencies are evaluated the same way,
   so a consumer never needs their asset files at runtime.
 
+## Built-in modules
+
+A module id that starts with `nvl.` names a module inside `nvl`. It exists only while
+`nvl` runs the code, so it has no file, and a plugin's own code cannot use it. `check`
+knows the types of each one, and reports a `require` of one in any other place. `bundle`
+fails on it.
+
+| Module            | Exists in                                          | Supplies                                     |
+| ----------------- | -------------------------------------------------- | -------------------------------------------- |
+| `nvl.types`       | a build script                                     | `generate()`; see [Types](#types)            |
+| `nvl.test`        | a spec                                             | the cases and the assertions; see [`test`](#test) |
+| `nvl.test.neovim` | a spec of a project with `neovim` in `libs`        | `Nvim` and `drain`; see [`test`](#test)      |
+
+Lua that runs in the LuaJIT inside `nvl` can use LuaJIT's extended syntax, such as `?.`,
+`continue`, and `x += 1`. This holds for a build script, a spec, a Lua file under
+[`nvl run`](#run), and each module that one of them requires. In Neovim, the LuaJIT of that
+Neovim decides.
+
 ## Types
 
 A types module checks a value against a LuaCATS class or alias at runtime.
 The annotations are the only definition of each type. A build script writes
-the module with the build-time virtual module `<name>.vendor.nvl.types`:
+the module with the [built-in module](#built-in-modules) `nvl.types`:
 
 ```lua
 -- lua/myplugin/types.build.lua
-return require('myplugin.vendor.nvl.types').generate()
+return require('nvl.types').generate()
 ```
 
 `generate()` returns the source of the module that the script writes, here
@@ -1885,9 +1990,8 @@ Build behavior:
   It reads every check, including one in a branch that a bundle removes.
 - A bundle bundles the module as any other module, and a dependency builds
   its own.
-- `<name>.vendor.nvl.types` exists only in a build script. An example is
-  test.nvim v0.4.6, whose modules require it at run time: `bundle` and
-  `install` fail on it, and v0.4.7 has a build script instead.
+- `nvl.types` was `<name>.vendor.nvl.types` up to nvl 0.8. A build script with the
+  old name fails, also one of a dependency, and the error says the new name.
 
 ### Refinements
 

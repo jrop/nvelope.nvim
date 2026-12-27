@@ -92,6 +92,48 @@ and test the project, and `nvl run` lists them. To test against other Neovim
 versions, edit the `test:all` script. See [`init`](reference.md#init) and
 [`run`](reference.md#run).
 
+## Test a project
+
+Write the cases in files that end in `_spec.lua` under `spec/`:
+
+```lua
+-- spec/words_spec.lua
+local Test = require 'nvl.test'
+local describe, it, assert = Test.describe, Test.it, Test.assert
+
+describe('words', function()
+  it('splits a line', function()
+    assert.deep_equal(require('myplugin.words').split 'a b', { 'a', 'b' })
+  end)
+end)
+```
+
+Then run them:
+
+```sh
+nvl test                           # everything in spec/
+nvl test spec/words_spec.lua       # one file
+nvl test --filter 'splits'         # the cases with this text in their name
+nvl test --neovim 0.10.4,nightly   # on other versions of Neovim
+```
+
+`nvl.test` needs no dependency: `nvl test` supplies it. A project with `neovim` in
+`libs` runs its specs in Neovim, and any other project runs them in the LuaJIT inside
+`nvl`. See [`test`](reference.md#test) for each assertion and option.
+
+In Neovim, a spec can also drive a second editor, as a person would:
+
+```lua
+local Nvim = require('nvl.test.neovim').Nvim
+
+it('types a word', function()
+  local nv = Nvim.start { columns = 40, rows = 10 }
+  nv:input 'ihello<Esc>'
+  assert.contains(assert(nv:screen()[1]), 'hello')
+  nv:stop()
+end)
+```
+
 ## Bundle a plugin
 
 From the root of the plugin you want to bundle:
@@ -228,7 +270,9 @@ returns. See [`build`](reference.md#build) for every rule.
 ## Stamp build metadata
 
 Use the virtual module `<name>.vendor.nvl.build` to expose the build mode,
-version, and commit:
+version, and commit. Add `"virtual": ["build"]` to `nvelope.json`, and run
+`nvl install`, which writes the development implementation to
+`lua/myplugin/vendor/nvl/build.lua`:
 
 ```lua
 -- lua/myplugin/version.lua
@@ -241,8 +285,7 @@ return {
 }
 ```
 
-Run `nvl install` once so nvelope generates the development implementations
-under `lua/myplugin/vendor/nvl/`, including `build.lua`. In the source tree it
+In the source tree, the module
 reports `mode = 'development'`, `version = 'dev'`, and `commit = 'dev'`.
 
 A production build reports `mode = 'production'`. It gets the version from
@@ -259,7 +302,9 @@ production bundle. See
 ## Embed a file in the bundle
 
 Use the virtual module `<name>.vendor.nvl.embed` to read a file in development
-and embed its contents in a production build:
+and embed its contents in a production build. Add `"virtual": ["embed"]` to
+`nvelope.json`, and run `nvl install`, which writes the development
+implementation to `lua/myplugin/vendor/nvl/embed.lua`:
 
 ```lua
 -- lua/myplugin/queries.lua
@@ -270,8 +315,7 @@ return {
 }
 ```
 
-Run `nvl install` once so nvelope generates the development implementations
-under `lua/myplugin/vendor/nvl/`, including `embed.lua`. Source tests and
+Source tests and
 Neovim sessions that load the project from `lua/` read
 `queries/highlights.scm` from disk.
 
@@ -293,7 +337,7 @@ module:
 
 ```lua
 -- lua/myplugin/types.build.lua
-return require('myplugin.vendor.nvl.types').generate()
+return require('nvl.types').generate()
 ```
 
 ```lua
@@ -534,7 +578,11 @@ The server then starts only in projects that have an `nvelope.json`. Save a file
 to see its findings, press `K` for the type of a name, and press `<C-]>` to go to its
 definition. In insert mode, `<C-s>` shows the parameters of the call. `grn` renames the
 name under the cursor, `gO` lists the symbols of the file, and `:lua vim.lsp.buf.format()`
-formats it.
+formats it. `K` also works on the types, the names, and the tags of an annotation.
+
+The server also tells Neovim what each word is, and Neovim colors the code and the
+annotations with it. You do not have to set this up. To change a color, set a highlight
+group such as `@lsp.type.parameter.lua`.
 
 To format each file when you save it:
 
@@ -652,3 +700,7 @@ A run that fails leaves the draft. When the cause was not the code, such as a jo
 timed out, choose "Re-run failed jobs" on GitHub: only those platforms build again, and the
 draft is then published. When the code is wrong, delete the draft, fix the problem, and push
 a new tag.
+
+You can publish the draft yourself before every platform has finished. The other platforms
+still add their files. The checksums and `install.sh` come last, so the install command and
+`nvl self-update` do not work with that release until all of it passed.

@@ -7,7 +7,7 @@ use crate::manifest::{
     Dependency, Lock, LockEntry, LockedDependency, Manifest, SECTIONS, Section, decode, write_json,
 };
 use crate::transform::Part;
-use crate::{Result, bail, build, files, in_parallel, registry, virtual_module};
+use crate::{Result, bail, build, files, in_parallel, manifest, registry, virtual_module};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -488,6 +488,12 @@ impl Project {
         module_name(&self.manifest, None)
     }
 
+    /// The development files of the virtual modules that the manifest lists, by path.
+    fn dev_files(&self) -> Result<BTreeMap<String, (&'static str, String)>> {
+        let kinds = manifest::virtual_modules(&self.manifest.other, MANIFEST)?;
+        Ok(virtual_module::dev_files(&self.name()?, &kinds))
+    }
+
     /// The list of the files that git ignores. Dev dependencies are only for developing the
     /// project, and `install` restores them in a fresh clone. The virtual modules stay out
     /// of the list: the source requires them at run time, so a fresh clone needs them. The
@@ -537,7 +543,7 @@ impl Project {
         let name = self.name()?;
         let mut kept: BTreeSet<String> = self.lock.files(self.lock.0.keys()).cloned().collect();
         kept.extend(override_files.iter().cloned());
-        kept.extend(virtual_module::dev_files(&name).into_keys());
+        kept.extend(self.dev_files()?.into_keys());
         kept.extend(self.lock.0.keys().map(|alias| vendored_path(&name, alias)));
         kept.insert(gitignore_path(&name));
         let dir = vendor_dir(&name);
@@ -563,7 +569,7 @@ impl Project {
     /// The development files of the virtual modules that differ from what `install` writes.
     fn stale_dev_files(&self) -> Result<Vec<(String, &'static str, String)>> {
         let mut stale = Vec::new();
-        for (path, (kind, content)) in virtual_module::dev_files(&self.name()?) {
+        for (path, (kind, content)) in self.dev_files()? {
             if files::read(Path::new(&path))?.as_deref() != Some(content.as_bytes()) {
                 stale.push((path, kind, content));
             }
@@ -731,8 +737,8 @@ pub fn write_dev_files() -> Result<Vec<&'static str>> {
     Project::load()?.write_dev_files()
 }
 
-/// The dependencies of the manifest that have no vendored file.
-pub fn missing() -> Result<Vec<String>> {
+/// Fails when a dependency of the manifest has no vendored file.
+pub fn check_installed() -> Result<()> {
     let project = Project::load()?;
     let mut missing = Vec::new();
     for alias in project.manifest.all().into_keys() {
@@ -740,7 +746,10 @@ pub fn missing() -> Result<Vec<String>> {
             missing.push(alias);
         }
     }
-    Ok(missing)
+    if !missing.is_empty() {
+        bail!("not installed: {}; run `nvl install`", missing.join(", "));
+    }
+    Ok(())
 }
 
 fn short(commit: &str) -> &str {
