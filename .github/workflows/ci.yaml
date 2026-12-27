@@ -77,7 +77,8 @@ jobs:
           gh release download v0.12.6 --repo neovim/neovim --pattern "$asset"
           mkdir neovim
           case "$asset" in
-            *.zip) unzip -q "$asset" -d neovim ;;
+            # The tar of Git Bash cannot read a zip, but the one of Windows can.
+            *.zip) /c/Windows/System32/tar.exe -xf "$asset" -C neovim ;;
             *) tar -xzf "$asset" -C neovim ;;
           esac
           cd neovim/*/bin && (pwd -W 2>/dev/null || pwd) >> "$GITHUB_PATH"

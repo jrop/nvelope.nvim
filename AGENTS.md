@@ -51,7 +51,7 @@ The scripts are in `nvelope.json`, and `nvl run` runs them:
   another. `nvl` installs each version first
 - `ci` - `fmt:check`, `lint`, then `test:all`
 
-`mise.toml` pins the Neovim whose definitions `lint` reads. The tests need `nvim`,
+`mise.toml` pins Rust, and the Neovim whose definitions `lint` reads. The tests need `nvim`,
 `git`, and PUC Lua 5.1 (`lua5.1`) on `PATH`. Without Lua 5.1, the tests that run
 lowered code pass without a check. `cargo test` optimizes lightly, because the tests
 start `nvl` hundreds of times.
