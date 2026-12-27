@@ -213,6 +213,12 @@ pub struct Function {
     pub coroutine: Option<Type>,
 }
 
+impl Function {
+    pub fn has_self(&self) -> bool {
+        self.params.first().is_some_and(|param| param.name == "self")
+    }
+}
+
 /// A table whose fields a source or a comment lists.
 #[derive(Default)]
 pub struct Shape {
@@ -666,11 +672,11 @@ impl Checker {
     }
 
     pub fn class(&self, decl: &Rc<ClassDecl>, mut args: Vec<Type>) -> Type {
-        if let [only] = &args[..]
-            && let Kind::Pack(Pack { items, rest: None }) = &only.kind
-            && let [item] = &items[..]
+        if let Some(last) = args.last().cloned()
+            && let Kind::Pack(Pack { items, rest: None }) = &last.kind
         {
-            args = vec![item.clone()];
+            args.pop();
+            args.extend(items.iter().cloned());
         }
         self.intern(Identity::Class(decl.id, ids(&args)), || (Kind::Class(decl.clone(), args), None))
     }

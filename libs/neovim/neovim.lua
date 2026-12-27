@@ -1,7 +1,8 @@
 --- What the sources of Neovim do not say about its own library. A function
 --- with only tags such as `@runs_code` here gets its type from Neovim, and does
 --- not exist when Neovim does not have it.
-return [==[
+--- @diagnostic disable: assign-type-mismatch, missing-return, unused-local, explicit-any -- no function here has a body
+
 --- Neovim says `any`, but nothing is known about a decoded value until code tests it.
 --- @param str string
 --- @param opts? { luanil?: { object?: boolean, array?: boolean }, skip_whitespace?: boolean }
@@ -45,6 +46,20 @@ function vim.spairs(map) end
 --- @field relative ''|'cursor'|'editor'|'laststatus'|'mouse'|'tabline'|'win'
 
 package.loaded['luv'] = vim.uv
+
+--- Each option has a global value, but Neovim names only those without a value of their own
+--- for each buffer or window.
+--- @class vim.go: vim.o
+
+--- These have the names of the options. A read gives a `vim.Option`, but a write takes the value
+--- of the option, and one type cannot say both.
+--- @alias vim.opt_accessor { [K in keyof vim.o]: any }
+--- @type vim.opt_accessor
+vim.opt = nil
+--- @type vim.opt_accessor
+vim.opt_local = nil
+--- @type vim.opt_accessor
+vim.opt_global = nil
 
 --- Vim script can call each function of `vim.api` too. A project declares the
 --- functions that Vim script or a plugin defines, as fields of this class.
@@ -137,4 +152,3 @@ function vim.lsp.buf_request_sync(...) end
 function vim.uv.run(mode) end
 --- @runs_code
 function vim.wait(...) end
-]==]

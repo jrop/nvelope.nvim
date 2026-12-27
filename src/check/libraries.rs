@@ -78,7 +78,7 @@ impl Libraries {
     pub fn named(root: &str, names: &[String], project: &Manifest) -> Result<Libraries> {
         let mut out = Libraries {
             inputs: Inputs::new(),
-            standard: Standard::new(vec![Described::shipped("<std>", include_str!("std.lua"))]),
+            standard: Standard::new(vec![Described::carried("<std>", include_str!("std.lua"))]),
             folders: Vec::new(),
             sources: Vec::new(),
             called: BTreeMap::new(),
@@ -86,7 +86,7 @@ impl Libraries {
         };
         for (name, i) in names.iter().zip(1..) {
             if let Some(shipped) = SHIPPED.iter().find(|shipped| shipped.name == name) {
-                out.standard.add(Described::shipped(shipped.file.0, shipped.file.1));
+                out.standard.add(Described::carried(shipped.file.0, shipped.file.1));
                 let manifest = manifest::decode(shipped.manifest.as_bytes(), name)?;
                 out.add(name, "", manifest::lib(&manifest, name)?)?;
                 continue;
@@ -192,6 +192,6 @@ fn is_below(folders: &[String], path: &str) -> bool {
 /// The library of this program that declares a global which the project does not know.
 pub fn offered(global: &str) -> Option<&'static str> {
     static DESCRIBED: OnceLock<[Described; SHIPPED.len()]> = OnceLock::new();
-    let described = DESCRIBED.get_or_init(|| SHIPPED.map(|shipped| Described::shipped(shipped.file.0, shipped.file.1)));
+    let described = DESCRIBED.get_or_init(|| SHIPPED.map(|shipped| Described::carried(shipped.file.0, shipped.file.1)));
     std::iter::zip(&SHIPPED, described).find(|(_, described)| described.declares(global)).map(|(shipped, _)| shipped.name)
 }

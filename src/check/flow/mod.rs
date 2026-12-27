@@ -16,7 +16,7 @@ use super::layer::Layer;
 use super::place::{Place, Step};
 use super::program::{File, constant};
 use super::reach::FieldRead;
-use super::state::{Dead, State};
+use super::state::{Change, Dead, State};
 use super::types::{BodyKey, Fields, Pack, Type, Vars};
 use super::disable;
 use crate::literal::Key;
@@ -125,7 +125,7 @@ type Visible = Rc<RefCell<BTreeSet<BindingId>>>;
 #[derive(Clone)]
 pub struct Env {
     /// What still holds when the function runs later.
-    state: Rc<State>,
+    state: State,
     names: Rc<Block>,
     params: Rc<Params>,
     visible: Visible,
@@ -136,6 +136,8 @@ struct Frame {
     id: u32,
     body: Option<NodeId>,
     state: RefCell<State>,
+    /// What each expression gave when it ran.
+    values: RefCell<HashMap<NodeId, Type>>,
     /// The type parameters in scope.
     vars: Vars,
     names: RefCell<Rc<Block>>,
@@ -154,6 +156,9 @@ struct Frame {
     loops: RefCell<Vec<NodeId>>,
     params: Rc<Params>,
     given: GivenTo,
+    /// The calls that make the object of a new variable, and the fields that code after them
+    /// has to set.
+    unset: RefCell<HashMap<NodeId, Vec<Key>>>,
 }
 
 /// One run of a body that shows whether it can take a read-only argument. It leaves nothing
@@ -284,7 +289,6 @@ pub struct Flow {
     /// Whether the bodies of new functions are to be checked.
     recording: Cell<bool>,
     /// Whether missing fields are not reported.
-    lenient: Cell<bool>,
     pub(super) file: RefCell<Option<Rc<File>>>,
     frame: RefCell<Option<Rc<Frame>>>,
     /// The variables that the current statement assigns.
@@ -303,6 +307,7 @@ impl Checker {
             id: self.new_id(),
             body: None,
             state: RefCell::default(),
+            values: RefCell::default(),
             vars: Vars::default(),
             names: RefCell::default(),
             visible: Visible::default(),
@@ -316,6 +321,7 @@ impl Checker {
             depth: Cell::new(0),
             breaks: RefCell::default(),
             loops: RefCell::default(),
+            unset: RefCell::default(),
             params: Rc::new(Params { own: RefCell::default(), outer: None }),
             given: GivenTo::default(),
         });
@@ -344,7 +350,7 @@ impl Checker {
         let flow = &self.flow;
         let (file, frame) = (flow.file.take(), flow.frame.take());
         let (trial, assigning) = (flow.trial.take(), flow.assigning.take());
-        let (recording, lenient) = (flow.recording.take(), flow.lenient.take());
+        let recording = flow.recording.take();
         let (quiet, nesting) = (flow.quiet.take(), flow.nesting.take());
         let out = run();
         *flow.file.borrow_mut() = file;
@@ -352,7 +358,6 @@ impl Checker {
         *flow.trial.borrow_mut() = trial;
         *flow.assigning.borrow_mut() = assigning;
         flow.recording.set(recording);
-        flow.lenient.set(lenient);
         flow.quiet.set(quiet);
         flow.nesting.set(nesting);
         out
@@ -429,19 +434,22 @@ impl Checker {
         self.frame().state.replace(state)
     }
 
-    /// Changes the state with something that also needs the checker.
-    fn change_state(&self, change: impl FnOnce(&mut State)) {
-        let mut state = self.frame().state.take();
-        change(&mut state);
-        self.swap_state(state);
+    fn add_change(&self, change: Change) {
+        self.frame().state.borrow_mut().add(change);
     }
 
     fn fact(&self, place: Place) -> Option<Type> {
-        self.frame().state.borrow().facts.get(&place).cloned()
+        self.fact_in(&self.copy_state(), place)
     }
 
     fn know(&self, place: Place, t: Type) {
-        self.frame().state.borrow_mut().facts.insert(place, t);
+        self.add_change(Change::Holds(place, t));
+    }
+
+    /// Gives a place a new value.
+    fn give_place(&self, place: Place, t: Type) {
+        self.add_change(Change::Assigned(place));
+        self.know(place, t);
     }
 
     fn is_dead(&self) -> bool {

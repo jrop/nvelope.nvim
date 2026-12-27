@@ -166,13 +166,19 @@ impl Checker {
         }
         // Its own methods may use fields that its type does not tell others about.
         let is_method = |field: &Field| {
-            field.ty.function().is_some_and(|f| f.params.first().is_some_and(|param| param.name == "self"))
+            field.ty.function().is_some_and(|f| f.has_self())
         };
         target.shape().is_some() && self.fields(target).unwrap_or_default().values().any(is_method)
     }
 
     /// Checks a constructor against the type that its place wants.
     pub(super) fn build(&self, table: NodeId, target: &Type) -> Type {
+        self.report_missing(table, target, &self.build_partly(table, target));
+        target.clone()
+    }
+
+    /// The same, but gives the required fields that the constructor lacks.
+    pub(super) fn build_partly(&self, table: NodeId, target: &Type) -> Vec<Key> {
         const CODE: &str = "assign-type-mismatch";
         let file = self.current();
         let tree = file.tree();
@@ -219,25 +225,32 @@ impl Checker {
             }
             given.extend(key);
         }
-        self.check_missing(table, target, &given);
-        target.clone()
+        self.missing(target, &given)
     }
 
-    fn check_missing(&self, table: NodeId, target: &Type, given: &BTreeSet<Key>) {
+    fn missing(&self, target: &Type, given: &BTreeSet<Key>) -> Vec<Key> {
+        let computed = target.class().and_then(|class| self.class_member(class, &Key::String("__index".into())));
+        if computed.is_some_and(|field| field.ty.is_fn()) {
+            return Vec::new();
+        }
         let mut missing = Vec::new();
         for (name, wanted) in self.fields(target).unwrap_or_default() {
             let is_optional = wanted.optional || self.has_nil(&wanted.ty) || wanted.ty.is_any();
             let is_static = || target.class().is_some_and(|class| self.is_given(class, &name));
             if !is_optional && !given.contains(&name) && !is_static() {
-                missing.push(key_text(&name));
+                missing.push(name);
             }
         }
-        let computed = target.class().and_then(|class| self.class_member(class, &Key::String("__index".into())));
-        if missing.is_empty() || self.flow.lenient.get() || computed.is_some_and(|field| field.ty.is_fn()) {
+        missing
+    }
+
+    pub(super) fn report_missing(&self, node: NodeId, target: &Type, missing: &[Key]) {
+        if missing.is_empty() {
             return;
         }
+        let mut missing: Vec<String> = missing.iter().map(key_text).collect();
         missing.sort();
-        self.report(table, "missing-fields", || {
+        self.report(node, "missing-fields", || {
             format!("`{}` needs `{}`", self.show(target), missing.join("`, `"))
         });
     }

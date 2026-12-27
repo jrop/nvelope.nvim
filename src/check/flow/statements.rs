@@ -5,10 +5,10 @@ use crate::check::Checker;
 use crate::check::place::Place;
 use crate::check::program::{File, constant};
 use crate::check::relate::Lookup;
-use crate::check::state::{Condition, Dead, State};
+use crate::check::state::{Change, Condition, Dead, State, Told};
 use crate::check::types::{Kind as TypeKind, Pack, Type, Vars};
 use crate::literal::Key;
-use crate::parser::{BindingId, Kind, NodeId, Op};
+use crate::parser::{BindingId, Kind, NodeId, Op, Tree};
 use crate::types::docs::{Doc, DocCast, without_comment};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -17,6 +17,11 @@ use std::rc::Rc;
 /// The value at `i`, or the last one, which may give several.
 fn value_for(values: &[NodeId], i: usize) -> Option<NodeId> {
     values.get(i).or(values.last()).copied()
+}
+
+/// Whether a test of a variable that has the value of `node` says something about other places.
+fn is_operation(tree: &Tree, node: NodeId) -> bool {
+    matches!(tree.kind(tree.strip(node)), Kind::Unary { .. } | Kind::Binary { .. } | Kind::Index { .. })
 }
 
 /// Comments
@@ -179,7 +184,7 @@ impl Checker {
                     }
                     if dead == Some(Dead::NoValue) {
                         // The code that this skips may hold a `break`, so the loop can end.
-                        frame.breaks.borrow_mut().push(State { dead, ..State::default() });
+                        frame.breaks.borrow_mut().push(State::dead(Dead::NoValue));
                     }
                     self.set_dead(dead);
                     break;
@@ -216,17 +221,14 @@ impl Checker {
             Kind::If { clauses, else_body, .. } => self.if_statement(clauses, *else_body),
             Kind::While { condition, body, .. } => {
                 let enter = || {
-                    self.expr(*condition, None);
-                    self.narrow(*condition, true);
+                    let (_, branches) = self.test(*condition, None);
+                    self.swap_state(branches.yes);
+                    Some(branches.no)
                 };
-                let leave = || {
-                    self.quietly(|| self.expr(*condition, None));
-                    self.narrow(*condition, false);
-                };
-                self.run_loop(node, *body, None, enter, leave);
+                self.run_loop(node, *body, None, enter);
             }
             Kind::Repeat { body, condition, .. } => {
-                self.run_loop(node, *body, Some(*condition), || {}, || self.narrow(*condition, true));
+                self.run_loop(node, *body, Some(*condition), || None);
             }
             Kind::NumericFor { name, from, to, step, body, .. } => {
                 self.numeric_for(node, *name, (*from, *to, *step), *body);
@@ -282,9 +284,17 @@ impl Checker {
         }
         let types = doc.map(|doc| &doc.types[..]).unwrap_or_default();
         let declared: Vec<Type> = types.iter().map(|read| self.resolve(read, &frame.vars)).collect();
-        let packs = match self.described_function(doc, values) {
-            Some(body) => vec![Pack::of(vec![self.closure(values[0], body, doc, None)])],
-            None => self.values(values, |i| declared.get(i).cloned()),
+        let mut told = None;
+        frame.unset.borrow_mut().extend(values.iter().map(|value| (file.tree().strip(*value), Vec::new())));
+        let packs = match (self.described_function(doc, values), names, values) {
+            (Some(body), ..) => vec![Pack::of(vec![self.closure(values[0], body, doc, None)])],
+            (None, [_], [value]) if is_operation(file.tree(), *value) => {
+                let before = self.copy_state();
+                let (t, branches) = self.test(*value, declared.first());
+                told = Some(self.tell(&before, branches));
+                vec![Pack::of(vec![t])]
+            }
+            _ => self.values(values, |i| declared.get(i).cloned()),
         };
         self.check_count_of_results(names, values, &packs);
         let mut places = Vec::new();
@@ -293,12 +303,9 @@ impl Checker {
             let mut t = if values.is_empty() { self.nil() } else { self.at(&packs, i) };
             if let Some(wanted) = declared.get(i) {
                 self.change_info(binding, |info| info.declared = Some(wanted.clone()));
-                // A variable without a value is one that later code fills in.
                 if let Some(value) = value_for(values, i) {
                     self.fit(value, &t, wanted, "assign-type-mismatch", None);
                     t = self.assigned(&t, wanted);
-                } else if !self.has_nil(wanted) {
-                    t = wanted.clone();
                 }
             }
             // After `ok` in `local ok, value = pcall(fn)` is tested, `value` has the type that
@@ -311,15 +318,39 @@ impl Checker {
             self.change_info(binding, |info| info.is_global = is_global);
             self.declare(binding, &t, true);
             places.push((i, self.root(binding)));
+            let unset = values.get(i).and_then(|value| frame.unset.borrow_mut().remove(&file.tree().strip(*value)));
+            let later = value_for(values, i).map(|value| self.set_later(value, &t)).unwrap_or_default();
+            for field in unset.into_iter().flatten().chain(later) {
+                self.know(self.field_place(self.root(binding), &field), self.nil());
+            }
             if let ([only], 0) = (values, i) {
                 self.follow_coroutine(binding, *only, &t);
             }
         }
-        self.remember(names, values, &packs, places);
+        self.remember(names, values, &packs, places, told);
+    }
+
+    /// The fields of the new table in `node` that only code after it sets.
+    fn set_later(&self, node: NodeId, t: &Type) -> Vec<Key> {
+        let file = self.current();
+        let tree = file.tree();
+        let Kind::Table { fields, .. } = tree.kind(tree.strip(node)) else { return Vec::new() };
+        let Some(shape) = t.open_shape() else { return Vec::new() };
+        let name_of = |field: &NodeId| self.field_name(field_parts(tree, *field).0);
+        let given: Vec<Key> = fields.items.iter().filter_map(name_of).collect();
+        let fields = shape.fields.borrow();
+        fields.keys().filter(|name| matches!(name, Key::String(_)) && !given.contains(name)).cloned().collect()
     }
 
     /// Keeps what new variables say about each other and about other places.
-    fn remember(&self, names: &[NodeId], values: &[NodeId], packs: &[Pack], places: Vec<(usize, Place)>) {
+    fn remember(
+        &self,
+        names: &[NodeId],
+        values: &[NodeId],
+        packs: &[Pack],
+        places: Vec<(usize, Place)>,
+        told: Option<[Told; 2]>,
+    ) {
         let file = self.current();
         let tree = file.tree();
         let ([_], [value], [(_, place)]) = (names, values, &places[..]) else {
@@ -335,18 +366,13 @@ impl Checker {
         {
             self.know(self.place_of_item(list, place), last);
         }
-        let can_test = match tree.kind(value) {
-            Kind::Unary { .. } | Kind::Binary { .. } | Kind::Index { .. } => true,
-            Kind::Call { .. } => self.call_to(value, "type").is_some(),
-            _ => false,
-        };
         let mut uses = Vec::new();
-        if can_test {
+        if is_operation(tree, value) || self.call_to(value, "type").is_some() {
             self.places_in(value, &mut uses);
         }
         if !uses.is_empty() {
-            let condition = Rc::new(Condition { node: value, uses });
-            self.frame().state.borrow_mut().conditions.insert(place, condition);
+            let condition = Rc::new(Condition { node: value, uses, told });
+            self.add_change(Change::Means(place, condition));
         }
     }
 
@@ -362,7 +388,7 @@ impl Checker {
             let mut function = made.function_mut().expect("a closure is a function");
             // The body can call the function itself.
             let env = function.env.as_mut().expect("a closure has a place");
-            Rc::make_mut(&mut env.state).facts.insert(place, made.clone());
+            env.state.add(Change::Holds(place, made.clone()));
             function.name_of = is_constant.then_some(binding);
         }
         self.know(place, made.clone());
@@ -459,19 +485,17 @@ impl Checker {
 
     fn if_statement(&self, clauses: &[NodeId], else_body: Option<NodeId>) {
         let (file, frame) = (self.current(), self.frame());
-        let mut done = State::dead();
+        let mut done = State::dead(Dead::Stopped);
         frame.depth.set(frame.depth.get() + 1);
         for clause in clauses {
             let Kind::IfClause { condition, body, .. } = file.tree().kind(*clause) else {
                 unreachable!("an `if` has clauses")
             };
-            self.expr(*condition, None);
-            let before = self.copy_state();
-            self.narrow(*condition, true);
+            let (_, branches) = self.test(*condition, None);
+            self.swap_state(branches.yes);
             self.block(*body);
-            let after = self.swap_state(before);
+            let after = self.swap_state(branches.no);
             done = self.join(done, after);
-            self.narrow(*condition, false);
         }
         if let Some(body) = else_body {
             self.block(body);
@@ -488,8 +512,19 @@ impl Checker {
         if let Some(want) = want.filter(|want| !want.is_empty()) {
             self.check_return(node, values, &packs, &want);
         }
+        values.iter().for_each(|value| self.check_is_complete(*value));
         frame.found.borrow_mut().extend(packs);
         self.set_dead(Some(Dead::Stopped));
+    }
+
+    /// Reports an object that leaves the function before each required field has a value.
+    fn check_is_complete(&self, node: NodeId) {
+        let Some(place) = self.place(node) else { return };
+        let t = self.look(node);
+        let fields = self.copy_state().fields_of(place, &self.places.borrow());
+        let is_unset = |name: &Key| self.unset_field(&t, name, self.field_place(place, name)).is_some();
+        let missing: Vec<Key> = fields.into_iter().map(Key::String).filter(is_unset).collect();
+        self.report_missing(node, &t, &missing);
     }
 
     fn check_return(&self, node: NodeId, values: &[NodeId], packs: &[Pack], want: &[Pack]) {
@@ -519,9 +554,10 @@ impl Checker {
 /// Loops
 impl Checker {
     /// Runs a loop's body. What the body assigns is forgotten first, because a later pass
-    /// starts with it. `enter` says what holds at the start of each pass, `leave` what holds
-    /// when the loop ends by itself, and `until` is the condition of a `repeat`.
-    fn run_loop(&self, node: NodeId, body: NodeId, until: Option<NodeId>, enter: impl FnOnce(), leave: impl FnOnce()) {
+    /// starts with it. `enter` makes what holds at the start of each pass. It gives what holds
+    /// when the loop ends by itself, unless that is what held before the loop. `until` is the
+    /// condition of a `repeat`.
+    fn run_loop(&self, node: NodeId, body: NodeId, until: Option<NodeId>, enter: impl FnOnce() -> Option<State>) {
         let (file, frame) = (self.current(), self.frame());
         let runs = file.learned.runs.borrow().clone();
         let writes = runs.loop_writes.get(&node);
@@ -540,8 +576,7 @@ impl Checker {
             let seen = writes.as_ref().filter(|_| !self.has_closure_writes(*binding));
             let later = seen.and_then(|writes| writes.borrow().get(binding).cloned());
             let later = later.unwrap_or_else(|| self.binding_type(*binding));
-            self.change_state(|state| self.forget_place(state, place));
-            self.know(place, self.either(&now, &later));
+            self.give_place(place, self.either(&now, &later));
         }
         let outer = frame.effects.replace(Rc::default());
         let calls_before = frame.calls.list.borrow().len();
@@ -552,20 +587,16 @@ impl Checker {
         let breaks = frame.breaks.take();
         frame.depth.set(frame.depth.get() + 1);
         frame.loops.borrow_mut().push(node);
-        enter();
+        let end = enter().unwrap_or(before);
         self.block(body);
-        match until {
-            None => {
-                self.swap_state(before);
-            }
-            Some(until) if !self.is_dead() => {
-                self.expr(until, None);
-            }
-            Some(_) => {}
-        }
+        let end = match until {
+            None => end,
+            Some(_) if self.is_dead() => self.copy_state(),
+            Some(until) => self.test(until, None).1.yes,
+        };
         frame.loops.borrow_mut().pop();
         frame.depth.set(frame.depth.get() - 1);
-        leave();
+        self.swap_state(end);
         for state in frame.breaks.replace(breaks) {
             let now = self.copy_state();
             self.swap_state(self.join(now, state));
@@ -611,8 +642,9 @@ impl Checker {
             self.declare(binding, if counts_whole { &basic.integer } else { &basic.number }, true);
             self.in_bounds(from, to, binding);
             self.in_bounds(to, from, binding);
+            None
         };
-        self.run_loop(node, body, None, enter, || {});
+        self.run_loop(node, body, None, enter);
     }
 
     /// `for i = 1, #list` and `for i = #list, 1, -1` only make indexes of `list`.
@@ -687,7 +719,8 @@ impl Checker {
                 let key = self.root(self.declared_by(names[0]));
                 self.know(self.place_of_item(map, key), self.at(&rets, 1));
             }
+            None
         };
-        self.run_loop(node, body, None, enter, || {});
+        self.run_loop(node, body, None, enter);
     }
 }

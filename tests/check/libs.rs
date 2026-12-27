@@ -119,3 +119,19 @@ fn reads_a_library_again_when_it_changes() {
         assert!(Checker::open(&folder.0).unwrap().check().unwrap().findings.is_empty());
     });
 }
+
+#[test]
+fn the_definition_that_gives_the_type_says_who_may_use_it() {
+    let host = "game = {}\ngame.typed_later = tonumber '1'\n--- @type integer\ngame.size = nil\n\
+                --- @return integer\nfunction game.old() end\n";
+    let engine = "--- @private\n--- @type integer\ngame.typed_later = 1\n--- @private\ngame.size = #'a'\n\
+                  --- @deprecated use another\nfunction game.old() return 1 end\n";
+    let folder = project(&[
+        ("nvelope.json", USES_GAME),
+        ("types/game/nvelope.json", GAME_MANIFEST),
+        ("types/game/game.lua", host),
+        ("types/engine/engine/size.lua", engine),
+        ("lua/demo/init.lua", "local a = game.size + 1\nlocal b = game.typed_later + 1\nreturn { a, b, game.old() }\n"),
+    ]);
+    assert_eq!(lines(&folder.0), ["lua/demo/init.lua:2 access-invisible", "lua/demo/init.lua:3 deprecated"]);
+}

@@ -6,7 +6,7 @@ use crate::check::lua_pattern::{self, Capture};
 use crate::check::place::{Place, Step};
 use crate::check::program::File;
 use crate::check::relate::{Solver, Subst};
-use crate::check::state::Dead;
+use crate::check::state::{Change, Dead};
 use crate::check::types::{BodyKey, Function, Kind as TypeKind, Pack, Type};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op, Tree};
@@ -204,15 +204,15 @@ impl Checker {
             }
         }
         let captured: Vec<(BindingId, Place)> = {
-            let state = frame.state.borrow();
             let closure_writes = &file.source.usage.closure_writes;
             let visible = frame.visible.borrow();
             let written = visible.iter().filter(|binding| closure_writes.contains(binding));
-            written.map(|binding| (*binding, self.root(*binding))).filter(|(_, place)| state.facts.contains_key(place)).collect()
+            written.map(|binding| (*binding, self.root(*binding))).filter(|(_, place)| self.fact(*place).is_some()).collect()
         };
         let has_fields = {
             let (state, places) = (frame.state.borrow(), self.places.borrow());
-            state.facts.keys().any(|place| places.step(*place).is_some())
+            let mut known = state.changes().take_while(|change| !matches!(change, Change::AllWritten));
+            known.any(|change| matches!(change, Change::Holds(place, _) if places.step(*place).is_some()))
         };
         if !has_fields && captured.is_empty() {
             return;
@@ -232,21 +232,21 @@ impl Checker {
             })
         };
         for (binding, place) in captured {
-            let is_known = frame.state.borrow().facts.contains_key(&place);
-            if is_known && (total.unknown || writes(&binding)) {
-                self.change_state(|state| self.forget_place(state, place));
-                self.know(place, self.binding_type(binding));
+            if total.unknown || writes(&binding) {
+                self.give_place(place, self.binding_type(binding));
             }
         }
     }
 
     pub(super) fn forget_effects(&self, effects: &Effects) {
-        self.change_state(|state| {
-            self.forget_fields(state, (!effects.unknown).then_some(&effects.fields));
-            if effects.shrinks {
-                self.forget_items(state, None);
-            }
-        });
+        if effects.unknown {
+            self.add_change(Change::AllWritten);
+        } else if !effects.fields.is_empty() {
+            self.add_change(Change::Written(Rc::new(effects.fields.clone())));
+        }
+        if effects.shrinks {
+            self.add_change(Change::Removed(None));
+        }
     }
 }
 
@@ -733,7 +733,7 @@ impl Checker {
         let mut slots: BTreeMap<usize, usize> = BTreeMap::new();
         for (i, argument) in arguments.list.iter().enumerate().filter(|(_, argument)| argument.ty.is_some()) {
             let Some(place) = self.place(argument.node) else { continue };
-            let Some(found) = self.frame().state.borrow().groups.get(&place).cloned() else { continue };
+            let Some(found) = self.group_in(&self.copy_state(), place) else { continue };
             let group = group.get_or_insert_with(|| found.clone());
             if Rc::ptr_eq(group, &found) {
                 slots.extend(group.places.iter().filter(|(_, other)| *other == place).map(|(slot, _)| (i, *slot)));

@@ -75,11 +75,8 @@ impl Described {
         Described { path, text, globals }
     }
 
-    /// The text of a module that returns one long string.
-    pub fn shipped(name: &str, module: &str) -> Described {
-        let start = module.find("[==[\n").expect("the module returns a long string") + "[==[\n".len();
-        let end = module.rfind("]==]").expect("the long string ends");
-        Described::new(name.to_string(), module.as_bytes()[start..end].into())
+    pub fn carried(name: &str, text: &str) -> Described {
+        Described::new(name.to_string(), text.as_bytes().into())
     }
 
     /// Whether it declares the global, or something in it.
@@ -89,7 +86,7 @@ impl Described {
 }
 
 /// The names that `@intrinsic` can have, each of which the checker implements.
-const INTRINSICS: &[&str] = &["append", "append_all", "assert", "coroutine.create", "coroutine.resume", "coroutine.running", "coroutine.status", "coroutine.wrap", "coroutine.yield", "deep_copy", "deep_merge", "dofile", "getmetatable", "ipairs", "is_empty", "merge", "next", "pairs", "pcall", "require", "select", "setmetatable", "shallow_copy", "sort", "string.byte", "string.find", "string.format", "string.gmatch", "string.match", "type", "unpack", "xpcall"];
+const INTRINSICS: &[&str] = &["append", "append_all", "assert", "coroutine.create", "coroutine.resume", "coroutine.running", "coroutine.status", "coroutine.wrap", "coroutine.yield", "deep_copy", "deep_merge", "dofile", "getmetatable", "ipairs", "is_empty", "merge", "next", "pairs", "pcall", "rawset", "require", "select", "setmetatable", "shallow_copy", "sort", "string.byte", "string.find", "string.format", "string.gmatch", "string.match", "type", "unpack", "xpcall"];
 
 /// What describes Lua and the hosts of a project.
 pub struct Standard {

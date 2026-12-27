@@ -4,7 +4,7 @@ use super::narrow::instance_of;
 use crate::check::Checker;
 use crate::check::program::constant;
 use crate::check::relate::Lookup;
-use crate::check::state::Dead;
+use crate::check::state::{Change, Dead};
 use crate::check::types::{Facts, Field, Fields, Function, Kind as TypeKind, Pack, Param, Shape, Type};
 use crate::literal::Key;
 use crate::parser::{Kind, NodeId};
@@ -43,7 +43,7 @@ impl Checker {
                 }
                 Some(self.protected(node, first, arguments.get(2..).unwrap_or_default()))
             }
-            "setmetatable" => Some(one(self.call_setmetatable(first, *arguments.get(1)?))),
+            "setmetatable" => Some(one(self.call_setmetatable(node, first, *arguments.get(1)?))),
             "pairs" => Some(one(self.call_pairs(node, first))),
             "ipairs" => Some(one(self.call_ipairs(first))),
             _ => None,
@@ -55,14 +55,18 @@ impl Checker {
         if others.first().is_some_and(|second| matches!(file.tree().kind(*second), Kind::Vararg { .. })) {
             return None;
         }
-        let packs = self.multi(first, None);
+        let (packs, branches) = match file.tree().kind(first) {
+            Kind::Call { .. } => (self.multi(first, None), self.split(first)),
+            _ => {
+                let (t, branches) = self.test(first, None);
+                (vec![Pack::of(vec![t])], branches)
+            }
+        };
         for other in others {
-            let before = self.copy_state();
-            self.narrow(first, false);
+            self.swap_state(branches.no.clone());
             self.expr(*other, None);
-            self.swap_state(before);
         }
-        self.narrow(first, true);
+        self.swap_state(branches.yes);
         let mut out = Vec::new();
         for mut pack in packs {
             let value = self.truthy(&self.value_at(&pack, 0));
@@ -124,7 +128,7 @@ impl Checker {
         self.new_fn(out)
     }
 
-    fn call_setmetatable(&self, target: NodeId, meta_node: NodeId) -> Type {
+    fn call_setmetatable(&self, node: NodeId, target: NodeId, meta_node: NodeId) -> Type {
         const CODE: &str = "param-type-mismatch";
         let file = self.current();
         let table = &self.basic().table;
@@ -133,10 +137,12 @@ impl Checker {
         if meta.class().is_some() {
             let literal = file.tree().strip(target);
             match file.tree().kind(literal) {
-                Kind::Table { fields, .. } if !self.has_cast(literal) => {
-                    self.flow.lenient.set(fields.items.is_empty());
-                    self.build(literal, &meta);
-                    self.flow.lenient.set(false);
+                Kind::Table { .. } if !self.has_cast(literal) => {
+                    let missing = self.build_partly(literal, &meta);
+                    match self.frame().unset.borrow_mut().get_mut(&node) {
+                        Some(unset) => *unset = missing,
+                        None => self.report_missing(literal, &meta, &missing),
+                    }
                 }
                 _ => {
                     self.fit(target, &self.expr(target, None), table, CODE, None);
@@ -342,12 +348,23 @@ impl Checker {
         let operation = facts.operation.as_deref();
         let appends_one = operation == Some("append");
         if !(appends_one && arguments.len() < 3 || operation == Some("append_all")) {
-            self.change_state(|state| self.forget_items(state, list));
+            self.add_change(Change::Removed(list));
             self.frame().effects.borrow().borrow_mut().shrinks = true;
         }
         let last = arguments.len() - 1;
         let Some(added) = arguments[last].ty.clone().filter(|_| last != position) else { return };
-        if appends_one {
+        if operation == Some("rawset")
+            && let Some(key) = arguments.get(position + 1).and_then(|key| key.ty.as_ref())
+        {
+            // The signature checks the value, but it cannot say which fields may go away. A
+            // metatable can still give the value of a key that only an index describes.
+            if let Some(name) = key.literal().filter(|_| self.has_nil(&added))
+                && self.members(given).iter().filter_map(|t| self.fields(t)).any(|fields| fields.contains_key(name))
+                && let Key::String(text) = name
+            {
+                self.put(written, &Step::Field(text.clone()), key, &self.nil());
+            }
+        } else if appends_one {
             self.put(written, &Step::Item, &self.integer(), &added);
             if let Some(list) = list.filter(|_| arguments.len() == 2 && !added.is_any()) {
                 self.know(self.last_place(list), added);

@@ -1,5 +1,6 @@
 --- The annotations of LuaJIT's own library, which Neovim does not ship.
-return [==[
+--- @diagnostic disable: assign-type-mismatch, missing-return, unused-local, unused-function, explicit-any -- no function here has a body
+
 --- @class file*
 local file = {}
 function file:close() end
@@ -171,6 +172,7 @@ function rawequal(a, b) end
 --- @param key K
 --- @return T[K]?
 function rawget(value, key) end
+--- @intrinsic rawset
 --- @writes value
 --- @generic T: table, K
 --- @param value T
@@ -451,7 +453,7 @@ function os.rename(from, to) end
 --- @param category? string
 --- @return string?
 function os.setlocale(locale, category) end
---- @param at? table
+--- @param at? { year: integer|string, month: integer|string, day: integer|string, hour?: integer|string, min?: integer|string, sec?: integer|string, isdst?: boolean }
 --- @return integer
 function os.time(at) end
 --- @return string
@@ -791,4 +793,3 @@ function jit.security(what) end
 jit.opt = nil
 --- @type any
 jit.util = nil
-]==]

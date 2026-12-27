@@ -898,3 +898,86 @@ return M
 "#,
     );
 }
+
+#[test]
+fn a_test_in_a_variable_tells_what_each_part_of_it_says() {
+    expects(
+        r#"
+--- @param node demo.Node
+--- @param other demo.Node?
+return function(node, other)
+  local both = node.next ~= nil and other ~= nil
+  if both then print(node.next.name, other.name) end
+  if not both then return print(other.name) end -- expect: need-check-nil
+  node.next = nil
+  if both then
+    print(other.name)
+    print(node.next.name) -- expect: need-check-nil
+  end
+  return node.name
+end
+"#,
+    );
+}
+
+#[test]
+fn the_error_of_a_failed_call_is_unknown_where_the_call_may_have_worked() {
+    expects(
+        r#"
+local ok, info = pcall(vim.api.nvim_get_hl, 0, { name = 'Normal' })
+if ok then print(info.bg) else print(info.reason) end
+print(info.bg) -- expect: need-check-unknown
+"#,
+    );
+}
+
+#[test]
+fn a_call_in_a_loop_condition_undoes_the_tests_before_it() {
+    expects(
+        r#"
+--- @return boolean
+return function()
+  local text = os.getenv 'HOME'
+  local function drop()
+    text = nil
+    return true
+  end
+  while text and drop() do
+    print(text:upper()) -- expect: need-check-nil
+  end
+  local size = (text and drop()) and #text or 0 -- expect: need-check-nil
+  return not (text and drop()) or text:upper() == 'A' or size == 1 -- expect: need-check-nil
+end
+"#,
+    );
+}
+
+#[test]
+fn a_condition_runs_once_however_deep_it_is() {
+    // Were each level to run twice, this would never end.
+    let deep = (0..40).fold("a".to_string(), |inner, _| format!("(count({inner}) == 1 and a)"));
+    let source = r#"
+--- @param value boolean
+--- @return integer
+local function count(value) return value and 1 or 0 end
+--- @param a boolean
+return function(a) return DEEP end
+"#;
+    expects(&source.replace("DEEP", &deep));
+}
+
+#[test]
+fn a_nil_through_a_key_that_names_fields_can_empty_each_of_them() {
+    expects(
+        r#"
+local t = { n = 1, s = 'a' }
+for key in pairs(t) do t[key] = nil end
+print(t.n + 1) -- expect: need-check-nil
+print(t.s:upper()) -- expect: need-check-nil
+
+--- @type { n: integer }
+local u = { n = 1 }
+for key in pairs(u) do u[key] = nil end -- expect: assign-type-mismatch
+"#,
+    );
+}

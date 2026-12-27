@@ -3,9 +3,10 @@ use crate::check::Checker;
 use crate::check::place::Place;
 use crate::check::program::constant;
 use crate::check::relate::Lookup;
+use crate::check::state::{Branches, Dead, State};
 use crate::check::types::{Pack, Type, key_text};
 use crate::literal::Key;
-use crate::parser::{Edit, Kind, NodeId, Op};
+use crate::parser::{BindingId, Edit, Kind, NodeId, Op};
 use crate::types::syntax;
 
 /// What a class calls the operator, as in `@operator add` and `__add`.
@@ -79,6 +80,24 @@ impl Checker {
     }
 
     pub(super) fn expr(&self, node: NodeId, want: Option<&Type>) -> Type {
+        self.run(node, want, false).0
+    }
+
+    /// The type of a condition, and what holds after each of its results.
+    pub(super) fn test(&self, node: NodeId, want: Option<&Type>) -> (Type, Branches) {
+        let (t, branches) = self.run(node, want, true);
+        (t, branches.unwrap_or_else(|| self.split(node)))
+    }
+
+    /// Runs an expression, which leaves the state as it is after it. When `is_test`, it can also
+    /// give what holds after each of its results. Otherwise `split` finds that.
+    pub(super) fn run(&self, node: NodeId, want: Option<&Type>, is_test: bool) -> (Type, Option<Branches>) {
+        let (t, branches) = self.run_and_cast(node, want, is_test);
+        self.frame().values.borrow_mut().insert(node, t.clone());
+        (t, branches)
+    }
+
+    fn run_and_cast(&self, node: NodeId, want: Option<&Type>, is_test: bool) -> (Type, Option<Branches>) {
         let file = self.current();
         let kind = file.tree().kind(node);
         // A cast is about the last operand before it, so an operator is skipped here and its
@@ -87,7 +106,8 @@ impl Checker {
         let cast = if is_operator { None } else { self.cast_after(node) };
         let cast = cast.map(|(to, comment)| (self.resolve(&to, &self.frame().vars), comment));
         let want = if cast.is_some() { None } else { want };
-        let result = self.force(&self.evaluate(node, want));
+        let (result, branches) = self.evaluate(node, want, is_test);
+        let result = self.force(&result);
         let names_value = match kind {
             Kind::Name { .. } => true,
             Kind::Index { op, .. } => matches!(op, Op::Dot | Op::Nav | Op::Bracket | Op::NavBracket),
@@ -96,9 +116,9 @@ impl Checker {
         if names_value {
             self.see(node, cast.as_ref().map_or(&result, |(to, _)| to));
         }
-        let Some((to, comment)) = cast else { return result };
+        let Some((to, comment)) = cast else { return (result, branches) };
         self.check_cast(node, &result, &to, comment);
-        to
+        (to, branches)
     }
 
     /// Every value that an expression gives, as alternatives.
@@ -140,10 +160,23 @@ impl Checker {
         packs
     }
 
-    fn evaluate(&self, node: NodeId, want: Option<&Type>) -> Type {
+    fn evaluate(&self, node: NodeId, want: Option<&Type>, is_test: bool) -> (Type, Option<Branches>) {
         let file = self.current();
         let tree = file.tree();
-        match tree.kind(node) {
+        let t = match tree.kind(node) {
+            Kind::Paren { expression, .. } => return self.run(*expression, want, is_test),
+            Kind::Unary { op: Op::Not, right, .. } => {
+                let (value, branches) = if is_test {
+                    let (value, Branches { yes, no }) = self.test(*right, None);
+                    (value, Some(Branches { yes: no, no: yes }))
+                } else {
+                    (self.expr(*right, None), None)
+                };
+                return (self.negated(&value), branches);
+            }
+            Kind::Binary { left, op, right, .. } if matches!(op, Op::And | Op::Or | Op::Coalesce) => {
+                return self.logical(*op, *left, *right, want, is_test);
+            }
             Kind::Nil { .. } => self.nil(),
             Kind::String { .. } | Kind::Number { .. } | Kind::Boolean { .. } => {
                 constant(tree, node).map_or_else(|| self.any(), |value| self.literal(value))
@@ -151,15 +184,15 @@ impl Checker {
             Kind::Vararg { .. } => {
                 self.frame().vararg.as_ref().map_or_else(|| self.any(), |vararg| self.optional(vararg))
             }
-            Kind::Paren { expression, .. } => self.expr(*expression, want),
-            Kind::Name { .. } => self.variable(node),
+            Kind::Name { .. } => {
+                self.check_has_value(node);
+                self.variable(node)
+            }
             Kind::Conditional { condition, consequent, alternate, .. } => {
-                self.expr(*condition, None);
-                let before = self.copy_state();
-                self.narrow(*condition, true);
+                let (_, branches) = self.test(*condition, None);
+                self.swap_state(branches.yes);
                 let yes = self.expr(*consequent, want);
-                let after = self.swap_state(before);
-                self.narrow(*condition, false);
+                let after = self.swap_state(branches.no);
                 let no = self.expr(*alternate, want);
                 let state = self.copy_state();
                 self.swap_state(self.join(after, state));
@@ -182,13 +215,48 @@ impl Checker {
             }
             Kind::Arrow { .. } => self.closure(node, node, None, want),
             _ => self.any(),
+        };
+        (t, None)
+    }
+
+    /// `declared` when the place may not have a value yet. A declared type without nil says that
+    /// each read gives a value, so nil only means that nothing assigned one.
+    fn if_unset(&self, declared: Type, place: Place) -> Option<Type> {
+        let may_lack = self.fact(place).is_some_and(|t| self.has_nil(&t));
+        (may_lack && !self.is_sub(&self.nil(), &declared)).then_some(declared)
+    }
+
+    fn unset(&self, binding: BindingId) -> Option<Type> {
+        self.if_unset(self.info(binding).declared?, self.root(binding))
+    }
+
+    /// The type of the field `name` of an object that code still has to fill, or None when the
+    /// field has a value.
+    pub(super) fn unset_field(&self, object: &Type, name: &Key, place: Place) -> Option<Type> {
+        object.class()?;
+        self.if_unset(self.member_type(object, &Lookup::Name(name.clone()))?, place)
+    }
+
+    /// Reports the first read of a place that may not have a value yet.
+    fn report_unset(&self, node: NodeId, place: Place, declared: &Type) {
+        self.report(node, "use-before-assign", || {
+            format!("`{}` may not have a value yet, and its type has no nil", self.code(node))
+        });
+        self.know(place, declared.clone());
+    }
+
+    fn check_has_value(&self, node: NodeId) {
+        let Some(binding) = self.binding(node) else { return };
+        if let Some(declared) = self.unset(binding) {
+            self.report_unset(node, self.root(binding), &declared);
         }
     }
 
     fn variable(&self, node: NodeId) -> Type {
         let file = self.current();
         if let Some(binding) = self.binding(node) {
-            return self.fact(self.root(binding)).unwrap_or_else(|| self.binding_type(binding));
+            let known = self.unset(binding).or_else(|| self.fact(self.root(binding)));
+            return known.unwrap_or_else(|| self.binding_type(binding));
         }
         let name = file.tree().node_text(node);
         let known = self.fact(self.global_place(name));
@@ -300,36 +368,90 @@ impl Checker {
         if is_indexed && !found.is_any() { self.optional(&found) } else { found }
     }
 
-    fn index_expr(&self, node: NodeId) -> Type {
+    /// The key that an index names, and whether it can be nil. `read` gives the type of a key
+    /// that the code computes.
+    fn read_key(&self, index: NodeId, read: impl FnOnce(NodeId) -> Type) -> (Lookup, bool) {
         let file = self.current();
         let tree = file.tree();
-        let Kind::Index { left, op, right, .. } = tree.kind(node) else { unreachable!("the node is an index") };
-        let mut base = self.expr(*left, None);
-        self.see(*left, &base);
-        let is_optional = matches!(op, Op::Nav | Op::NavBracket) && self.has_nil(&base);
-        base = if is_optional { self.non_nil(&base) } else { self.need(*left, &base, "index") };
-        let mut has_nil_key = false;
-        let key = if op.names_field() {
-            Lookup::Name(Key::String(tree.node_text(*right).to_vec()))
-        } else if let Some(value) = constant(tree, *right) {
-            Lookup::Name(value)
-        } else {
-            let read = self.expr(*right, None);
-            let read = if read.is_unknown() { self.any() } else { read };
-            // Reading with a nil key is allowed, and gives nil.
-            has_nil_key = self.has_nil(&read);
-            let read = self.non_nil(&read);
-            Lookup::Type(if read.is_never() { self.any() } else { read })
-        };
-        self.check_read(node, &base, &key);
+        let Kind::Index { op, right, .. } = tree.kind(index) else { unreachable!("the node is an index") };
+        if op.names_field() {
+            return (Lookup::Name(Key::String(tree.node_text(*right).to_vec())), false);
+        }
+        if let Some(value) = constant(tree, *right) {
+            return (Lookup::Name(value), false);
+        }
+        let key = read(*right);
+        let key = if key.is_unknown() { self.any() } else { key };
+        let rest = self.non_nil(&key);
+        (Lookup::Type(if rest.is_never() { self.any() } else { rest }), self.has_nil(&key))
+    }
+
+    /// What names the field that an index reads: a name, a value, or a type.
+    pub(super) fn key_of(&self, index: NodeId) -> Lookup {
+        self.read_key(index, |key| self.look(key)).0
+    }
+
+    /// What an index gives. It can skip a base that is nil, as in `a?.b`.
+    fn read_index(&self, node: NodeId, base: &Type, key: &Lookup, skips_base: bool, has_nil_key: bool) -> Type {
         let fact = self.place(node).and_then(|place| self.fact(place));
-        has_nil_key &= fact.is_none();
-        let result = fact.unwrap_or_else(|| self.read_member(node, &base, &key));
+        // Reading with a nil key is allowed, and gives nil.
+        let can_lack = skips_base || has_nil_key && fact.is_none();
+        self.optional_if(fact.unwrap_or_else(|| self.read_member(node, base, key)), can_lack)
+    }
+
+    fn index_expr(&self, node: NodeId) -> Type {
+        let file = self.current();
+        let Kind::Index { left, op, .. } = file.tree().kind(node) else { unreachable!("the node is an index") };
+        let base = self.expr(*left, None);
+        self.see(*left, &base);
+        let skips_base = matches!(op, Op::Nav | Op::NavBracket) && self.has_nil(&base);
+        let base = if skips_base { self.non_nil(&base) } else { self.need(*left, &base, "index") };
+        let (key, has_nil_key) = self.read_key(node, |key| self.expr(key, None));
+        self.check_read(node, &base, &key);
+        let mut result = self.read_index(node, &base, &key, skips_base, has_nil_key);
+        if let (Lookup::Name(name), Some(place)) = (&key, self.place(node))
+            && let Some(declared) = self.unset_field(&base, name, place)
+        {
+            self.report_unset(node, place, &declared);
+            result = self.optional_if(declared, skips_base);
+        }
         match &key {
             Lookup::Type(key) if key.literal().is_none() => self.record_all(node, &base),
             _ => self.record_read(node, &result),
         }
-        self.optional_if(result, is_optional || has_nil_key)
+        result
+    }
+
+    /// The type of an expression that ran, as far as the code knows it now. A variable or a
+    /// field can have a smaller type than when it ran, because a test came after it. A part of
+    /// an assignment's target did not run yet, so it runs here, without a trace.
+    pub(super) fn look(&self, node: NodeId) -> Type {
+        let file = self.current();
+        let tree = file.tree();
+        let t = match tree.kind(node) {
+            _ if self.has_cast(node) => None,
+            Kind::Paren { expression, .. } => return self.look(*expression),
+            Kind::Name { .. } => Some(self.variable(node)),
+            Kind::Index { left, op, .. } => {
+                let base = self.look(*left);
+                let skips_base = matches!(op, Op::Nav | Op::NavBracket) && self.has_nil(&base);
+                let rest = self.non_nil(&base);
+                let base = if base.is_unknown() || rest.is_never() { self.any() } else { rest };
+                let (key, has_nil_key) = self.read_key(node, |key| self.look(key));
+                Some(self.quietly(|| self.read_index(node, &base, &key, skips_base, has_nil_key)))
+            }
+            _ => None,
+        };
+        if let Some(t) = t {
+            return self.force(&t);
+        }
+        let known = self.frame().values.borrow().get(&node).cloned();
+        known.unwrap_or_else(|| {
+            let before = self.copy_state();
+            let t = self.quietly(|| self.expr(node, None));
+            self.swap_state(before);
+            t
+        })
     }
 }
 
@@ -361,27 +483,29 @@ impl Checker {
         self.any()
     }
 
+    fn negated(&self, value: &Type) -> Type {
+        let basic = self.basic();
+        if self.truthy(value).is_never() {
+            return basic.yes.clone();
+        }
+        if self.falsy(value).is_never() { basic.no.clone() } else { basic.boolean.clone() }
+    }
+
     fn unary(&self, op: Op, right: NodeId) -> Type {
         let basic = self.basic();
         let value = self.expr(right, None);
-        match op {
-            Op::Not if self.truthy(&value).is_never() => return basic.yes.clone(),
-            Op::Not if self.falsy(&value).is_never() => return basic.no.clone(),
-            Op::Not => return basic.boolean.clone(),
-            Op::Length => {
-                let value = self.need(right, &value, "take the length of");
-                let fits = self.is_sub(&value, &basic.string)
-                    || self.is_sub(&self.writable(&value), &basic.table)
-                    || value.is_any()
-                    || value.is_var();
-                if !fits {
-                    self.report(right, "operand-type-mismatch", || {
-                        format!("cannot take the length of `{}`", self.show(&value))
-                    });
-                }
-                return self.integer();
+        if op == Op::Length {
+            let value = self.need(right, &value, "take the length of");
+            let fits = self.is_sub(&value, &basic.string)
+                || self.is_sub(&self.writable(&value), &basic.table)
+                || value.is_any()
+                || value.is_var();
+            if !fits {
+                self.report(right, "operand-type-mismatch", || {
+                    format!("cannot take the length of `{}`", self.show(&value))
+                });
             }
-            _ => {}
+            return self.integer();
         }
         if let Some(custom) = self.overloaded(&value, "unm") {
             return custom;
@@ -398,7 +522,7 @@ impl Checker {
     pub(super) fn binary(&self, op: Op, left: NodeId, right: NodeId, want: Option<&Type>) -> Type {
         let basic = self.basic();
         match op {
-            Op::And | Op::Or | Op::Coalesce => self.logical(op, left, right, want),
+            Op::And | Op::Or | Op::Coalesce => self.logical(op, left, right, want, false).0,
             Op::Equal | Op::NotEqual => {
                 let (a, b) = (self.expr(left, None), self.expr(right, None));
                 // A test for nil can guard against an older Neovim, or a caller without types.
@@ -476,17 +600,35 @@ impl Checker {
         if is_whole && !matches!(op, Op::Divide | Op::Power) { self.integer() } else { basic.number.clone() }
     }
 
-    fn logical(&self, op: Op, left: NodeId, right: NodeId, want: Option<&Type>) -> Type {
+    fn logical(
+        &self,
+        op: Op,
+        left: NodeId,
+        right: NodeId,
+        want: Option<&Type>,
+        is_test: bool,
+    ) -> (Type, Option<Branches>) {
         let file = self.current();
         let tree = file.tree();
-        let first = self.expr(left, want.filter(|_| op != Op::And));
-        let before = self.copy_state();
-        if op == Op::Coalesce {
-            self.narrow_place(left, false, |_| self.nil());
-        } else {
-            self.narrow(left, op == Op::And);
-        }
-        let is_skipped = self.is_dead();
+        // `decided` holds when the first operand is the result, and `goes_on` when the second is.
+        let (first, decided, goes_on) = match op {
+            Op::Coalesce => {
+                let first = self.expr(left, want);
+                let decided = self.copy_state();
+                self.narrow_place(left, false, |_| self.nil());
+                (first, decided, self.copy_state())
+            }
+            Op::And => {
+                let (first, branches) = self.test(left, None);
+                (first, branches.no, branches.yes)
+            }
+            _ => {
+                let (first, branches) = self.test(left, want);
+                (first, branches.yes, branches.no)
+            }
+        };
+        let is_skipped = goes_on.dead.is_some();
+        self.swap_state(goes_on);
         let mut wanted = want.cloned();
         if wanted.is_none() && op != Op::And {
             let others = self.filter(&first, |member| !member.is_nil() && member.open_shape().is_none());
@@ -494,25 +636,33 @@ impl Checker {
             let is_empty = matches!(tree.kind(tree.strip(right)), Kind::Table { fields, .. } if fields.items.is_empty());
             wanted = (!others.is_never() && (!is_empty || self.fits_empty(&others))).then_some(others);
         }
-        let second = self.expr(right, wanted.as_ref());
-        if is_skipped {
-            self.swap_state(before);
-        } else if second.is_never() {
-            // An operand that never returns, as in `x or error()`, leaves only the paths where
-            // the first operand decided.
-            self.swap_state(before);
-            self.narrow(left, op != Op::And);
+        let (second, branches) = if is_test && op != Op::Coalesce {
+            let (second, branches) = self.test(right, wanted.as_ref());
+            (second, Some(branches))
         } else {
-            let after = self.copy_state();
-            self.swap_state(self.join(before, after));
-        }
-        match op {
+            (self.expr(right, wanted.as_ref()), None)
+        };
+        // An operand that never returns, as in `x or error()`, leaves only the paths where the
+        // first operand decided.
+        let is_reached = !is_skipped && !second.is_never();
+        let after = if is_reached { self.copy_state() } else { State::dead(Dead::Stopped) };
+        self.swap_state(self.join(decided.clone(), after.clone()));
+        let branches = branches.map(|Branches { yes, no }| {
+            let (yes, no) = if is_reached { (yes, no) } else { (after.clone(), after) };
+            if op == Op::And {
+                Branches { yes, no: self.join(decided, no) }
+            } else {
+                Branches { yes: self.join(decided, yes), no }
+            }
+        });
+        let t = match op {
             Op::And if first.is_any() => self.union(vec![self.nil(), self.basic().no.clone(), second]),
             Op::And => self.union(vec![self.falsy(&first), second]),
             Op::Coalesce => self.union(vec![self.non_nil(&first), second]),
             _ if first.is_unknown() => first,
             _ => self.union(vec![self.truthy(&first), second]),
-        }
+        };
+        (t, branches)
     }
 
     /// Whether `{}` has every field that one of the alternatives needs.

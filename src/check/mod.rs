@@ -1,6 +1,7 @@
 //! Checks a project's Lua: its types against its LuaCATS annotations, and how the code is
 //! written.
 mod complete;
+mod cycles;
 mod definition;
 mod definitions;
 mod disable;
@@ -177,6 +178,7 @@ impl Checker {
         }
         let (unreached, exported) = self.unreached(&own, false);
         findings.extend(self.missing_async(&exported, &mut uses));
+        findings.extend(self.require_cycles(&own, &mut uses));
         for reachable in unreached {
             let definition = &reachable.definition;
             let file = &definition.file;

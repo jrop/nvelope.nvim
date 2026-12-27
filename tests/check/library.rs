@@ -592,3 +592,60 @@ return M
 "#,
     );
 }
+
+#[test]
+fn a_raw_write_may_not_empty_a_field_that_is_always_there() {
+    expects(
+        r#"
+--- @param node demo.Node
+--- @param names table<string, string>
+return function(node, names)
+  rawset(node, 'name', nil) -- expect: param-type-mismatch
+  rawset(node, 'next', nil)
+  rawset(names, 'a', nil)
+  rawset(vim.cmd, 'redraw', nil)
+  rawset(node, 'name', 'b')
+  rawset(node, 'name', 1) -- expect: param-type-mismatch
+end
+"#,
+    );
+}
+
+#[test]
+fn a_date_needs_its_day() {
+    expects(
+        r#"
+print(os.time { year = 2020 }) -- expect: missing-fields
+print(os.time { year = 2020, month = 1, day = 2 }, os.time(), os.time(os.date '*t'))
+"#,
+    );
+}
+
+#[test]
+fn a_write_needs_a_field_that_the_library_declares() {
+    expects(
+        r#"
+vim.o.shiftwith = 2 -- expect: inject-field
+vim.bo[0].filetyp = 'lua' -- expect: inject-field
+vim.o.shiftwidth = 2
+vim.bo[0].filetype = 'lua'
+vim.wo.number = true
+vim.go.swapfile = false
+vim.go.swapfil = false -- expect: inject-field
+vim.g.anything = 1
+string.trim = nil -- expect: inject-field
+"#,
+    );
+}
+
+#[test]
+fn the_accessors_of_options_have_the_names_of_the_options() {
+    expects(
+        r#"
+vim.opt.numbr = true -- expect: inject-field
+vim.opt_local.number = true
+vim.opt.runtimepath:append 'x'
+print(vim.opt.numbr) -- expect: undefined-field
+"#,
+    );
+}

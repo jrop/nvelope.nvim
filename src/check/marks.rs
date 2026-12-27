@@ -24,6 +24,9 @@ impl Checker {
         if let Some(declared) = declared {
             return Some(Marks { access: declared.access, deprecated: None, files });
         }
+        if let Kind::Namespace(path) = &holder.kind {
+            return Some(self.global_marks(&format!("{path}.{}", String::from_utf8_lossy(name))));
+        }
         let Some(origin) = self.own_origins(holder, name)?.pop() else {
             return Some(Marks::default());
         };
@@ -34,6 +37,17 @@ impl Checker {
         };
         let doc = docs.doc(block);
         Some(Marks { access: doc.access, deprecated: doc.deprecated.clone(), files })
+    }
+
+    /// The marks of a global path. A library can describe what the host defines, so the
+    /// definition that gives the type says who may use it. Any of them can say that it is old.
+    fn global_marks(&self, path: &str) -> Marks {
+        let deprecated = self.global_origins(path).into_iter().find_map(|origin| {
+            let docs = self.docs(&origin.path);
+            docs.doc(docs.before(origin.line)?).deprecated.clone()
+        });
+        let (file, access) = self.typed_by(path).unwrap_or_default();
+        Marks { access, deprecated, files: vec![file] }
     }
 
     /// Whether the current file may use the field `name` of a value.

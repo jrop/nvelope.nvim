@@ -3,7 +3,7 @@ use super::{Block, Calls, Effects, Env, Frame, GivenTo, Params};
 use crate::check::Checker;
 use crate::check::globals::is_intrinsic;
 use crate::check::place::Place;
-use crate::check::state::{Dead, Group, State};
+use crate::check::state::{Change, Dead, Group, State};
 use crate::check::types::{Function, Pack, Ran, Type, Vars};
 use crate::parser::{BindingId, Kind, NodeId, Tree};
 use crate::types::docs::Doc;
@@ -40,28 +40,16 @@ impl Checker {
         let start = |node: NodeId| file.tree().span(node).start;
         let loop_start = frame.loops.borrow().first().map(|node| start(*node));
         let assigning = self.flow.assigning.borrow().clone();
-        let state = frame.state.borrow();
-        let mut out = State::default();
-        for binding in frame.visible.borrow().iter() {
+        let is_constant = |binding: &&BindingId| {
             let is_later = |write: &NodeId| {
                 start(*write) > start(node) || loop_start.is_some_and(|loop_start| start(*write) > loop_start)
             };
-            let writes = &file.source.names.variable(*binding).writes;
-            if self.has_closure_writes(*binding) || assigning.contains(binding) || writes.iter().any(is_later) {
-                continue;
-            }
-            let place = self.root(*binding);
-            out.facts.extend(state.facts.get(&place).map(|fact| (place, fact.clone())));
-            out.conditions.extend(state.conditions.get(&place).map(|condition| (place, condition.clone())));
-        }
-        let facts = &out.facts;
-        out.conditions.retain(|_, condition| condition.uses.iter().all(|place| facts.contains_key(place)));
-        for (place, group) in &state.groups {
-            if group.places.iter().all(|(_, other)| out.facts.contains_key(other)) {
-                out.groups.insert(*place, group.clone());
-            }
-        }
-        out
+            let writes = &file.source.names.variable(**binding).writes;
+            !self.has_closure_writes(**binding) && !assigning.contains(binding) && !writes.iter().any(is_later)
+        };
+        let visible = frame.visible.borrow();
+        let variables = visible.iter().filter(is_constant).map(|binding| self.root(*binding)).collect();
+        self.only_about(&self.copy_state(), &variables)
     }
 
     /// Reports each `@param` whose name the function does not have.
@@ -122,7 +110,7 @@ impl Checker {
             }
         }
         let env = Env {
-            state: Rc::new(self.captured(node)),
+            state: self.captured(node),
             names: frame.names.borrow().clone(),
             params: frame.params.clone(),
             visible: frame.visible.clone(),
@@ -217,7 +205,8 @@ impl Checker {
         let frame = Rc::new(Frame {
             id: self.new_id(),
             body: Some(body.node),
-            state: RefCell::new(env.map(|env| (*env.state).clone()).unwrap_or_default()),
+            state: RefCell::new(env.map(|env| env.state.clone()).unwrap_or_default()),
+            values: RefCell::default(),
             vars: function.vars.clone(),
             names: RefCell::new(env.map(|env| Block::inside(&env.names)).unwrap_or_default()),
             visible: Rc::new(RefCell::new(env.map(|env| env.visible.borrow().clone()).unwrap_or_default())),
@@ -231,6 +220,7 @@ impl Checker {
             depth: Cell::new(0),
             breaks: RefCell::default(),
             loops: RefCell::default(),
+            unset: RefCell::default(),
             params: Rc::new(Params { own: RefCell::default(), outer: env.map(|env| env.params.clone()) }),
             given,
         });
@@ -347,9 +337,8 @@ impl Checker {
             return;
         }
         let group = Rc::new(Group { places: Rc::new(places), packs: packs.to_vec() });
-        let frame = self.frame();
         for (_, place) in group.places.iter() {
-            frame.state.borrow_mut().groups.insert(*place, group.clone());
+            self.add_change(Change::OneOf(*place, group.clone()));
         }
     }
 
@@ -414,8 +403,7 @@ impl Checker {
         frame.names.borrow().own.borrow_mut().insert(variable.name.clone(), binding);
         frame.visible.borrow_mut().insert(binding);
         let place = self.root(binding);
-        self.change_state(|state| self.forget_place(state, place));
-        self.know(place, t.clone());
+        self.give_place(place, t.clone());
         if let Some(declaration) = variable.declaration {
             self.see(declaration, self.info(binding).declared.as_ref().unwrap_or(t));
         }

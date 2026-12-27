@@ -6,6 +6,7 @@ mod comments;
 mod coroutines;
 mod generics;
 mod incremental;
+mod inheritance;
 mod library;
 mod libs;
 mod marks;
@@ -19,6 +20,7 @@ mod shake;
 mod standard;
 mod tables;
 mod unions;
+mod unset;
 mod untyped;
 mod unused;
 

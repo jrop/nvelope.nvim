@@ -2,13 +2,13 @@
 use super::finding::Finding;
 use super::globals::Standard;
 use super::libraries::offered;
-use super::program::{File, constant};
+use super::program::{File, constant, key_of};
 use super::types::key_text;
 use super::Checker;
 use crate::literal::Key;
 use crate::parser::lint::Problem;
 use crate::parser::{Kind, Span, Tree, lint, scope};
-use crate::types::syntax::TypeKind;
+use crate::types::syntax::{FieldKey, TypeKind};
 use std::collections::BTreeSet;
 
 const NESTING_LIMIT: usize = 4;
@@ -88,6 +88,19 @@ impl Checker {
         for param in docs.flat_map(|doc| &doc.repeated_params) {
             let message = format!("another `@param` already describes `{}`", param.name);
             report(param.start, "duplicate-doc-param", message);
+        }
+        let docs = (0..file.docs.blocks.len()).map(|block| file.docs.doc(block));
+        for class in docs.flat_map(|doc| &doc.classes) {
+            let Some(decl) = self.declarations(&class.name).class.borrow().clone() else { continue };
+            for declared in &class.fields {
+                if let FieldKey::Literal(key) = &declared.field.key
+                    && let Some(field) = self.class_field(&decl, &key_of(key))
+                    && let t = self.optional_if(field.ty, field.optional)
+                    && let Some(message) = self.override_mismatch(&decl, &key_of(key), &t)
+                {
+                    report(declared.start, "override-type-mismatch", message);
+                }
+            }
         }
         for written in types {
             written.each(&mut |node| match &node.kind {

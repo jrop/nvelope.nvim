@@ -212,7 +212,7 @@ impl Checker {
         self.new_fn(function)
     }
 
-    fn subst_mapped(&self, key: &Type, keys: &Type, val: &Type, map: &Subst) -> Type {
+    pub(super) fn subst_mapped(&self, key: &Type, keys: &Type, val: &Type, map: &Subst) -> Type {
         let source = match &keys.kind {
             Kind::Keyof(inner) => Some(self.subst(inner, map)),
             _ => None,
@@ -288,6 +288,11 @@ impl Checker {
             Kind::Tuple(pack) => {
                 for (i, item) in pack.items.iter().enumerate() {
                     out.entry(Key::Number(i as f64 + 1.0)).or_insert_with(|| Field::new(item.clone(), false));
+                }
+            }
+            Kind::Namespace(path) => {
+                for (name, ty) in self.namespace_fields(path) {
+                    out.entry(name).or_insert_with(|| Field::new(ty, false));
                 }
             }
             Kind::Class(decl, _) => {
@@ -565,8 +570,14 @@ impl Checker {
         let (Some(from), Some(to)) = (a.function().map(|f| f.clone()), b.function().map(|f| f.clone())) else {
             return false;
         };
-        for (i, param) in from.params.iter().enumerate() {
-            let given = param_at(&to, from.params.len(), i).and_then(|at| to.params.get(at));
+        self.params_fit(&from, &to, 0, from.is_method || to.is_method) && self.returns_fit(a, &to)
+    }
+
+    /// Whether `from` takes each argument that `to` takes, after the first `skipped` ones. Other
+    /// languages let a method take less, which `is_lenient` allows.
+    fn params_fit(&self, from: &Function, to: &Function, skipped: usize, is_lenient: bool) -> bool {
+        from.params.iter().enumerate().skip(skipped).all(|(i, param)| {
+            let given = param_at(to, from.params.len(), i).and_then(|at| to.params.get(at));
             let got = match (given, &to.vararg) {
                 (Some(given), _) => {
                     self.optional_if(given.ty.clone().unwrap_or_else(|| self.any()), given.optional)
@@ -576,12 +587,12 @@ impl Checker {
                 (None, None) => self.nil(),
             };
             let want = self.optional_if(param.ty.clone().unwrap_or_else(|| self.any()), param.optional);
-            let is_method = from.is_method || to.is_method;
-            if !self.is_sub(&got, &want) && !(is_method && self.is_sub(&want, &got)) {
-                return false;
-            }
-        }
-        let Some(wants) = to.rets.filter(|rets| !rets.is_empty()) else { return true };
+            self.is_sub(&got, &want) || is_lenient && self.is_sub(&want, &got)
+        })
+    }
+
+    fn returns_fit(&self, a: &Type, to: &Function) -> bool {
+        let Some(wants) = to.rets.as_ref().filter(|rets| !rets.is_empty()) else { return true };
         let fits = |pack: &Pack, wanted: &Pack| {
             wanted.items.iter().enumerate().all(|(i, want)| {
                 let got = match (pack.items.get(i), &pack.rest) {
@@ -593,6 +604,49 @@ impl Checker {
             })
         };
         self.returns(a).iter().all(|pack| wants.iter().any(|wanted| fits(pack, wanted)))
+    }
+
+    /// Whether a field of a child class can stand in the place of the one of its parent. Code
+    /// that has the parent can call each method with all that the parent allows.
+    pub(super) fn overrides(&self, child: &Type, parent: &Type) -> bool {
+        let (method, replaced) = (self.non_nil(child), self.non_nil(parent));
+        let both = method.function().map(|f| f.clone()).zip(replaced.function().map(|f| f.clone()));
+        let Some((from, to)) = both.filter(|(from, to)| from.has_self() && to.has_self()) else {
+            return self.is_sub(child, parent);
+        };
+        if !from.tparams.is_empty() || !to.tparams.is_empty() {
+            return true;
+        }
+        let fits = |call: &Type, want: &Type| {
+            let (Some(from), Some(to)) = (call.function().map(|f| f.clone()), want.function().map(|f| f.clone())) else {
+                return false;
+            };
+            self.params_fit(&from, &to, 1, false) && self.returns_fit(call, &to)
+        };
+        let calls = self.calls(&method);
+        (self.has_nil(parent) || !self.has_nil(child))
+            && self.required_calls(&replaced).iter().all(|want| calls.iter().any(|call| fits(call, want)))
+    }
+
+    /// What a parent of `class` gives the field `name`.
+    pub(super) fn inherited(&self, class: &ClassDecl, name: &Key) -> Option<(Type, Type)> {
+        let name = Lookup::Name(name.clone());
+        self.class_parents(class).into_iter().find_map(|parent| {
+            let found = self.member_type(&parent, &name)?;
+            Some((parent, found))
+        })
+    }
+
+    /// What is wrong with a field that a child class gives the type `t`, or None when it fits.
+    pub(super) fn override_mismatch(&self, class: &Rc<ClassDecl>, name: &Key, t: &Type) -> Option<String> {
+        let (parent, wanted) = self.inherited(class, name)?;
+        // The parent has the type parameters of the class as arguments, so its own fields need them too.
+        let t = &self.subst(t, &self.class_map(&self.class(class, class.params.clone())));
+        (!self.overrides(t, &wanted)).then(|| {
+            let (parent, name) = (self.show(&parent), super::types::key_text(name));
+            let (wanted, t) = (self.show(&wanted), self.show(t));
+            format!("`{name}` of the parent `{parent}` is `{wanted}`, which `{t}` does not fit")
+        })
     }
 
     /// Each way to call `function`: its own signature, then its overloads.

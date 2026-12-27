@@ -663,6 +663,69 @@ menu.pick = function(items, on_choice) on_choice(items[2]) end
 menu.pick = 3 -- assign-type-mismatch
 ```
 
+A table of a library, such as `vim.o`, has only the fields that the library declares. A
+write to another field, such as `vim.o.shiftwith = 2`, is an `inject-field` error.
+
+#### Values that come later
+
+A type without nil says that each read gives a value. So a variable that is declared
+without a value needs one on each path before code reads it:
+
+```lua
+local icon --- @type string
+if is_open then icon = '-' end
+print(icon) -- use-before-assign
+```
+
+Assign the variable on the other path too, or write `string?`. A function can read a
+variable that gets its value later. It is an error only when no code assigns the variable.
+
+The same is true for an object. A constructor can set the fields after `setmetatable`, but
+each required field needs a value before the constructor returns the object:
+
+```lua
+--- @class myplugin.Window
+--- @field buf integer
+--- @field title string
+local Window = {}
+Window.__index = Window
+
+--- @param title? string
+--- @return myplugin.Window
+function Window.new(title)
+  local self = setmetatable({}, Window)
+  self.buf = vim.api.nvim_create_buf(false, true)
+  if title then self.title = title end
+  return self -- missing-fields: `myplugin.Window` needs `title`
+end
+```
+
+A method that sets the fields counts too, such as `self:reset()` before the `return`. An
+object that does not go into a new variable first, as in `return setmetatable({}, Window)`,
+needs all its fields in the table.
+
+#### Child classes
+
+An object of a child class can go wherever its parent can. So each field that both declare
+has to fit the type of the parent, and a method has to take each argument that the method of
+the parent takes:
+
+```lua
+--- @class myplugin.Shape
+local Shape = {}
+Shape.__index = Shape
+function Shape:draw() end
+
+--- @class myplugin.Circle: myplugin.Shape
+local Circle = setmetatable({}, { __index = Shape })
+Circle.__index = Circle
+--- @param color string
+function Circle:draw(color) print(color) end -- override-type-mismatch
+```
+
+An optional parameter, `color? string`, is correct here. A function without `self`, such as
+`Circle.new`, belongs to one class, so it can differ.
+
 #### Functions that suspend
 
 A function suspends when it can call `coroutine.yield` before it returns. An
@@ -794,6 +857,13 @@ These rules use the types:
 - `operand-type-mismatch` also reports an order comparison that fails when it runs, such
   as `1 < '2'`.
 - `zero-step` reports a `for` loop whose step is 0.
+- `use-before-assign` reports a read of a variable or a field that may not have a value
+  yet, although its type has no nil. See [Values that come later](#values-that-come-later).
+- `override-type-mismatch` reports a field or a method of a child class that does not fit
+  the one of its parent. See [Child classes](#child-classes).
+- `require-cycle` reports modules that load each other, and shows the way, such as
+  `a` → `b` → `a`. Lua raises an error for such a loop. Move one `require` into the
+  function that uses it. A `require` in a function runs later, so it is not part of a loop.
 - `unbalanced-assignments` reports more variables than values, when a call ends the list
   and returns too few.
 - `access-invisible` reports a use of a private or a protected field in a file that may
@@ -892,8 +962,8 @@ comment is there. A comment inside a string or a `--[[ ]]` comment has no effect
 The codes are those of `emmylua_check` where both report the same mistake, so
 one `--- @diagnostic disable-next-line: need-check-nil` comment serves both.
 `explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
-`never-equal`, `not-yieldable`, `operand-type-mismatch`, `zero-step`, and the codes of the
-rules about how the code is written exist only here. Of those rules, `duplicate-index`,
+`never-equal`, `not-yieldable`, `operand-type-mismatch`, `override-type-mismatch`,
+`require-cycle`, `use-before-assign`, `zero-step`, and the codes of the rules about how the code is written exist only here. Of those rules, `duplicate-index`,
 `duplicate-doc-param`, `redefined-local`, and `unreachable-code` have the names that emmylua
 gives them.
 

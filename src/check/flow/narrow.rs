@@ -3,7 +3,7 @@ use crate::check::Checker;
 use crate::check::place::Place;
 use crate::check::program::constant;
 use crate::check::relate::Lookup;
-use crate::check::state::{Dead, Group};
+use crate::check::state::{Branches, Change, Dead, Group, Told};
 use crate::check::types::{Kind as TypeKind, Type};
 use crate::literal::Key;
 use crate::parser::{Kind, NodeId, Op};
@@ -119,8 +119,7 @@ impl Checker {
             }
             return;
         }
-        let group = self.frame().state.borrow().groups.get(&place).cloned();
-        if let Some(group) = group {
+        if let Some(group) = self.group_in(&self.copy_state(), place) {
             self.refine_group(place, &group, &t);
         }
         let file = self.current();
@@ -163,12 +162,12 @@ impl Checker {
         }
         let rest = Rc::new(Group { places: group.places.clone(), packs });
         for (slot, other) in group.places.iter() {
-            let frame = self.frame();
-            let is_same = frame.state.borrow().groups.get(other).is_some_and(|known| Rc::ptr_eq(known, group));
+            let known = self.group_in(&self.copy_state(), *other);
+            let is_same = known.is_some_and(|known| Rc::ptr_eq(&known, group));
             if !is_same {
                 continue;
             }
-            frame.state.borrow_mut().groups.insert(*other, rest.clone());
+            self.add_change(Change::OneOf(*other, rest.clone()));
             if *other == place {
                 continue;
             }
@@ -178,29 +177,6 @@ impl Checker {
                 None => now,
             };
             self.know(*other, fact);
-        }
-    }
-
-    /// The type of a place without evaluating it again. What is known stays the same: an
-    /// evaluation that finds a nil also marks it as reported, so it would hide the error from
-    /// the evaluation that reports.
-    pub(super) fn look(&self, node: NodeId) -> Type {
-        let before = self.copy_state();
-        let t = self.quietly(|| self.expr(node, None));
-        self.swap_state(before);
-        t
-    }
-
-    /// What names the field that an index reads: a name, a value, or a type.
-    pub(super) fn key_of(&self, index: NodeId) -> Lookup {
-        let file = self.current();
-        let Kind::Index { op, right, .. } = file.tree().kind(index) else { unreachable!("the node is an index") };
-        if op.names_field() {
-            return Lookup::Name(Key::String(file.tree().node_text(*right).to_vec()));
-        }
-        match constant(file.tree(), *right) {
-            Some(value) => Lookup::Name(value),
-            None => Lookup::Type(self.look(*right)),
         }
     }
 
@@ -258,7 +234,7 @@ impl Checker {
             return node;
         }
         let Some(place) = self.place(node) else { return node };
-        let condition = self.frame().state.borrow().conditions.get(&place).cloned();
+        let condition = self.meaning_in(&self.copy_state(), place);
         condition.map_or(node, |condition| tree.strip(condition.node))
     }
 }
@@ -363,43 +339,66 @@ impl Checker {
         if yes { self.truthy(t) } else { self.falsy(t) }
     }
 
-    /// Records what holds when `node` is truthy, or when it is not.
-    pub(super) fn narrow(&self, node: NodeId, yes: bool) {
-        let file = self.current();
-        let tree = file.tree();
-        let node = tree.strip(node);
+    /// What holds after `node`, whose value the code just computed, when it is truthy and when
+    /// it is not.
+    pub(super) fn split(&self, node: NodeId) -> Branches {
+        let node = self.current().tree().strip(node);
+        let after = self.copy_state();
+        let told = matches!(self.current().tree().kind(node), Kind::Name { .. })
+            .then(|| self.told_by(&after, self.place(node)?))
+            .flatten();
+        let branch = |yes: bool| {
+            self.swap_state(after.clone());
+            if !self.is_dead() {
+                self.narrow(node, yes);
+            }
+            if let Some(told) = &told {
+                self.believe(&told[usize::from(!yes)]);
+            }
+            self.copy_state()
+        };
+        let branches = Branches { yes: branch(true), no: branch(false) };
+        self.swap_state(after);
+        branches
+    }
+
+    fn believe(&self, told: &Told) {
         if self.is_dead() {
             return;
         }
-        match tree.kind(node) {
-            Kind::Name { .. } => {
-                self.narrow_place(node, true, |t| self.by_truth(t, yes));
-                let meaning = self.meaning(node);
-                if meaning != node {
-                    self.narrow(meaning, yes);
+        for (place, t) in &told.facts {
+            let state = self.copy_state();
+            // A later test may already say more.
+            let now = match self.fact_in(&state, *place) {
+                Some(known) if self.is_sub(&known, t) => known,
+                Some(known) if !self.is_sub(t, &known) => {
+                    let rest = self.filter(&known, |member| self.overlap(member, t));
+                    if rest.is_never() { t.clone() } else { rest }
                 }
+                _ => t.clone(),
+            };
+            self.know(*place, now);
+            if let Some(group) = self.group_in(&state, *place) {
+                self.refine_group(*place, &group, t);
             }
+        }
+        if told.dead.is_some() {
+            self.set_dead(told.dead);
+        }
+    }
+
+    /// Records what holds when `node` is truthy, or when it is not.
+    fn narrow(&self, node: NodeId, yes: bool) {
+        let file = self.current();
+        let tree = file.tree();
+        match tree.kind(node) {
+            Kind::Name { .. } => self.narrow_place(node, true, |t| self.by_truth(t, yes)),
             Kind::Boolean { .. } | Kind::Nil { .. } => {
                 if (tree.node_text(node) == b"true") != yes {
                     self.set_dead(Some(Dead::Stopped));
                 }
             }
-            Kind::Call { left, arguments, .. } => self.narrow_call(node, *left, &arguments.items, yes),
-            Kind::Unary { op: Op::Not, right, .. } => self.narrow(*right, !yes),
-            Kind::Binary { left, op: op @ (Op::And | Op::Or), right, .. } => {
-                if (*op == Op::And) == yes {
-                    self.narrow(*left, yes);
-                    self.narrow_second(*right, yes);
-                    return;
-                }
-                let before = self.copy_state();
-                self.narrow(*left, yes);
-                let first = self.swap_state(before);
-                self.narrow(*left, !yes);
-                self.narrow_second(*right, yes);
-                let second = self.copy_state();
-                self.swap_state(self.join(first, second));
-            }
+            Kind::Call { left, arguments, .. } => self.narrow_call(*left, &arguments.items, yes),
             Kind::Binary { left, op: op @ (Op::Equal | Op::NotEqual), right, .. } => {
                 let is_equal = (*op == Op::Equal) == yes;
                 self.narrow_equal(*left, *right, is_equal);
@@ -423,17 +422,7 @@ impl Checker {
         }
     }
 
-    /// Records what holds after the second operand of `and` or `or`. A call in it can undo what
-    /// the first one says, as in `if held and drop() then`, so it runs again here.
-    fn narrow_second(&self, node: NodeId, yes: bool) {
-        self.quietly(|| self.expr(node, None));
-        self.narrow(node, yes);
-    }
-
-    fn narrow_call(&self, node: NodeId, callee: NodeId, arguments: &[NodeId], yes: bool) {
-        if let Some(asserted) = self.call_to(node, "assert").and_then(|arguments| arguments.first().copied()) {
-            return self.narrow(asserted, yes);
-        }
+    fn narrow_call(&self, callee: NodeId, arguments: &[NodeId], yes: bool) {
         let callee = self.look(callee);
         let cast = callee.function().and_then(|function| {
             let (name, to) = function.cast.clone()?;

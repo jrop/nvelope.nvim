@@ -156,6 +156,12 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   not exist).
 - The check asks for proof where a value can be nil or unknown, and does not
   guess in favor of the code (owner's choice: strict over lenient).
+- A type without nil is a promise: a variable, and each required field of a new object, has
+  a value before code reads it (owner: jrop. On 2026-12-26, a constructor in tuis.nvim left
+  a field unset on one path, and nothing said so).
+- An object of a child class can go wherever its parent can, and modules that load each
+  other are an error (owner: jrop. On 2026-12-26, the check accepted ten programs that
+  broke one of the two and then failed).
 - The checked project's Neovim version decides what exists (`vim.validate`
   takes one argument in 0.10 and up to five in 0.11).
 - A check that starts from what an earlier one knows says the same as a new check

@@ -14,7 +14,7 @@ use super::types::{
 use super::{Checker, lint};
 use crate::literal::Key;
 use crate::parser::{Constant, Kind, Next, NodeId, Span, Tree, Visit, parse};
-use crate::types::docs::{Block, Doc, DocClass, DocReturn, SourceDocs};
+use crate::types::docs::{Access, Block, Doc, DocClass, DocReturn, SourceDocs};
 use crate::types::syntax::{self, FieldKey, Literal, TypeKind as Written, TypeParam};
 use crate::{Error, Result, files, in_parallel};
 use std::cell::{Cell, RefCell};
@@ -167,6 +167,8 @@ pub struct Global {
     ty: RefCell<Option<Type>>,
     /// What the tags of a definition without a type say.
     facts: RefCell<Option<Rc<Facts>>>,
+    /// The source whose definition gives the type, and who that definition says may use it.
+    typed_by: RefCell<Option<(String, Option<Access>)>>,
 }
 
 pub fn key_of(literal: &Literal) -> Key {
@@ -512,7 +514,7 @@ impl Checker {
 
     /// Whether a type name means something in any source.
     pub(super) fn is_type(&self, name: &str) -> bool {
-        self.builtin(name).is_some() || name == "Readonly" || self.is_declared(name)
+        self.builtin(name).is_some() || name == "Readonly" || self.is_declared(name) || self.has_members(name)
     }
 
     /// Whether another class extends the class.
@@ -989,6 +991,11 @@ impl Checker {
                     _ => self.resolve(keys, vars),
                 };
                 let val = self.resolve(value, &Rc::new(inner));
+                if let TypeKind::Keyof(source) = &keys.kind
+                    && !self.has_vars(source)
+                {
+                    return self.subst_mapped(&key, &keys, &val, &Subst::new());
+                }
                 self.new_type(TypeKind::Mapped { key, keys, val })
             }
             Written::Function(function) => self.function_type(function, vars),
@@ -1189,7 +1196,7 @@ impl Checker {
     }
 
     fn find_global(&self, path: &str, signal: &Rc<Signal>) -> Rc<Global> {
-        let out = Rc::new(Global { ty: RefCell::new(Some(self.any())), facts: RefCell::default() });
+        let out = Rc::new(Global { ty: RefCell::new(Some(self.any())), ..Global::default() });
         signal.start_with(Value::Global(out.clone()));
         let mut found: Option<Type> = None;
         let (mut is_defined, mut is_annotated) = (false, false);
@@ -1204,10 +1211,15 @@ impl Checker {
                     continue;
                 }
                 is_defined = true;
+                let typed_by = || Some((source.clone(), doc.and_then(|doc| doc.access)));
+                if out.typed_by.borrow().is_none() {
+                    *out.typed_by.borrow_mut() = typed_by();
+                }
                 if (found.is_none() || annotates && !is_annotated)
                     && let Some(t) = self.defined(&file, path, *definition)
                 {
                     (found, is_annotated) = (Some(t), annotates);
+                    *out.typed_by.borrow_mut() = typed_by();
                 }
             }
             if is_annotated {
@@ -1251,9 +1263,21 @@ impl Checker {
         }
     }
 
+    /// The source whose definition gives a global path its type, and who may use the path.
+    pub(super) fn typed_by(&self, path: &str) -> Option<(String, Option<Access>)> {
+        self.global_entry(path).typed_by.borrow().clone()
+    }
+
     /// What the tags of a global path say that its function does.
     fn facts(&self, path: &str) -> Option<Rc<Facts>> {
         self.global_entry(path).facts.borrow().clone()
+    }
+
+    /// The names one level below a global path, and what each one holds.
+    pub(super) fn namespace_fields(&self, path: &str) -> Vec<(Key, Type)> {
+        let children = self.listed(Fact::Children, path);
+        let name_of = |child: &str| Key::String(child.as_bytes()[path.len() + 1..].to_vec());
+        children.iter().filter_map(|child| Some((name_of(child), self.global(child)?))).collect()
     }
 
     /// What a field of a global path holds.

@@ -78,10 +78,10 @@ impl Checker {
     }
 
     /// Whether code can put `val` in a table. An item can go away, because each read of one
-    /// expects that. A field that has to be there cannot.
+    /// expects that. A field that has to be there cannot, also when a key names it.
     fn may_hold(&self, table: &Type, step: &Step, key: &Type, val: &Type) -> bool {
         let Some((held, is_indexed)) = self.member(table, &read_of(step, key)) else { return true };
-        self.is_sub(val, &self.optional_if(held, is_indexed || *step == Step::Item))
+        self.is_sub(val, &self.optional_if(held, is_indexed || (*step == Step::Item && key.string_literal().is_none())))
     }
 
     /// What a function with a parameter of the type `want` may put in an argument of the type

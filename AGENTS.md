@@ -120,12 +120,17 @@ Each module says at its top what it is for. This list says what is not in one fi
   a change there makes each such project's committed output stale.
 - **`src/check/`** - the type checker. It follows types through each function's body in
   order (`flow/`), keeps what is known at one point (`state.rs`) about numbered places
-  (`place.rs`), and says which types fit where (`relate.rs`). `program.rs` reads a source
+  (`place.rs`), and says which types fit where (`relate.rs`). What is known is a chain of
+  changes: each one holds for the code after it until a later one undoes it. A new kind of
+  change says what it undoes in `undoes`, and nowhere else. A condition runs once, and
+  `test` gives what holds when it is truthy and when it is not. `look` reads what an
+  expression gave, so a condition does not run it again. `program.rs` reads a source
   only when something asks for it. Each own file runs twice: the first run learns
   what later code fills in, and the second one reports.
 - **`src/check/std.lua`** and **`libs/`** - what the checker knows. `std.lua` holds the
   types of LuaJIT's library. A folder in `libs/` describes a host, such as Neovim, and the
-  `libs` key of a project names the ones that it runs in. The `lib` key of the library's
+  `libs` key of a project names the ones that it runs in. These files are plain Lua, which
+  `nvl check` and `nvl fmt` read too. The `lib` key of the library's
   own `nvelope.json` says what no type can say. Tags such as `@writes list` and
   `@intrinsic append` say what a function does. Never test for the name of a library
   function or of a host in the checker: add a tag, and read it from the type of the
@@ -257,7 +262,7 @@ path.
 
 - Prefer a type that rules a mistake out over a test for it.
 - The Lua files here follow what `nvl check` and `nvl fmt` say, and a type in them is never
-  `any`, except in `std.lua`, which describes Lua's own functions. Do not run stylua on
+  `any`, except in `std.lua` and `libs/`, which describe the functions of others. Do not run stylua on
   them: the two disagree on some lines.
 - What `nvl` writes into a project is Lua 5.1 that every Neovim build loads, and
   `dist/` is where a bundle goes.

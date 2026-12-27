@@ -3,10 +3,12 @@ use crate::check::Checker;
 use crate::check::place::Step;
 use crate::check::program::constant;
 use crate::check::relate::Lookup;
+use crate::check::state::Change;
 use crate::check::types::{ClassDecl, Field, Kind as TypeKind, Pack, Shape, Type};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// Whether a type is `any`, or a list, a map, or a union that holds `any`.
 fn holds_any(t: &Type) -> bool {
@@ -109,8 +111,7 @@ impl Checker {
         }
         self.check_implicit(binding, &got, node, value);
         let place = self.root(binding);
-        self.change_state(|state| self.forget_place(state, place));
-        self.know(place, got.clone());
+        self.give_place(place, got.clone());
         self.record(binding, &got);
         for of in self.frame().loops.borrow().iter() {
             let writes = file.learned.runs.borrow().loop_writes.get(of).expect("the loop runs");
@@ -119,6 +120,11 @@ impl Checker {
             writes.borrow_mut().insert(binding, now);
         }
     }
+}
+
+/// Whether the fields of a table are the globals.
+fn is_environment(t: &Type) -> bool {
+    matches!(&t.kind, TypeKind::Namespace(path) if path == "_G")
 }
 
 /// Fields
@@ -140,8 +146,7 @@ impl Checker {
             Lookup::Name(Key::String(name)) => Step::Field(name.clone()),
             _ => Step::Item,
         };
-        let is_environment = matches!(&base.kind, TypeKind::Namespace(path) if path == "_G");
-        if matches!(step, Step::Field(_)) && file.is_vendorable && is_environment {
+        if matches!(step, Step::Field(_)) && file.is_vendorable && is_environment(&base) {
             self.report(node, "shared-name", || {
                 "every copy of this module writes this global; give each copy its own name".into()
             });
@@ -155,6 +160,12 @@ impl Checker {
         let mut now = got.clone();
         if let Some(shape) = base.open_shape().filter(|shape| !states(shape, &key)) {
             match &key {
+                Lookup::Type(key) if got.is_nil() => {
+                    let names = self.members(key).into_iter().filter_map(|key| key.literal().cloned());
+                    for name in names.filter(|name| self.member(&base, &Lookup::Name(name.clone())).is_some()) {
+                        self.add_field(&base, &name, got, false, is_stated, None);
+                    }
+                }
                 Lookup::Type(key) => self.add_entry(&base, key, got),
                 Lookup::Name(Key::Number(_)) => self.add_entry(&base, &self.integer(), got),
                 Lookup::Name(name) => {
@@ -175,8 +186,6 @@ impl Checker {
             Lookup::Name(name) => self.literal(name.clone()),
         };
         self.give(left, &step, &key_type, got);
-        // Another path may reach the same table, so a fact about a field with this name holds
-        // only when the new value agrees with it.
         let mut written = BTreeMap::from([(step, now.clone())]);
         // A key of the type `'left'|'right'` reaches the fields with those names.
         let keys = self.members(&key_type);
@@ -191,15 +200,13 @@ impl Checker {
             *effects.borrow_mut() = all;
         }
         let any_field_of = self.place(left).filter(|_| keys.iter().any(|key| key.is_string() && key.literal().is_none()));
-        self.change_state(|state| {
-            if let Some(place) = place {
-                self.forget_place(state, place);
-            }
-            self.forget_fields(state, Some(&written));
-            if let Some(table) = any_field_of {
-                self.forget_fields_of(state, table, &now);
-            }
-        });
+        if let Some(place) = place {
+            self.add_change(Change::Assigned(place));
+        }
+        self.add_change(Change::Written(Rc::new(written)));
+        if let Some(table) = any_field_of {
+            self.add_change(Change::WrittenIn(table, now.clone()));
+        }
         if let Some(place) = place.filter(|_| !now.is_any() || value.is_some()) {
             self.know(place, now.clone());
         }
@@ -240,7 +247,7 @@ impl Checker {
             }
         }
         let Some((declared, is_indexed)) = self.member(base, key) else {
-            if !base.is_namespace() && !base.is_var() {
+            if !is_environment(base) && !base.is_var() {
                 self.report(node, "inject-field", || {
                     format!("`{}` has no field `{}`", self.show(base), self.show_key(key))
                 });
@@ -266,7 +273,15 @@ impl Checker {
     }
 
     /// Adds a field that no comment declares. `at` is the name in the code that adds it.
-    pub(super) fn add_member(&self, class: &ClassDecl, name: &Key, t: &Type, is_stated: bool, at: NodeId) {
+    pub(super) fn add_member(&self, class: &Rc<ClassDecl>, name: &Key, t: &Type, is_stated: bool, at: NodeId) {
+        // A function without `self`, such as `new`, belongs to one class.
+        let is_own = t.function().is_some_and(|function| !function.has_self());
+        if !self.is_quiet()
+            && !is_own
+            && let Some(message) = self.override_mismatch(class, name, t)
+        {
+            self.report(at, "override-type-mismatch", || message);
+        }
         let ty = if !is_stated && t.literal().is_some() { self.widen(t) } else { t.clone() };
         let field = Field { from: Some(self.origin(at)), ..Field::new(ty, false) };
         self.current().learned.members.borrow_mut().entry(class.id).or_default().insert(name.clone(), field);

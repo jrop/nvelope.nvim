@@ -1,16 +1,24 @@
-//! What is known at one point of a function: the type of each place, such as `opts` or
-//! `opts.on_done`, and what testing one place says about others.
+//! What is known at one point of a function: a chain of changes, where each one holds for the
+//! code after it until a later one undoes it, as an inner scope hides a name of an outer one.
 use super::Checker;
-use super::place::{Place, Step};
+use super::place::{Place, Places, Step};
 use super::types::{Pack, Type};
 use crate::parser::NodeId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-/// What a variable's truth stands for.
+/// The expression that a variable was given.
 pub struct Condition {
     pub node: NodeId,
     pub uses: Vec<Place>,
+    /// What it says about other places when it is truthy, and when it is not.
+    pub told: Option<[Told; 2]>,
+}
+
+/// What a test of a variable says about other places.
+pub struct Told {
+    pub facts: Vec<(Place, Type)>,
+    pub dead: Option<Dead>,
 }
 
 /// The values of one call, which vary together.
@@ -30,25 +38,109 @@ pub enum Dead {
     NoValue,
 }
 
+/// One thing that the code did, or that a test found out.
+#[derive(Clone)]
+pub enum Change {
+    /// The place has a value of this type.
+    Holds(Place, Type),
+    /// The variable stands for an expression, so a test of it is a test of that.
+    Means(Place, Rc<Condition>),
+    OneOf(Place, Rc<Group>),
+    /// The place got another value.
+    Assigned(Place),
+    /// Code may have assigned the fields that these steps lead to, in any table.
+    Written(Rc<BTreeMap<Step, Type>>),
+    /// Code may have assigned any field.
+    AllWritten,
+    /// One of the fields of the table got a value of this type.
+    WrittenIn(Place, Type),
+    /// The list may have fewer items, or each list when it names none.
+    Removed(Option<Place>),
+}
+
+struct Link {
+    change: Change,
+    before: Option<Rc<Link>>,
+    /// How many changes there are up to this one.
+    count: usize,
+}
+
+impl Drop for Link {
+    /// Without this, dropping a long chain would call itself once for each link.
+    fn drop(&mut self) {
+        let mut next = self.before.take();
+        while let Some(mut link) = next.and_then(Rc::into_inner) {
+            next = link.before.take();
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct State {
-    pub facts: BTreeMap<Place, Type>,
-    pub conditions: BTreeMap<Place, Rc<Condition>>,
-    pub groups: BTreeMap<Place, Rc<Group>>,
+    last: Option<Rc<Link>>,
     /// Why no run reaches this point, or None when one does.
     pub dead: Option<Dead>,
 }
 
+/// What holds after an expression that is truthy, and after one that is not.
+pub struct Branches {
+    pub yes: State,
+    pub no: State,
+}
+
 impl State {
-    pub fn dead() -> State {
-        State { dead: Some(Dead::Stopped), ..State::default() }
+    pub fn dead(why: Dead) -> State {
+        State { last: None, dead: Some(why) }
     }
 
-    /// Forgets each place that is stale, and what a variable's truth says about it.
-    fn forget_where(&mut self, is_stale: impl Fn(Place, Option<&Type>) -> bool) {
-        let facts = &self.facts;
-        self.conditions.retain(|_, condition| !condition.uses.iter().any(|place| is_stale(*place, facts.get(place))));
-        self.facts.retain(|place, fact| !is_stale(*place, Some(fact)));
+    pub fn add(&mut self, change: Change) {
+        let before = self.last.take();
+        let count = before.as_ref().map_or(0, |link| link.count) + 1;
+        self.last = Some(Rc::new(Link { change, before, count }));
+    }
+
+    fn links(&self) -> impl Iterator<Item = &Rc<Link>> {
+        std::iter::successors(self.last.as_ref(), |link| link.before.as_ref())
+    }
+
+    /// Each change, the newest first.
+    pub fn changes(&self) -> impl Iterator<Item = &Change> {
+        self.links().map(|link| &link.change)
+    }
+
+    /// The changes that this state has after `base`, the newest first.
+    fn since(&self, base: &State) -> impl Iterator<Item = &Change> {
+        let count = base.last.as_ref().map_or(0, |link| link.count);
+        self.links().take_while(move |link| link.count > count).map(|link| &link.change)
+    }
+
+    /// The point where two states went apart.
+    fn fork(&self, other: &State) -> State {
+        let (mut a, mut b) = (self.last.as_ref(), other.last.as_ref());
+        while let (Some(x), Some(y)) = (a, b) {
+            if Rc::ptr_eq(x, y) {
+                return State { last: a.cloned(), dead: None };
+            }
+            if x.count >= y.count {
+                a = x.before.as_ref();
+            }
+            if y.count >= x.count {
+                b = y.before.as_ref();
+            }
+        }
+        State::default()
+    }
+}
+
+impl State {
+    /// The names of the fields of a table that got a type.
+    pub fn fields_of(&self, table: Place, places: &Places) -> BTreeSet<Vec<u8>> {
+        let fields = held(self.changes()).into_iter().filter(|place| places.base(*place) == Some(table));
+        let names = fields.filter_map(|place| match places.step(place) {
+            Some(Step::Field(name)) => Some(name.clone()),
+            _ => None,
+        });
+        names.collect()
     }
 }
 
@@ -63,47 +155,128 @@ fn either_group(a: &Rc<Group>, b: &Rc<Group>) -> Rc<Group> {
 }
 
 impl Checker {
-    /// Forgets the places inside `place`, and `place` itself.
-    pub(super) fn forget_place(&self, state: &mut State, place: Place) {
+    /// Whether nothing that was known about `place` survives `change`. `fact` is its type, when
+    /// one is known.
+    fn undoes(&self, change: &Change, place: Place, fact: Option<&Type>) -> bool {
         let places = self.places.borrow();
-        state.facts.retain(|other, _| !places.depends(*other, place));
-        state.conditions.retain(|other, condition| {
-            *other != place && !condition.uses.iter().any(|part| places.depends(*part, place))
-        });
-        state.groups.remove(&place);
+        match change {
+            Change::Holds(..) | Change::Means(..) | Change::OneOf(..) => false,
+            Change::Assigned(other) => places.depends(place, *other),
+            Change::AllWritten => places.step(place).is_some(),
+            Change::Removed(list) => places.goes_through_item(place, *list),
+            // Another path may reach the same table, so a fact about a field with this name
+            // holds only when the new value agrees with it.
+            Change::Written(written) => {
+                let Some(step) = places.step(place) else { return false };
+                let Some(value) = written.get(step) else { return false };
+                let Some(fact) = fact else { return true };
+                // A number that is put in `rows[i][j]` is not put in `rows`, whose items are
+                // tables, although both are items.
+                let may_be_same = *step != Step::Item
+                    || self.non_nil(value).is_never()
+                    || self.is_sub(&self.widen(fact), &self.widen(value));
+                may_be_same && !self.is_sub(value, fact)
+            }
+            Change::WrittenIn(table, value) => {
+                places.base(place) == Some(*table) && fact.is_none_or(|fact| !self.is_sub(value, fact))
+            }
+        }
     }
 
-    /// Forgets what is known about fields that other code may assign: those in `written`, by
-    /// the step that leads to them, or all of them.
-    pub(super) fn forget_fields(&self, state: &mut State, written: Option<&BTreeMap<Step, Type>>) {
-        let step_of = |place| self.places.borrow().step(place).cloned();
-        state.forget_where(|place, fact| {
-            let Some(step) = step_of(place) else { return false };
-            let Some(written) = written else { return true };
-            let Some(value) = written.get(&step) else { return false };
-            let Some(fact) = fact else { return true };
-            // A number that is put in `rows[i][j]` is not put in `rows`, whose items are
-            // tables, although both are items.
-            let may_be_same = step != Step::Item
-                || self.non_nil(value).is_never()
-                || self.is_sub(&self.widen(fact), &self.widen(value));
-            may_be_same && !self.is_sub(value, fact)
-        });
+    pub(super) fn fact_in(&self, state: &State, place: Place) -> Option<Type> {
+        let mut later: Vec<&Change> = Vec::new();
+        for change in state.changes() {
+            match change {
+                Change::Holds(other, t) if *other == place => {
+                    return (!later.iter().any(|change| self.undoes(change, place, Some(t)))).then(|| t.clone());
+                }
+                Change::Written(_) | Change::WrittenIn(..) if self.undoes(change, place, None) => later.push(change),
+                Change::Written(_) | Change::WrittenIn(..) => {}
+                _ if self.undoes(change, place, None) => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
-    /// Forgets the fields of `table` that disagree with `written`, which one of them now holds.
-    pub(super) fn forget_fields_of(&self, state: &mut State, table: Place, written: &Type) {
-        let places = self.places.borrow();
-        state.forget_where(|place, fact| {
-            places.base(place) == Some(table) && fact.is_none_or(|fact| !self.is_sub(written, fact))
+    pub(super) fn group_in(&self, state: &State, place: Place) -> Option<Rc<Group>> {
+        let of_place = state.changes().find_map(|change| match change {
+            Change::OneOf(other, group) if *other == place => Some(Some(group.clone())),
+            Change::Assigned(other) if *other == place => Some(None),
+            _ => None,
         });
+        of_place.flatten()
     }
 
-    /// Forgets which items a list has, because code may have removed some. Without a list,
-    /// this is about every one.
-    pub(super) fn forget_items(&self, state: &mut State, list: Option<Place>) {
-        let places = self.places.borrow();
-        state.forget_where(|place, _| places.goes_through_item(place, list));
+    /// The expression that a variable stands for, and the state in which it got it.
+    fn condition_in(&self, state: &State, variable: Place) -> Option<(Rc<Condition>, State)> {
+        let link = state.links().find(|link| match &link.change {
+            Change::Means(other, _) | Change::Assigned(other) => *other == variable,
+            _ => false,
+        })?;
+        let Change::Means(_, condition) = &link.change else { return None };
+        Some((condition.clone(), State { last: link.before.clone(), dead: None }))
+    }
+
+    /// The expression that a variable stands for, when it still means the same.
+    pub(super) fn meaning_in(&self, state: &State, variable: Place) -> Option<Rc<Condition>> {
+        let (condition, then) = self.condition_in(state, variable)?;
+        let is_stale = |place: &Place| {
+            let fact = self.fact_in(&then, *place);
+            state.since(&then).any(|change| self.undoes(change, *place, fact.as_ref()))
+        };
+        (!condition.uses.iter().any(is_stale)).then_some(condition)
+    }
+
+    /// What each result of a test says that was not known before it.
+    pub(super) fn tell(&self, before: &State, branches: Branches) -> [Told; 2] {
+        [branches.yes, branches.no].map(|branch| {
+            let places = held(branch.since(before)).into_iter();
+            let facts = places.filter_map(|place| Some((place, self.fact_in(&branch, place)?))).collect();
+            Told { facts, dead: branch.dead }
+        })
+    }
+
+    /// What a test of a variable says about places that did not change since it got its value.
+    pub(super) fn told_by(&self, state: &State, variable: Place) -> Option<[Told; 2]> {
+        let (condition, then) = self.condition_in(state, variable)?;
+        let is_fresh = |(place, t): &&(Place, Type)| {
+            !state.since(&then).any(|change| self.undoes(change, *place, Some(t)))
+        };
+        Some(condition.told.as_ref()?.each_ref().map(|told| {
+            Told { facts: told.facts.iter().filter(is_fresh).cloned().collect(), dead: told.dead }
+        }))
+    }
+
+    /// What is known about these variables alone.
+    pub(super) fn only_about(&self, state: &State, variables: &BTreeSet<Place>) -> State {
+        let (mut out, mut done) = (State::default(), BTreeSet::new());
+        let (mut conditions, mut groups) = (BTreeSet::new(), BTreeSet::new());
+        for change in state.changes() {
+            match change {
+                Change::Holds(place, _) if variables.contains(place) && done.insert(*place) => out.add(change.clone()),
+                Change::Assigned(place) => _ = done.insert(*place),
+                Change::Means(place, _) if variables.contains(place) => _ = conditions.insert(*place),
+                Change::OneOf(place, _) => _ = groups.insert(*place),
+                _ => {}
+            }
+        }
+        let known = held(out.changes());
+        for place in conditions {
+            if let Some(condition) = self.meaning_in(state, place)
+                && condition.uses.iter().all(|place| known.contains(place))
+            {
+                out.add(Change::Means(place, condition));
+            }
+        }
+        for place in groups {
+            if let Some(group) = self.group_in(state, place)
+                && group.places.iter().all(|(_, other)| known.contains(other))
+            {
+                out.add(Change::OneOf(place, group));
+            }
+        }
+        out
     }
 
     /// What holds after either of two paths.
@@ -114,28 +287,49 @@ impl Checker {
         if b.dead.is_some() {
             return a;
         }
-        let mut out = State::default();
-        for (place, t) in &a.facts {
-            if let Some(other) = b.facts.get(place) {
-                out.facts.insert(*place, self.either(t, other));
+        let fork = a.fork(&b);
+        let mut out = fork.clone();
+        for side in [&a, &b] {
+            let changes: Vec<&Change> = side.since(&fork).collect();
+            let is_undoing = |change: &&&Change| {
+                !matches!(change, Change::Holds(..) | Change::Means(..) | Change::OneOf(..))
+            };
+            changes.iter().rev().filter(is_undoing).for_each(|change| out.add((*change).clone()));
+        }
+        for place in held(a.since(&fork).chain(b.since(&fork))) {
+            if let (Some(t), Some(other)) = (self.fact_in(&a, place), self.fact_in(&b, place)) {
+                // The error of a failed call is `any` only where the code knows that it failed.
+                let is_mixed = t != other && [&t, &other].contains(&&self.basic().failure);
+                let both = if is_mixed { self.unknown() } else { self.either(&t, &other) };
+                out.add(Change::Holds(place, both));
             }
         }
-        for (place, condition) in a.conditions {
-            if b.conditions.get(&place).is_some_and(|other| Rc::ptr_eq(other, &condition)) {
-                out.conditions.insert(place, condition);
-            }
-        }
+        let grouped = a.since(&fork).chain(b.since(&fork)).filter_map(|change| match change {
+            Change::OneOf(place, _) => Some(*place),
+            _ => None,
+        });
         let mut merged: Vec<Rc<Group>> = Vec::new();
-        for (place, group) in &a.groups {
-            let is_same = |other: &&Rc<Group>| Rc::ptr_eq(&other.places, &group.places);
-            let Some(other) = b.groups.get(place).filter(is_same) else { continue };
-            let known = merged.iter().find(is_same).cloned();
+        for place in grouped.collect::<BTreeSet<_>>() {
+            let (Some(group), Some(other)) = (self.group_in(&a, place), self.group_in(&b, place)) else { continue };
+            if !Rc::ptr_eq(&other.places, &group.places) {
+                continue;
+            }
+            let known = merged.iter().find(|known| Rc::ptr_eq(&known.places, &group.places)).cloned();
             let both = known.unwrap_or_else(|| {
-                merged.push(either_group(group, other));
+                merged.push(either_group(&group, &other));
                 merged[merged.len() - 1].clone()
             });
-            out.groups.insert(*place, both);
+            out.add(Change::OneOf(place, both));
         }
         out
     }
+}
+
+/// The places that got a type in `changes`.
+fn held<'a>(changes: impl Iterator<Item = &'a Change>) -> BTreeSet<Place> {
+    let place_of = |change: &Change| match change {
+        Change::Holds(place, _) => Some(*place),
+        _ => None,
+    };
+    changes.filter_map(place_of).collect()
 }
