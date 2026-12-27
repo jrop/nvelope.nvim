@@ -409,6 +409,7 @@ nvl test spec/words_spec.lua --filter 'splits'
 nvl test --neovim 0.10.4,nightly
 nvl test --isolate case --timeout 5000   # each case in a process of its own
 nvl test --neovim 0.10.4 --lower         # on the plain Lua that users get
+nvl test --coverage                      # also list the lines of lua/ that no spec ran
 ```
 
 ```lua

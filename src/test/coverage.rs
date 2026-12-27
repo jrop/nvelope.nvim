@@ -21,13 +21,12 @@ fn is_meta(source: &[u8]) -> bool {
     source.strip_prefix(b"---").is_some_and(|rest| rest.trim_ascii_start().starts_with(b"@meta"))
 }
 
-/// The modules that a spec can run: those that a person writes, without the build scripts.
+/// The project's modules: each Lua file below `lua/`, but none of another project, nor one that
+/// only declares types.
 fn modules() -> Result<Vec<(String, Vec<u8>)>> {
     let mut found = Vec::new();
-    for path in files::hand_written(Path::new("."))? {
-        if !path.starts_with("lua/") || path.contains("/vendor/") || path.ends_with(".build.lua") {
-            continue;
-        }
+    for path in files::lua_files(Path::new("lua"), |folder| !format!("/{folder}/").contains("/vendor/"))? {
+        let path = format!("lua/{path}");
         let source = files::read(Path::new(&path))?.unwrap_or_default();
         if !is_meta(&source) {
             found.push((path, source));

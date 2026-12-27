@@ -125,6 +125,9 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - An author runs the specs on the code that users get, on a Neovim that cannot load the
   source (owner: jrop, 2026-12-27, consumers: the sibling plugins once their source uses
   newer syntax than Neovim 0.10 to 0.12 load).
+- An author sees which lines of a project no spec ran, also when the code runs in a Neovim that
+  a spec starts, and marks the code that does not count (owner: jrop, 2026-12-27, consumers:
+  the sibling plugins, 7 of which had a script for it).
 - A spec drives a second Neovim as a person would, with keys and a screen, when the
   project runs in Neovim (owner: jrop, 2026-12-27, consumers: morph.nvim and the other
   sibling plugins with a user interface).

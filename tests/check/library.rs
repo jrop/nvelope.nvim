@@ -121,7 +121,7 @@ fn takes_a_function_of_the_project_for_itself_whatever_its_name() {
 local function type(x) return tostring(x) end
 --- @param x string|integer
 return function(x)
-  if type(x) == 'string' then return x:upper() end -- expect: need-check-nil
+  if type(x) == 'string' then return x:upper() end -- expect: undefined-field
 end
 "#,
     );

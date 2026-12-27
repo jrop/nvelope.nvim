@@ -939,6 +939,11 @@ These rules use the types:
   `if` in its place. A left side with a `not`, as in `not name or name == ''`, is never
   reported, because it can test for a nil that the type does not have. `--fix` leaves the
   code alone, because only its author knows what it was to give.
+- `undefined-field` reports an index of a value that may be a boolean, a number, or a
+  function, because Lua raises an error for it. An example is `node.name` where `node` is
+  `Node|false`. A `?.` skips only nil, so `node?.name` is reported too, and
+  `node and node.name` is not. A table that lacks the field gives nil, so in a union of
+  tables one table with the field is enough.
 - `operand-type-mismatch` also reports an order comparison that fails when it runs, such
   as `1 < '2'`.
 - `zero-step` reports a `for` loop whose step is 0.
@@ -1060,7 +1065,8 @@ lua/myplugin/init.lua:1:7: warning: unused-local: 'unused' is never read
 0 errors, 1 warning in 3 files
 ```
 
-The output has color when it goes to a terminal.
+The output has color when it goes to a terminal. `NO_COLOR=1` turns the color off, and
+`CLICOLOR_FORCE=1` turns it on everywhere, here and in [`test`](#test).
 
 Each finding is an error or a warning. An error says that the program may do the
 wrong thing, or that the checker cannot tell. A warning is about code that works
@@ -1126,6 +1132,7 @@ Options:
   -j, --jobs <n>       Run at most <n> processes at once (default: the number of CPUs)
   --timeout <ms>       Stop a process that reports nothing for <ms>
   --lower              Run the specs in a temporary copy whose Lua files are Lua 5.1
+  --coverage           Report which lines of lua/ ran
   --color              Color the output even when stdout is not a terminal
 ```
 
@@ -1145,6 +1152,28 @@ library that nvl does not know needs it.
 leaves out `.git` and [the folders that tools fill](#folders-that-tools-fill), and what a
 spec writes there goes away with it. Without `--lower`, the specs run on the source as it
 is, and a run that fails on such syntax says so.
+
+`--coverage` adds a report after the summary:
+
+```text
+Coverage
+  lua/myplugin/init.lua   87.5%  7/8  missed: 6
+  total                   87.5%  7/8
+```
+
+- **Files.** It lists each Lua file below `lua/`, also one that no spec loads. It leaves out
+  `vendor/`, and files that open with `---@meta`.
+- **Lines.** A line counts when the LuaJIT of the host has an instruction for it, so a comment
+  does not count. Two versions of Neovim can differ by a few lines. Lines from
+  `-- luacov: disable` to `-- luacov: enable`, or to the end of the file, do not count. Each
+  marker needs a line of its own.
+- **Processes.** It counts what each spec process runs, and what a Neovim runs that a spec
+  starts with `Nvim.start` or `Nvim.script`. A process that crashes, calls `os.exit`, or runs
+  into `--timeout` counts up to that point.
+- **Status.** Coverage never changes the exit status.
+
+It needs a host with LuaJIT. It does not go with `--lower`, which can move lines. A run with
+`--coverage` is slower.
 
 `test` fails when a dependency is not installed, or when `vendor/` is older than the lock,
 as it is after a `git pull` that moved a dependency. `run` does the same, and `check` and

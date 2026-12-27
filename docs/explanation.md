@@ -988,6 +988,11 @@ that needs no Neovim can prove it: its specs run in the LuaJIT inside `nvl`. Wha
 Neovim has is in `nvl.test.neovim`, which exists for a project with that library. An
 example is a second Neovim that a spec drives.
 
+Coverage follows from that. A plugin's code runs in several processes, such as a second Neovim
+that a spec drives, so each one writes down the lines that it runs. It writes a line the first
+time that the line runs, and not all of them at its end, because a process that crashes has no
+end where it could do so.
+
 ## Why scripts are plain shell commands
 
 A project needs a few commands, such as one that runs its specs on every

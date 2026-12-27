@@ -136,6 +136,7 @@ impl Checker {
         if let Lookup::Type(_) = key {
             key = Lookup::Type(self.need(right, &self.expr(right, None), "index with"));
         }
+        self.check_object(node, &base, &key);
         self.check_access(node, &base, &key);
         let place = self.place(node);
         let step = match &key {

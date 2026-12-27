@@ -1,4 +1,4 @@
-use crate::expects;
+use crate::{TYPES, check, expects, project};
 
 #[test]
 fn narrows_a_union_by_its_tag() {
@@ -91,4 +91,63 @@ list[3] = { kind = 'square', side = 'x' } -- expect: assign-type-mismatch
 return list
 "#,
     );
+}
+
+#[test]
+fn wants_a_test_before_a_value_that_lua_may_not_index_is_indexed() {
+    expects(
+        r#"
+local M = {}
+--- @param node demo.Node|false
+function M.read(node) return node.name end -- expect: undefined-field
+--- @param node demo.Node|false|nil
+function M.skips_only_nil(node) return node?.name end -- expect: undefined-field
+--- @param node demo.Node|false
+function M.write(node) node.name = 'x' end -- expect: undefined-field
+--- @param node demo.Node|number|fun()
+function M.number(node) return node.name end -- expect: undefined-field
+--- @param box false|{ size: fun(self: unknown): integer }
+function M.method(box) return box:size() + 1 end -- expect: undefined-field
+--- @param list false|integer[]
+--- @param i integer
+function M.item(list, i) return list[i] end -- expect: undefined-field
+--- @param node demo.Node|false
+function M.once(node)
+  print(node.name) -- expect: undefined-field
+  print(node.name:upper())
+end
+return M
+"#,
+    );
+}
+
+#[test]
+fn indexes_what_is_left_of_a_union_after_a_test() {
+    expects(
+        r#"
+local M = {}
+--- @param node demo.Node|false|nil
+function M.both(node) return node and node.name:upper() end
+--- @param node demo.Node|false
+function M.early(node)
+  if not node then return end
+  return node.name:upper()
+end
+--- @param node demo.Node|number
+function M.kind(node)
+  if type(node) == 'number' then return node + 1 end
+  return node.name:upper()
+end
+--- @param text string|{ size: integer }
+function M.text(text) return text.size end
+return M
+"#,
+    );
+}
+
+#[test]
+fn names_the_part_of_a_union_that_lua_cannot_index() {
+    let source = "--- @param node demo.Node|false|nil\nreturn function(node) return node?.name end\n";
+    let found = check(&project(&[("lua/demo/types.lua", TYPES), ("lua/demo/init.lua", source)]).0);
+    assert_eq!(found[0].message, "`node` may be `false`, which has no field `name`");
 }

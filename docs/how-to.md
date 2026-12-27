@@ -142,6 +142,23 @@ ships it:
 nvl test --neovim 0.10.4 --lower
 ```
 
+To see which lines the specs never run, add `--coverage`:
+
+```sh
+nvl test --coverage
+```
+
+The report lists each file below `lua/` with the lines that it missed. Lines that run in a
+Neovim that a spec starts count, too. To leave out code that the specs cannot run, put it
+between two markers, and say why:
+
+```lua
+-- Only Windows runs this.
+-- luacov: disable
+local function drive_of(path) return path:match '^%a:' end
+-- luacov: enable
+```
+
 ## Publish a plugin from its source branch
 
 `nvl publish` keeps two kinds of branch apart. The branch `src` holds what you write, and

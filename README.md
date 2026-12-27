@@ -53,7 +53,8 @@ its published sha256, and runs them. See
 
 `nvl test` runs the project's specs, each file in a process of its own. They run in
 Neovim for a Neovim plugin, and in the LuaJIT inside `nvl` for a plain LuaJIT
-project. See [Test a project](docs/how-to.md#test-a-project).
+project. `--coverage` reports the lines that no spec ran. See
+[Test a project](docs/how-to.md#test-a-project).
 
 `nvl run` runs the project's own commands, which are under `scripts` in
 `nvelope.json`, or a Lua file. An example is `nvl run --neovim 0.10.4,nightly ci`,

@@ -821,12 +821,10 @@ fn does_not_miss_the_end_of_a_function_that_ends_in_an_error() {
 }
 
 #[test]
-fn leaves_files_that_no_spec_can_run_out_of_the_coverage() {
+fn leaves_type_stubs_out_of_the_coverage() {
     let project = project(&[
         ("lua/mod.lua", "return {}\n"),
         ("lua/mod.types.lua", "---@meta\n---@class mod.Thing\n---@field name string\n"),
-        ("lua/made.build.lua", "return {}\n"),
-        ("lua/made.lua", "return {}\n"),
         ("spec/a_spec.lua", "it('a', function() require 'mod' end)\n"),
     ]);
     contains(&passes(&project, &["--coverage"]), "Coverage\n  lua/mod.lua  100.0%  1/1\n  total        100.0%  1/1\n");

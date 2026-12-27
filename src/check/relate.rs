@@ -401,9 +401,11 @@ impl Checker {
         let number = &self.basic().number;
         match &t.kind {
             Kind::Any | Kind::Table | Kind::Userdata => Some((self.any(), false)),
-            // `nil` itself has no fields, and its reader is told so elsewhere.
-            Kind::Union(members) => {
-                self.member_of_any(members.iter().filter(|member| !member.is_nil()).map(|member| self.member(member, key)))
+            // Lua raises an error for these alternatives, and the reader is told so elsewhere.
+            Kind::Union(_) => {
+                let members = self.members(&t);
+                let indexed = members.iter().filter(|member| !member.rejects_index());
+                self.member_of_any(indexed.map(|member| self.member(member, key)))
             }
             Kind::Intersection(members) => members.iter().find_map(|member| self.member(member, key)),
             Kind::String | Kind::Literal(Key::String(_)) => self.member(&self.namespace("string"), key),

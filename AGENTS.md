@@ -134,7 +134,10 @@ Each module says at its top what it is for. This list says what is not in one fi
   reads the file of events that each one writes (`worker.rs`, `lua/nvl/test/worker.lua`).
   The first event with a case says that it exists, so a crash fails each case that did not
   run. The last event is `done`: a worker without it ended early, also with status 0.
-  `libs/<host>/host.lua` says what a host adds around each case.
+  `libs/<host>/host.lua` says what a host adds around each case. With `--coverage`, each
+  process writes the lines that it runs to a file of its own (`lua/nvl/test/coverage.lua`), and
+  `coverage.rs` compares them with the lines that the host itself lists. Do not list them with
+  the LuaJIT inside `nvl`: versions put instructions on different lines.
 - **`src/build.rs`** - runs each `*.build.lua` in its own LuaJIT inside `nvl`, so a
   script has no `vim`. Outputs lie between `-- stylua: ignore start` and `end`.
 - **`src/types/`** - `docs.rs` is the only reader of annotation comments, and

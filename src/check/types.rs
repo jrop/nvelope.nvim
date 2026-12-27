@@ -363,6 +363,16 @@ impl Type {
         is_namespace => Kind::Namespace(_),
     }
 
+    /// Whether indexing a value of this type raises an error, whatever the key is.
+    pub fn rejects_index(&self) -> bool {
+        use Kind::*;
+        match &self.kind {
+            Nil | Boolean | Number | Integer | Function | Fn(_) | Thread | Lightuserdata => true,
+            Literal(value) => !matches!(value, Key::String(_)),
+            _ => false,
+        }
+    }
+
     pub fn literal(&self) -> Option<&Key> {
         match &self.kind {
             Kind::Literal(value) => Some(value),

@@ -370,8 +370,30 @@ impl Checker {
         });
     }
 
+    /// Reports the alternatives of `object` that raise an error when Lua indexes them. A type
+    /// with no other alternative lacks every field, which the read or the write reports.
+    pub(super) fn check_object(&self, node: NodeId, object: &Type, key: &Lookup) {
+        if !self.members(object).iter().any(Type::rejects_index) {
+            return;
+        }
+        let rest = self.filter(object, |member| !member.rejects_index());
+        if rest.is_never() {
+            return;
+        }
+        let file = self.current();
+        let Kind::Index { left, .. } = file.tree().kind(node) else { unreachable!("the node is an index") };
+        self.report(node, "undefined-field", || {
+            let (code, bad) = (self.code(*left), self.show(&self.filter(object, Type::rejects_index)));
+            format!("`{code}` may be `{bad}`, which has no field `{}`", self.show_key(key))
+        });
+        if let Some(place) = self.place(*left) {
+            self.know(place, rest);
+        }
+    }
+
     /// Reports a read of a field that this file may not use, or that nobody should.
     pub(super) fn check_read(&self, node: NodeId, object: &Type, key: &Lookup) {
+        self.check_object(node, object, key);
         self.check_access(node, object, key);
         let Lookup::Name(Key::String(name)) = key else {
             return;
