@@ -121,7 +121,7 @@ jobs:
           cargo clippy --release --all-targets --locked -- -D warnings
           cargo build --profile "$PROFILE" --locked
           unset NVL_RELEASE
-          cargo test --release --locked
+          cargo test --release --locked --no-fail-fast
 
       # `--version` only starts the program. A build script also starts LuaJIT.
       - name: Run it

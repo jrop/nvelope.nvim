@@ -136,7 +136,9 @@ fn reports_as_a_command_and_exits_1_only_with_findings() {
     assert_eq!(project.nvl(&["check"]).ok(), "0 errors, 0 warnings in 1 file\n");
 }
 
-/// Neovim gives the program the terminal.
+/// Neovim gives the program the terminal. On Windows, the program gets the pipe of this test
+/// instead, which is no terminal.
+#[cfg(unix)]
 #[test]
 fn colors_its_report_in_a_terminal() {
     let project = Project::new(&[("lua/myplug/init.lua", "return 'a' + 1\n")]);

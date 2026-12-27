@@ -324,11 +324,17 @@ return M
     )
 }
 
+/// What Neovim must print with success. On Windows, its Lua writes a line break as `\r\n`.
+#[track_caller]
+fn neovim_output(nvim: &mut Command) -> String {
+    finish(nvim).ok().replace("\r\n", "\n")
+}
+
 /// Runs a script in Neovim, in the folder `dir`.
 #[track_caller]
 fn run_script(dir: &Path, script: &str, arguments: &[&str]) -> String {
     let mut nvim = Command::new("nvim");
-    finish(nvim.current_dir(dir).args(["--clean", "-l", script]).args(arguments)).ok()
+    neovim_output(nvim.current_dir(dir).args(["--clean", "-l", script]).args(arguments))
 }
 
 impl Project {
@@ -337,7 +343,7 @@ impl Project {
     fn in_neovim(&self, code: &str) -> String {
         let script = self.write_beside("run.lua", code);
         let runtime = format!("set rtp^={}", self.root());
-        finish(Command::new("nvim").args(["--clean", "--cmd", &runtime, "-l", &script])).ok()
+        neovim_output(Command::new("nvim").args(["--clean", "--cmd", &runtime, "-l", &script]))
     }
 
     /// Runs `code` where `require` finds the project's modules, and returns what it returns.

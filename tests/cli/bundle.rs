@@ -234,7 +234,7 @@ end",
     nvl(&["bundle", "--root", &project.path("src"), "--out", &bundle, "test"]).ok();
     let runtime = format!("set rtp^={}", project.beside(""));
     let cases = project.path("cases.lua");
-    finish(Command::new("nvim").args(["--clean", "--cmd", &runtime, "-l", &bundle, &cases])).ok()
+    neovim_output(Command::new("nvim").args(["--clean", "--cmd", &runtime, "-l", &bundle, &cases]))
 }
 
 #[test]
