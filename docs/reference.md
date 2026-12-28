@@ -539,7 +539,8 @@ so use one of the two in a project.
 - A call whose only argument is a string or a table has no parentheses, as in
   `f 'x'`, unless an index or another call follows it.
 - A function or an `if` whose body is one short statement goes on one line when
-  it fits.
+  it fits. A short function with a block follows the same rule, as in
+  `on(|| -> do close() end)`.
 - Each run of adjacent top-level `local x = require 'x'` statements is sorted by
   name. A blank line or a comment starts a new run.
 

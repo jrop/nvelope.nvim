@@ -354,6 +354,7 @@ impl<'a> Printer<'a> {
         }
         match self.tree.kind(*statement) {
             Kind::CallStatement { .. }
+            | Kind::CompoundAssign { .. }
             | Kind::Break { .. }
             | Kind::Continue { .. }
             | Kind::Goto { .. }
@@ -373,10 +374,25 @@ impl<'a> Printer<'a> {
         let Some(content) = self.block(*body, *end_token) else {
             return docs![head, params, " ", self.closer(*end_token)];
         };
-        let is_short = self.is_simple_block(*body)
-            && !self.any_node(*body, |kind| matches!(kind, Kind::Function { .. }));
         let content = docs![head, params, indent(docs![LINE, content]), LINE, "end"];
-        docs![group(content, !is_short), self.after(*end_token)]
+        docs![group(content, !self.is_short_body(*body)), self.after(*end_token)]
+    }
+
+    /// Whether the body of a function can go on the line of its parameters.
+    fn is_short_body(&self, body: NodeId) -> bool {
+        self.is_simple_block(body)
+            && !self.any_node(body, |kind| {
+                matches!(kind, Kind::Function { .. } | Kind::Arrow { do_token: Some(_), .. })
+            })
+    }
+
+    /// Whether the parentheses of a call can stay on the first and last line of an argument.
+    fn can_hug(&self, argument: NodeId) -> bool {
+        match self.tree.kind(argument) {
+            Kind::Function { .. } | Kind::Table { .. } => true,
+            Kind::Arrow { do_token, body, .. } => do_token.is_some() || self.can_hug(*body),
+            _ => false,
+        }
     }
 
     fn arguments(&mut self, call: &Call<'a>, is_followed: bool) -> Doc<'a> {
@@ -402,11 +418,9 @@ impl<'a> Printer<'a> {
             let above = self.take_above(*argument, false);
             let printed = self.expression(*argument);
             let kind = self.tree.kind(*argument);
-            // The parentheses can stay on the first and last line of these.
-            let can_hug = matches!(kind, Kind::Function { .. } | Kind::Table { .. });
             let is_long_text = matches!(kind, Kind::String { token }
                 if self.tree.token_text(*token).contains(&b'\n'));
-            has_complex |= is_long_text || !can_hug && printed.must_break();
+            has_complex |= is_long_text || !self.can_hug(*argument) && printed.must_break();
             let separator = self.optional(call.arguments.separators.get(i).copied());
             let argument = docs![above, printed, separator];
             has_comments |= argument.ends_in_comment();
@@ -539,11 +553,12 @@ impl<'a> Printer<'a> {
         let Some((do_token, end_token)) = do_token.zip(*end_token) else {
             return docs![head, self.expression(*body)];
         };
-        let content = self.block(*body, end_token);
-        let content = content.map_or(" ".into(), |content| {
-            docs![indent(docs![HardLine, content]), HardLine]
-        });
-        docs![head, self.token(do_token), content, self.closer(end_token)]
+        let head = docs![head, self.token(do_token)];
+        let Some(content) = self.block(*body, end_token) else {
+            return docs![head, " ", self.closer(end_token)];
+        };
+        let content = docs![head, indent(docs![LINE, content]), LINE, "end"];
+        docs![group(content, !self.is_short_body(*body)), self.after(end_token)]
     }
 
     fn expression(&mut self, node: NodeId) -> Doc<'a> {
@@ -611,7 +626,7 @@ impl<'a> Printer<'a> {
     /// Whether `value` is better broken in place than moved to the line after its `=`.
     fn stays_inline(&self, value: NodeId) -> bool {
         match self.tree.kind(value) {
-            Kind::Function { .. } | Kind::Binary { .. } => true,
+            Kind::Function { .. } | Kind::Arrow { .. } | Kind::Binary { .. } => true,
             Kind::Call { left, arguments, .. } => {
                 let target = match self.tree.kind(*left) {
                     Kind::Index { left, .. } | Kind::Call { left, .. } => Some(*left),
@@ -619,7 +634,9 @@ impl<'a> Printer<'a> {
                 };
                 let is_chain =
                     target.is_some_and(|node| matches!(self.tree.kind(node), Kind::Call { .. }));
-                let is_function = |node: &NodeId| matches!(self.tree.kind(*node), Kind::Function { .. });
+                let is_function = |node: &NodeId| {
+                    matches!(self.tree.kind(*node), Kind::Function { .. } | Kind::Arrow { .. })
+                };
                 is_chain || arguments.items.iter().any(is_function)
             }
             _ => false,

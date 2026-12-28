@@ -60,6 +60,7 @@ fn keeps_a_table_open_that_the_user_opened_on_a_line_of_its_own() {
 #[test]
 fn puts_a_short_body_on_one_line_and_any_other_on_lines_of_its_own() {
     assert_eq!(pretty("if a then\nreturn\nend"), "if a then return end\n");
+    assert_eq!(pretty("if a then\nb += 1\nend"), "if a then b += 1 end\n");
     let source = "local function f(a)\nreturn a\nend";
     assert_eq!(pretty(source), "local function f(a) return a end\n");
     assert_eq!(pretty("function m:f() a() b() end"), "function m:f()\n  a()\n  b()\nend\n");
@@ -193,6 +194,21 @@ for _, v in pairs(t) do
 end
 ";
     assert_eq!(pretty(source), source);
+}
+
+#[test]
+fn lays_out_a_short_function_like_any_other_function() {
+    let same = |source: &str| assert_eq!(pretty(source), source);
+    same("on(|| -> do close() end)\n");
+    same("map('n', 'q', || -> do x += 1 end, { desc = 'x' })\n");
+    same("on(|| -> do end)\n");
+    same("map('n', 'q', |a, b| -> do\n  a()\n  b()\nend, { desc = 'x' })\n");
+    same("on(x -> do\n  if x then a() end\nend)\n");
+    same("on(|| -> do\n  later(|| -> do close() end)\nend)\n");
+    same("on(|| -> do\n  -- why\n  close()\nend)\n");
+    let name = long();
+    same(&format!("list:map(x -> {{\n  {name},\n  {name},\n}})\n"));
+    same(&format!("map('n', x -> {{\n  {name},\n  {name},\n}}, 1)\n"));
 }
 
 #[test]
