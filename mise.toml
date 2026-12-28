@@ -1,3 +1,5 @@
 [tools]
 "aqua:neovim/neovim" = "0.13.0"
+# The last release, for editors and quick runs. CI runs the nvl that this source builds.
+"github:jrop/nvelope.nvim" = "0.8.6"
 rust = { version = "1.100.1", components = "clippy" }

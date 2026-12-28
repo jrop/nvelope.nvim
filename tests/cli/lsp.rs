@@ -442,6 +442,7 @@ fn answers_about_a_file_soon_after_an_edit_of_another_file() {
 
 const METHOD: u32 = 2;
 const FUNCTION: u32 = 3;
+const FIELD: u32 = 5;
 
 fn empty() -> Client {
     Client::open(&[(INIT, "return 1\n")])
@@ -627,6 +628,105 @@ return {{ helper, last }}"
     ] {
         assert!(at(line).is_empty(), "{line}");
     }
+}
+
+const WINDOW: &str = "\
+--- @class demo.Base
+--- @field id integer
+--- @class demo.Window: demo.Base
+--- @field title string The text at the top.
+--- @field keys? string[]
+--- @field on_close? fun(code: integer)
+--- @generic T
+--- @param make fun(props: T)
+--- @param props T
+local function h(make, props) make(props) end
+--- @param props demo.Window
+local function Window(props) print(props) end
+--- @param a integer
+--- @param opts? demo.Window
+local function open(a, opts) print(a, opts) end
+local list = {}
+";
+
+#[test]
+fn offers_the_fields_that_a_table_can_have_where_a_key_can_be() {
+    let mut client = empty();
+    let mut fields = |line: &str| {
+        let found = client.completions(&format!("{WINDOW}{line}\nreturn {{ h, open, Window, list }}"));
+        let names = ["id", "keys", "on_close", "title"].into_iter();
+        names.filter(|name| found.contains_key(*name)).collect::<Vec<_>>().join(" ")
+    };
+    for line in [
+        "open(1, { | })",
+        "open(1, {|})",
+        "open(1, { ti| })",
+        "open(1, { ti|",
+        "open(1, {\n  ti|\n})",
+        "open(1, {\n  -- why\n  ti|\n})",
+        "h(Window, { ti| })",
+        "--- @type demo.Window\nlocal w = { ti| }",
+        "--- @type demo.Window[]\nlocal w = { { ti| } }",
+        "--- @type demo.Window?\nlocal w = { ti| }",
+        "--- @return demo.Window\nlocal function get() return { ti| } end\nget()",
+    ] {
+        assert_eq!(fields(line), "id keys on_close title", "{line}");
+    }
+    for line in [
+        "open(1, { id = 1, title = 'x', | })",
+        "open(1, { id = 1, title = 'x', k| })",
+        "open(1, { id = 1; k|\n  title = 'x' })",
+        "open(1, { k|\n  title = 'x', id = 1 })",
+        "open(1, { ke|ys = {}, id = 1, title = 'x' })",
+    ] {
+        assert_eq!(fields(line), "keys on_close", "{line}");
+    }
+    for line in [
+        "open(1, { title = ti| })",
+        "open(1, { title = | })",
+        "open(1, { list.ti| })",
+        "open(1, { 'ti|' })",
+        "open(1, { -- ti|\n })",
+        "open(1, { 12| })",
+        "open(1, { [ti|] = 1 })",
+        "open(1, { keys = { ti| } })",
+        "open(1, { on_close = function() ti| end })",
+        "open(ti|)",
+        "local w = { ti| }",
+    ] {
+        assert_eq!(fields(line), "", "{line}");
+    }
+}
+
+#[test]
+fn offers_a_field_with_its_type_and_text_before_the_variables() {
+    let mut client = empty();
+    let found = client.completions(&format!("{WINDOW}open(1, {{ | }})"));
+    assert_eq!(found["title"]["kind"], FIELD);
+    assert_eq!(found["title"]["detail"], "string");
+    assert_eq!(found["title"]["documentation"]["value"], "The text at the top.");
+    assert_eq!(found["on_close"]["detail"], "(fun(code: integer))?");
+    assert!(found["on_close"].get("documentation").is_none());
+    let sort_text = |name: &str| found[name]["sortText"].as_str().unwrap();
+    assert!(sort_text("title") < sort_text("Window"), "variables come first");
+}
+
+#[test]
+fn offers_the_fields_of_each_alternative_that_the_table_can_still_be() {
+    let mut client = empty();
+    let mut fields = |line: &str| {
+        let found = client.completions(&format!(
+            "\
+--- @param shape demo.Shape
+local function draw(shape) print(shape) end
+{line}
+--- @alias demo.Shape {{ kind: 'circle', radius: number }}|{{ kind: 'box', width: number }}"
+        ));
+        let names = ["kind", "radius", "width"].into_iter();
+        names.filter(|name| found.contains_key(*name)).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(fields("draw { | }"), "kind radius width");
+    assert_eq!(fields("draw { kind = 'box', | }"), "width");
 }
 
 #[test]

@@ -59,18 +59,22 @@ impl Checker {
             return (options.pop().filter(takes_items), false);
         }
         let fits = |option: &Type| {
-            let has_each = names.iter().all(|(name, value)| {
-                self.member_type(option, &Lookup::Name(name.clone())).is_some_and(|got| {
-                    constant(tree, *value).is_none_or(|value| self.is_sub(&self.literal(value), &got))
-                })
-            });
-            has_each
+            self.takes_fields(tree, option, &names)
                 && self.fields(option).unwrap_or_default().iter().all(|(name, wanted)| {
                     wanted.optional || wanted.ty.literal().is_none() || names.contains_key(name)
                 })
         };
         options.retain(|option| takes_items(option) && fits(option));
         if options.len() == 1 { (options.pop(), false) } else { (None, true) }
+    }
+
+    /// Whether a type has each of the names, and takes the values that are literals.
+    pub(in crate::check) fn takes_fields(&self, tree: &Tree, t: &Type, given: &BTreeMap<Key, NodeId>) -> bool {
+        given.iter().all(|(name, value)| {
+            self.member_type(t, &Lookup::Name(name.clone())).is_some_and(|got| {
+                constant(tree, *value).is_none_or(|value| self.is_sub(&self.literal(value), &got))
+            })
+        })
     }
 
     /// The type of a field's value, and whether a comment gives it.

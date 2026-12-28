@@ -227,10 +227,15 @@ impl Checker {
             Kind::Unary { op, right, .. } => self.unary(*op, *right),
             Kind::Binary { left, op, right, .. } => self.binary(*op, *left, *right, want),
             Kind::Index { .. } => self.index_expr(node),
-            Kind::Table { .. } => match self.wanted_table(node, want).0 {
-                Some(target) => self.build(node, &target),
-                None => self.make_shape(node),
-            },
+            Kind::Table { .. } => {
+                if let Some(want) = want {
+                    self.see_wanted(node, want);
+                }
+                match self.wanted_table(node, want).0 {
+                    Some(target) => self.build(node, &target),
+                    None => self.make_shape(node),
+                }
+            }
             Kind::Function { body, .. } => {
                 // The comment above a line is about the first function on it.
                 let span = tree.span(node);

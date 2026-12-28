@@ -1241,8 +1241,11 @@ It gives these things:
   one in `@param box`, `@cast box`, or `{ size: integer }`, and a tag such as `@cast` shows how to write it and what it means.
 - **Completion.** After a `.`, it offers the fields of the value before it. After a
   `:`, it offers only the functions that take that value as their first argument.
-  Anywhere else, it offers the variables in scope and then the globals of Lua and
-  Neovim. An example is `box.` on a line of its own, which offers the fields of
+  Where a key can be in a table, it first offers the fields that the table can still
+  have, with the text of each `@field` line. An example is `{ title = 'x', | }` for a
+  parameter of the type `demo.Window`, which offers the fields of that class without
+  `title`. Anywhere else, and after those fields, it offers the variables in scope and
+  then the globals of Lua and Neovim. An example is `box.` on a line of its own, which offers the fields of
   `box`, although the line is not complete. A value of type `any` offers nothing.
 - **Signature help.** Between the `(` and the `)` of a call, it shows the parameters
   and the returns of the function, and marks the parameter that the cursor is at. A

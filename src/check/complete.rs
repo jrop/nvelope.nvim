@@ -1,13 +1,14 @@
 //! Says which names can come at a place in the code: the members of the value before a `.` or a
-//! `:`, or else the variables.
+//! `:`, the fields that a table can have, or else the variables.
 use super::Checker;
 use super::definition::{each_node, name_at};
 use super::origins::is_word;
 use super::relate::Lookup;
 use super::types::{Kind as TypeKind, Type};
 use crate::literal::{Key, is_name};
-use crate::parser::{Kind, NodeId, Tree, scope};
+use crate::parser::{Kind, NodeId, Token, Tree, Trivia, scope};
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompletionKind {
@@ -84,6 +85,46 @@ fn member_at(tree: &Tree, at: usize) -> Option<Member> {
     found
 }
 
+/// A place in a table constructor where a key can be, such as `na|` in `{ size = 1, na| }`.
+struct KeyPlace {
+    table: NodeId,
+    /// The part of a name that is there.
+    word: Range<usize>,
+    /// Whether an `=` follows the name.
+    has_value: bool,
+}
+
+fn key_place(tree: &Tree, at: usize) -> Option<KeyPlace> {
+    let source = &tree.source;
+    let start = at - source[..at].iter().rev().take_while(|byte| is_word(**byte)).count();
+    let end = at + source[at..].iter().take_while(|byte| is_word(**byte)).count();
+    let in_comment = |trivia: &Trivia| {
+        let span = trivia.span.range();
+        trivia.kind.is_comment() && span.start < at && at <= span.end
+    };
+    if source.get(start).is_some_and(u8::is_ascii_digit) || tree.trivia.iter().any(in_comment) {
+        return None;
+    }
+    // A key comes right after the `{` or a separator.
+    let is_before = |token: &Token| !token.span.range().is_empty() && token.span.end as usize <= start;
+    let before = tree.tokens.iter().rposition(is_before)?;
+    let is_inside = tree.tokens.get(before + 1).is_some_and(|next| (next.span.start as usize) < start);
+    if is_inside {
+        return None;
+    }
+    let mut table = None;
+    each_node(tree, |node, _| {
+        if let Kind::Table { open, fields, .. } = tree.kind(node)
+            && (open.0 as usize == before || fields.separators.iter().any(|token| token.0 as usize == before))
+        {
+            table = Some(node);
+        }
+    });
+    let after = source[end..].trim_ascii_start();
+    let has_value = start < end && after.starts_with(b"=") && !after.starts_with(b"==");
+    Some(KeyPlace { table: table?, word: start..end, has_value })
+}
+
 impl Checker {
     /// Whether `object:name()` can pass the object to a function.
     fn takes(&self, function: &Type, object: &Type) -> bool {
@@ -134,6 +175,62 @@ impl Checker {
         })
     }
 
+    /// The fields that a table does not have yet, by the type that its place wants.
+    fn field_completions(&self, path: &str, place: &KeyPlace) -> Vec<Completion> {
+        let file = self.read(path);
+        let tree = file.tree();
+        let Some(want) = file.learned.wanted.borrow().get(&place.table).cloned() else { return Vec::new() };
+        let Kind::Table { fields, .. } = tree.kind(place.table) else { return Vec::new() };
+        let mut given = BTreeMap::new();
+        for field in &fields.items {
+            if let Kind::NamedField { key, value, .. } = tree.kind(*field)
+                && tree.span(*key).range() != place.word
+            {
+                given.insert(Key::String(tree.node_text(*key).to_vec()), *value);
+            }
+        }
+        self.seen_from(&file, || {
+            let mut out = BTreeMap::new();
+            for option in self.members(&self.non_nil(&want)) {
+                if !self.takes_fields(tree, &option, &given) {
+                    continue;
+                }
+                for (key, field) in self.fields(&option).unwrap_or_default() {
+                    let Key::String(name) = &key else { continue };
+                    if !is_name(name) || given.contains_key(&key) || out.contains_key(name) {
+                        continue;
+                    }
+                    let t = self.optional_if(field.ty, field.optional);
+                    let mut found = self.completion(&String::from_utf8_lossy(name), Some(&t), Some(Operator::Dot));
+                    let text = self.field_text(&option, name);
+                    if !text.is_empty() {
+                        found.text = text;
+                    }
+                    out.insert(name.clone(), found);
+                }
+            }
+            out.into_values().collect()
+        })
+    }
+
+    /// The names that can come where a key can be: a field, or a variable whose value is an item.
+    fn key_completions(&self, path: &str, place: &KeyPlace) -> Vec<Completion> {
+        if place.has_value {
+            return self.field_completions(path, place);
+        }
+        let full = self.full_path(path);
+        let source = self.text(&full);
+        let Range { start, end } = place.word;
+        // The part of a name is not an item yet, and it would hide what the table wants.
+        let without = [&source[..start], &source[end..]].concat();
+        let mut out = self.with_text(&full, without, || {
+            let place = key_place(&self.source(&full).tree, start);
+            place.map(|place| self.field_completions(path, &place)).unwrap_or_default()
+        });
+        out.extend(self.name_completions(path, end));
+        out
+    }
+
     /// The variables in scope at a name, and then the globals.
     fn variable_completions(&self, path: &str, node: NodeId) -> Vec<Completion> {
         let file = self.read(path);
@@ -182,6 +279,16 @@ impl Checker {
             Some(member) => return self.member_completions(path, member.object, member.operator),
             None => {}
         }
+        if let Some(place) = key_place(&source.tree, at) {
+            return self.key_completions(path, &place);
+        }
+        self.name_completions(path, at)
+    }
+
+    /// The variables that can come at the byte `at`.
+    fn name_completions(&self, path: &str, at: usize) -> Vec<Completion> {
+        let full = self.full_path(path);
+        let source = self.source(&full);
         let Some(before) = at.checked_sub(1) else { return self.completions_of_nothing(path, at) };
         if let Some(name) = name_at(&source.tree, before) {
             return self.variable_completions(path, name);

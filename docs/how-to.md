@@ -724,7 +724,7 @@ release. See [`skill`](reference.md#skill).
 ## Develop nvelope
 
 You need [Rust](https://rustup.rs), a C compiler, `git`, and Neovim. `mise install`
-installs the pinned Neovim. The tests that run compiled output also need PUC Lua 5.1 as
+installs the pinned Neovim and the last release of `nvl`. The tests that run compiled output also need PUC Lua 5.1 as
 `lua5.1`, or as a `lua` that reports 5.1. Install it from your system's packages, such
 as `lua5.1` on Debian and Ubuntu or `lua51` on Arch.
 

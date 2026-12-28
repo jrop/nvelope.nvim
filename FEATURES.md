@@ -101,8 +101,8 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   such as `target/` and `node_modules/` (owner: jrop, 2026-12-26, consumer:
   nvelope, whose Rust build holds Lua files of LuaJIT).
 - An author gets the names that fit at the cursor while the line is still
-  incomplete: fields, methods, variables, and globals (owner: jrop, 2026-12-25,
-  consumer: nvelope's own `.nvim.lua`).
+  incomplete: fields, methods, the keys that a table can still have, variables, and
+  globals (owner: jrop, 2026-12-25, consumer: nvelope's own `.nvim.lua`).
 - An author sees each place where `any` turns the check off, whether an annotation
   writes it or a value brings it in
   (owner: jrop, 2026-12-23, consumer: nvelope).

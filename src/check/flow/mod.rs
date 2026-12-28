@@ -233,6 +233,8 @@ pub struct Learned {
     pub exports: RefCell<Option<Type>>,
     /// What each name and each object before a `.` holds, for hover and completion.
     pub names: RefCell<HashMap<NodeId, Type>>,
+    /// The type that the place of each table constructor wants, for completion.
+    pub wanted: RefCell<HashMap<NodeId, Type>>,
     info: RefCell<Rc<Layer<BindingId, Info>>>,
     /// The table that each constructor makes.
     shapes: RefCell<HashMap<NodeId, Type>>,
@@ -472,6 +474,12 @@ impl Checker {
     fn see(&self, node: NodeId, t: &Type) {
         if !self.is_quiet() {
             self.current().learned.names.borrow_mut().insert(node, t.clone());
+        }
+    }
+
+    fn see_wanted(&self, table: NodeId, want: &Type) {
+        if !self.is_quiet() {
+            self.current().learned.wanted.borrow_mut().insert(table, want.clone());
         }
     }
 

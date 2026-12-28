@@ -5,6 +5,7 @@ use super::signals::Fact;
 use super::types::{Entry, Fields, Kind, Origin, Type};
 use crate::literal::Key;
 use crate::parser::Span;
+use crate::types::docs::DocField;
 use std::collections::BTreeSet;
 
 pub(super) fn is_word(byte: u8) -> bool {
@@ -186,26 +187,46 @@ impl Checker {
     /// Where comments declare a type, or one of its fields. It reads the sources again,
     /// because a declaration that only moves stays the same for everything else.
     pub(super) fn type_origins(&self, name: &str, field: Option<&str>) -> Vec<Origin> {
+        if let Some(field) = field {
+            return self.each_declared_field(name, field.as_bytes(), |path, field| self.byte_origin(path, field.start));
+        }
         let mut out = Vec::new();
         for path in self.listed(Fact::Names, name).iter() {
             let found = self.find_declaration(path, name);
             let docs = &found.docs;
-            let mut lines: Vec<u32> = Vec::new();
             for block in &found.blocks {
-                let Some(field) = field else {
-                    let declares = |id: &usize| docs.declarations_in(*id..id + 1).iter().any(|one| one.name == name);
-                    let comments = docs.blocks[*block].comments.clone().filter(declares);
-                    lines.extend(comments.map(|id| docs.comments[id].span.line));
-                    continue;
-                };
-                let classes = docs.doc(*block).classes.iter().filter(|class| class.name == name);
-                let fields = classes.flat_map(|class| &class.fields);
-                let same = fields.filter(|declared| declared.name() == Some(field.as_bytes()));
-                out.extend(same.map(|declared| self.byte_origin(path, declared.start)));
+                let declares = |id: &usize| docs.declarations_in(*id..id + 1).iter().any(|one| one.name == name);
+                let comments = docs.blocks[*block].comments.clone().filter(declares);
+                out.extend(comments.map(|id| self.word_origin(path, docs.comments[id].span.line, name)));
             }
-            out.extend(lines.into_iter().map(|line| self.word_origin(path, line, name)));
         }
         out
+    }
+
+    /// What `see` gives for each `@field` line of a class that declares the field.
+    fn each_declared_field<T>(&self, class: &str, field: &[u8], see: impl Fn(&str, &DocField) -> T) -> Vec<T> {
+        let mut out = Vec::new();
+        for path in self.listed(Fact::Names, class).iter() {
+            let found = self.find_declaration(path, class);
+            for block in &found.blocks {
+                let classes = found.docs.doc(*block).classes.iter().filter(|declared| declared.name == class);
+                let fields = classes.flat_map(|class| &class.fields);
+                let same = fields.filter(|declared| declared.name() == Some(field));
+                out.extend(same.map(|declared| see(path, declared)));
+            }
+        }
+        out
+    }
+
+    /// What the `@field` line of a member says about it.
+    pub(super) fn field_text(&self, t: &Type, name: &[u8]) -> String {
+        let own = |holder: &Type| {
+            let key = Key::String(name.to_vec());
+            let class = holder.class().filter(|class| class.declared.borrow().contains_key(&key))?;
+            let texts = self.each_declared_field(&class.name, name, |_, field| field.text.clone());
+            texts.into_iter().find(|text| !text.is_empty())
+        };
+        self.in_each_holder(t, &own).into_iter().next().unwrap_or_default()
     }
 
     pub(super) fn byte_origin(&self, path: &str, at: usize) -> Origin {

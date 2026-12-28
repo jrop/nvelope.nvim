@@ -62,6 +62,11 @@ The scripts are in `nvelope.json`, and `nvl run` runs them:
 lowered code pass without a check. `cargo test` optimizes lightly, because the tests
 start `nvl` hundreds of times.
 
+It also pins the last release of `nvl`, for an editor that starts `nvl lsp` and for a quick
+`nvl fmt`. That one does not have your changes, so run the scripts with `cargo run`.
+`nvl run` starts the same `nvl` for each command of a script. Move the pin after a
+release, when its files are on GitHub, because CI installs it too.
+
 Two tests make random input. Give them more work after a change to the parser or to the
 checker's signals:
 

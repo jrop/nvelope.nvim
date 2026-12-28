@@ -44,6 +44,8 @@ pub struct DocField {
     /// Where its name starts in the source.
     pub start: usize,
     pub field: Field,
+    /// What the line says after the type.
+    pub text: String,
 }
 
 impl DocField {
@@ -520,12 +522,12 @@ impl<'a> Reader<'a> {
             access = None;
         }
         let mut start = pos;
-        let field = if let Some(end) = word(self.source, pos, |byte| is_word(byte) || byte == b'.') {
+        let (field, end) = if let Some(end) = word(self.source, pos, |byte| is_word(byte) || byte == b'.') {
             let key = FieldKey::Literal(syntax::Literal::String(self.source[pos..end].to_vec()));
             self.note(pos..end, TokenType::Property);
             let optional = self.is_optional(end);
-            let (value, _) = self.read_type(self.blanks(end + usize::from(optional)));
-            Field { key, optional, value }
+            let (value, end) = self.read_type(self.blanks(end + usize::from(optional)));
+            (Field { key, optional, value }, end)
         } else if self.at(pos) == Some(b'[') {
             start = pos + 1 + usize::from(matches!(self.at(pos + 1), Some(b'"' | b'\'')));
             let (key, end) = self.read_type(pos + 1);
@@ -533,12 +535,14 @@ impl<'a> Reader<'a> {
             let is_closed = self.at(bracket) == Some(b']');
             let optional = is_closed && self.is_optional(bracket + 1);
             let start = if is_closed { self.blanks(bracket + 1 + usize::from(optional)) } else { end };
-            let (value, _) = self.read_type(start);
-            Field { key: key.into(), optional, value }
+            let (value, end) = self.read_type(start);
+            (Field { key: key.into(), optional, value }, end)
         } else {
             return;
         };
-        self.open_class().expect("a class is open").fields.push(DocField { line, access, start, field });
+        let line_end = skip(self.source, end, |byte| byte != b'\n');
+        let text = syntax::text(self.source, end, line_end).trim().to_string();
+        self.open_class().expect("a class is open").fields.push(DocField { line, access, start, field, text });
     }
 
     fn cast(&mut self, pos: usize, comment: usize) {
