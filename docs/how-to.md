@@ -2,7 +2,7 @@
 
 These guides show how to accomplish a specific task. They assume you know what
 you want to do. If you are new to nvelope, start with the
-[tutorial](../README.md#tutorial-build-your-first-bundle). For commands and
+[tutorial](../README.md#tutorial-from-an-empty-folder-to-a-release). For commands and
 options, see the [reference](reference.md). For background, see the
 [explanation](explanation.md).
 

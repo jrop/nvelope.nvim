@@ -1,186 +1,325 @@
 # nvelope
 
-A package manager and bundler for Neovim plugin developers.
+**Everything between an empty folder and a released Neovim plugin, in one program.**
 
-Neovim's package managers serve the people who install plugins. nvelope serves
-the people who write them: it manages a plugin's own dependencies and builds
-the plugin, as Cargo does for a Rust crate. An example is a plugin that
-validates its configuration with guard.nvim:
+You write the plugin, and `nvl` does the rest. In one file, you get:
 
-1. `nvl install jrop/guard.nvim guard` copies guard into
-   `lua/<your-plugin>/vendor/`, and pins its commit in `nvelope.lock.json`.
-2. Your code loads it as `require '<your-plugin>.vendor.guard'`, so your users
-   install only your plugin, and another plugin's copy of guard cannot replace
-   yours.
-3. `nvl bundle` links your plugin's modules into one Lua file when you want to
-   ship a single file, and the types stay visible to LuaLS and EmmyLua.
+- **A dependency manager.** Every library is locked, and lives under your plugin's own name.
+- **A flow-based type checker and linter.** It follows each value through every branch,
+  assignment, and call, and speaks up when a nil can slip through.
+- **A language server.** It is the same checker, live in your editor.
+- **A code formatter.** One style, no settings, no debates.
+- **A test runner.** It has coverage built in, and runs on any Neovim from 0.10 to nightly.
+- **A compiler for the newest LuaJIT syntax.** Write `?.`, `??`, `const`, `continue`, `+=`,
+  ternaries, and short functions. Ship plain Lua that Neovim 0.10 loads.
+- **A release tool.** One command makes a branch that every plugin manager can install.
 
-`nvl init` starts a plugin with this set up: a spec that runs under a vendored
-test runner, a GitHub workflow, scripts in `nvelope.json`, and the tools pinned
-in `mise.toml`.
+There is also a Neovim version manager, a script runner, a code generator, and a bundler.
 
-nvelope works alongside vim.pack: vim.pack installs one copy of each library
-for the user, and nvelope lets a plugin's author ship the exact version they
-tested. See
+```sh
+nvl install jrop/args.nvim args    # vendor a library, pinned in a lock file
+nvl check                          # catch the nil before your users do
+nvl lsp                            # get the same checker, live in your editor
+nvl test --neovim 0.10.4,nightly   # run the specs on several Neovim versions
+nvl publish v0.1.0                 # commit what users get to a branch of its own
+```
+
+`nvl` runs on Linux, macOS, and Windows. What you ship is plain Lua, so
+your users install your plugin and nothing else. They never need to know that
+`nvl` exists.
+
+[Install](#install) · [Tutorial](#tutorial-from-an-empty-folder-to-a-release) ·
+[How-to guides](docs/how-to.md) · [Reference](docs/reference.md) ·
+[Explanation](docs/explanation.md)
+
+## What it does
+
+| Task                | Command                    | What you get                                                        |
+| ------------------- | -------------------------- | ------------------------------------------------------------------- |
+| Start a plugin      | `nvl init`                 | A module, a passing spec, scripts, and a GitHub workflow            |
+| Manage dependencies | `nvl install`, `update`    | Libraries under your plugin's own name, pinned to a commit          |
+| Check types         | `nvl check`                | A strict, flow-based check of your LuaCATS types                    |
+| Write code          | `nvl lsp`                  | A language server with the same checker inside                      |
+| Format              | `nvl fmt`                  | One fixed style, with no settings                                   |
+| Test                | `nvl test`                 | A spec runner with coverage, and a second Neovim that specs can drive |
+| Try Neovim versions | `nvl nvim`                 | Any exact release or nightly, with a verified checksum              |
+| Run your scripts    | `nvl run`                  | The commands in `nvelope.json`, on one Neovim version or several    |
+| Generate code       | `nvl build`                | Lua modules from scripts, such as run-time checks of your types     |
+| Release             | `nvl publish`              | A branch of plain Lua, with the dependencies in it                  |
+| Ship a single file  | `nvl bundle`               | A plugin or a command-line tool in one Lua file                     |
+
+Each command works without the others. An example is a plugin that already has a
+test runner: it can use only `nvl install` and `nvl check`.
+
+### Dependencies without version conflicts
+
+Your plugin carries its own copy of each library, under its own name. An example
+is a plugin named `hello` that uses args.nvim:
+
+1. `nvl install jrop/args.nvim args` copies the library into
+   `lua/hello/vendor/`, and pins its commit in `nvelope.lock.json`.
+2. Your code loads it with `require 'hello.vendor.args'`.
+3. So another plugin can use another version of args.nvim, and both work.
+
+Any git repository with Lua code can be a dependency. nvelope works beside
+vim.pack, which installs one copy of each library for the user. See
 [How vendoring fits with vim.pack](docs/explanation.md#how-vendoring-fits-with-vimpack).
 
-The bundler resolves `require 'literal'` calls at build time, so the generated
-file calls bundled module functions directly. Calls it cannot resolve stay
-ordinary host `require` calls. The generated file returns the module you name,
-as `require` would, or a registry of lazy loaders when you name none.
+### A checker that does not take your word for it
 
-Nvelope also supplies virtual modules, which a project turns on in
-`nvelope.json`. `embed` reads a file from disk during development and embeds its
-contents in a production bundle. `build` reports development or production
-metadata, version, and commit. A build script can write a module that checks a
-value against a LuaCATS class at runtime. See [Stamp build metadata](docs/how-to.md#stamp-build-metadata),
-[Embed a file in the bundle](docs/how-to.md#embed-a-file-in-the-bundle), and
+`nvl check` is flow-based: it follows your code in the order that it runs, and
+knows what each value can be at each line. So a test for nil counts only as long
+as it stays true. An example is a call that undoes the test:
+
+```lua
+--- @param node f.Node
+local function detach(node) node.next = nil end
+
+--- @param node f.Node
+--- @return string?
+function M.follow(node)
+  if not node.next then return nil end
+  print(node.next.name) -- fine: the line above tested it
+  detach(node)
+  return node.next.name -- error: `node.next` may be nil
+end
+```
+
+The checker reads `detach`, sees that it clears `node.next`, and reports the last
+line. You add no annotation for this, and no cast.
+
+It reads the types of Neovim from the `nvim` on your `PATH`, so it reports a
+function that this version does not have.
+
+A type can also check a value at run time, such as the options that a user gives
+to `setup`. The annotation is the only definition that you write. See
 [Check a value against its annotation](docs/how-to.md#check-a-value-against-its-annotation).
 
-`nvl build` runs each build script, a `<module>.build.lua` file, and writes
-the Lua source or data it returns to `<module>.lua`. A bundle folds each read
-of such data into a literal. See
-[Generate a module with a build script](docs/how-to.md#generate-a-module-with-a-build-script).
+### A language server that agrees with your CI
 
-`nvl publish v0.3.0` commits what your users get to its own branch: plain Lua that every
-Neovim loads, with the vendored and generated files in it. So your source branch holds only
-what you write, and can use LuaJIT's newest syntax. See
+`nvl lsp` puts that checker in your editor. Both are one program, so the editor
+and CI report the same findings. The server gives you:
+
+- **Findings** for the whole project after each save, also in the files that you
+  did not open.
+- **Hover** that follows your code. An example is `box.name`, a `string?` that
+  becomes a `string` inside `if box.name then`.
+- **Completion** that knows what is missing. In a table of options, it first
+  offers the fields that you have not set yet. In a `require`, it offers the
+  modules that the file can load.
+- **Rename** across every file, with the annotations that use the name. It
+  refuses a new name that is already taken.
+- **The rest of what you expect:** go to definition, signature help, formatting,
+  document symbols, and highlights.
+- **Correct colors** for `?.`, `??`, and `const`, also when your editor does not
+  know that syntax yet.
+
+In Neovim 0.11 or newer, this is the whole setup:
+
+```lua
+vim.lsp.config('nvl', {
+  cmd = { 'nvl', 'lsp' },
+  filetypes = { 'lua' },
+  root_markers = { 'nvelope.json' },
+  workspace_required = true,
+})
+vim.lsp.enable 'nvl'
+```
+
+See [Show findings in your editor](docs/how-to.md#show-findings-in-your-editor)
+for format on save, automatic completion, and use beside another Lua server.
+
+### Tomorrow's syntax for you, plain Lua for your users
+
+LuaJIT has new syntax, but Neovim 0.12 and older cannot load it. With `nvl`, you
+can use it now:
+
+```lua
+function M.fit(words, opts)
+  const width = opts?.window?.width ?? 80
+  local used = 0
+  return vim.tbl_filter(|word| -> do
+    used += #word
+    return used <= width
+  end, words)
+end
+```
+
+The checker, the formatter, and the language server all understand this syntax.
+`nvl publish` then writes the same function in Lua 5.1, which every Neovim build
+loads, to the branch that your users install. Your source branch also stays free
+of vendored and generated files. `nvl test --lower` runs the specs on the code that your users get. See
 [Publish a plugin from its source branch](docs/how-to.md#publish-a-plugin-from-its-source-branch).
 
-`nvl nvim` installs exact Neovim releases and nightly, each checked against
-its published sha256, and runs them. See
-[Run a specific Neovim version](docs/how-to.md#run-a-specific-neovim-version).
+### At home outside Neovim, too
 
-`nvl test` runs the project's specs, each file in a process of its own. They run in
-Neovim for a Neovim plugin, and in the LuaJIT inside `nvl` for a plain LuaJIT
-project. `--coverage` reports the lines that no spec ran. See
-[Test a project](docs/how-to.md#test-a-project).
-
-`nvl run` runs the project's own commands, which are under `scripts` in
-`nvelope.json`, or a Lua file. An example is `nvl run --neovim 0.10.4,nightly ci`,
-which runs the `ci` script on two Neovim versions. See
-[`run`](docs/reference.md#run).
-
-`nvl skill` prints a SKILL.md that teaches a coding agent to use nvelope. See
-[Teach a coding agent to use nvelope](docs/how-to.md#teach-a-coding-agent-to-use-nvelope).
-
-## Requirements
-
-`nvl` is one program for Linux, macOS, and Windows, on x64 and arm64. It needs
-nothing else to run, and these tools for some commands:
-
-- `git`, to vendor a dependency
-- `nvim` on `PATH`, to check a project that runs in Neovim: `nvl check` reads the
-  types of that version
-
-The bundles, vendored files, and type checks that `nvl` writes are plain Lua 5.1.
-They load in any build of Neovim 0.10 or newer, and need no Neovim. Only the checks
-that decode JSON use the decoder of Neovim.
+nvelope also works for a plain LuaJIT project. Neovim is a library that a project
+names in `nvelope.json`, as `"libs": ["neovim"]`. Without it, the check knows
+only LuaJIT, and the specs run in the LuaJIT inside `nvl`. See
+[Libraries](docs/reference.md#libraries).
 
 ## Install
 
-This line puts the latest release at `~/.local/bin/nvl`:
+This line puts the latest release at `~/.local/bin/nvl`. On Windows, run it in the
+shell that comes with Git.
 
 ```sh
 curl -fsSL https://github.com/jrop/nvelope.nvim/releases/latest/download/install.sh | sh
 ```
 
-`nvl self-update` later replaces it with the newest release. A copy of nvl 0.7 or
-older cannot replace itself with a newer one, so run the line above once.
+`nvl self-update` later replaces it with the newest release.
 
-To pin a version per project instead, use [mise](https://mise.jdx.dev), which
-downloads the release, verifies its checksum, and puts `nvl` on `PATH`:
+To pin a version for each project instead, use [mise](https://mise.jdx.dev):
 
 ```sh
 mise use github:jrop/nvelope.nvim
 ```
 
-For the other ways, see [Install nvelope](docs/how-to.md#install-nvelope).
+For the other ways, and for a project from nvl 0.7 or older, see
+[Install nvelope](docs/how-to.md#install-nvelope).
 
-Once it is installed, start a plugin in an empty directory with `nvl init`
-(see [Start a new project](docs/how-to.md#start-a-new-project)), or vendor a
-library into an existing one (see
-[Vendor a dependency](docs/how-to.md#vendor-a-dependency)).
+`nvl` runs on x64 and arm64. Some commands need another tool:
 
-## Tutorial: build your first bundle
+- `git`, to vendor a dependency and to publish.
+- `nvim` on `PATH`, to check or test a project that runs in Neovim.
 
-In this tutorial, we will create a small plugin, bundle it, and load the
-generated file. We will use the `nvl` command from `PATH`.
+What `nvl` writes loads in Neovim 0.10 or newer.
 
-1. Create a scratch plugin:
+## Tutorial: from an empty folder to a release
+
+In this tutorial, we make a small plugin with one dependency, find a bug in it,
+and release it. Everything stays on your computer.
+
+1. Create a project on a branch named `src`:
 
    ```sh
-   mkdir -p demo-plugin/lua/demo
-   cd demo-plugin
+   mkdir hello.nvim && cd hello.nvim
+   git init -b src
+   mkdir lua spec
+   echo '{ "name": "hello", "libs": ["neovim"], "publish": {} }' > nvelope.json
+   ```
 
-   cat > lua/demo/init.lua <<'EOF'
-   local util = require 'demo.util'
-   return { greet = util.greet }
-   EOF
+2. Vendor a library that parses arguments:
 
-   cat > lua/demo/util.lua <<'EOF'
+   ```sh
+   nvl install jrop/args.nvim args
+   ```
+
+   ```text
+   installed args into lua/hello/vendor/args.lua
+   ```
+
+3. Write the plugin in `lua/hello.lua`:
+
+   ```lua
+   local args = require 'hello.vendor.args'
+
    local M = {}
 
-   function M.greet(name)
-     return 'hello, ' .. name
+   --- @param argv string[]
+   --- @return string
+   function M.greet(argv)
+     local parsed = args.parse({ ['--loud'] = 'boolean' }, argv)
+     local names = parsed._ --[[@as string[] ]]
+     local greeting = 'hello, ' .. names[1]
+     return parsed['--loud'] and greeting:upper() or greeting
    end
 
    return M
-   EOF
    ```
 
-2. Bundle the entry module:
+4. Check it:
 
    ```sh
-   nvl bundle demo
+   nvl check
    ```
-
-   The output should look like:
 
    ```text
-   bundled 2 modules into dist/demo.lua (returns demo)
+   lua/hello.lua:10:33: error: need-check-nil: `names[1]` may be nil
+   1 error, 0 warnings in 1 file
    ```
 
-3. Load the generated file in Neovim:
+   The check is right: `greet {}` has no name to greet, so it would crash.
+
+5. Change line 10 to give a default. `nvl check` then reports 0 errors.
+
+   ```lua
+     local greeting = 'hello, ' .. (names[1] or 'world')
+   ```
+
+6. Write a spec in `spec/hello_spec.lua`:
+
+   ```lua
+   local Test = require 'nvl.test'
+   local describe, it, assert = Test.describe, Test.it, Test.assert
+
+   local hello = require 'hello'
+
+   describe('greet', function()
+     it('greets by name', function() assert.equal(hello.greet { 'ada' }, 'hello, ada') end)
+     it('greets the world', function() assert.equal(hello.greet { '--loud' }, 'HELLO, WORLD') end)
+   end)
+   ```
+
+7. Run it:
 
    ```sh
-   nvim --clean --headless \
-     +'lua print(dofile("dist/demo.lua").greet("world"))' \
-     +'qa!'
+   nvl test
    ```
-
-   Neovim prints:
 
    ```text
-   hello, world
+   spec/hello_spec.lua
+     ✓ greet greets by name
+     ✓ greet greets the world
+
+   2 passed, 0 failed, 0 pending in 0.03s
    ```
 
-4. Open `dist/demo.lua`. Notice that the `require` in `demo/init.lua` became a
-   direct call to the bundled `demo.util` module, and that the file contains one
-   function per module. For why that shape preserves types and what stays
-   dynamic, see
-   [How static linking works](docs/explanation.md#how-static-linking-works).
+   To run it on an older Neovim too, use `nvl test --neovim 0.10.4`. `nvl`
+   downloads that version first.
 
-   The generated file returns `demo`'s value, just as `require 'demo'` would
-   for the source tree, so it is a drop-in replacement for `lua/demo/`.
+8. Commit the source, and publish a release:
 
-We have built a bundle from two modules and loaded it without installing the
-plugin.
+   ```sh
+   git add .
+   git commit -m 'First version'
+   nvl publish v0.1.0 --yes
+   ```
 
-For a library with several entry points, run `nvl bundle` with no
-module to get a registry of every module instead; see
-[Bundle a library with several entry points](docs/how-to.md#bundle-a-library-with-several-entry-points).
-For a command-line tool, pass `--bin` to make the file executable. See
-[Build an executable bundle](docs/how-to.md#build-an-executable-bundle).
+   ```text
+     line     main (new)
+     source   69ab352
+     changes  5 files
+   published v0.1.0 on main in this repository, as b5c65f9
+   send it with: git push origin main v0.1.0 src/v0.1.0
+   ```
+
+9. Compare the two branches:
+
+   ```sh
+   git ls-tree -r --name-only src
+   git ls-tree -r --name-only main
+   ```
+
+   `src` has your four files. `main` has no spec, and it has args.nvim under
+   `lua/hello/vendor/`. A plugin manager installs `main`, and has nothing else to
+   resolve.
+
+That is a whole plugin: a dependency, a type check, a spec, and a release.
+
+For your next plugin, `nvl init` writes the project for you, with a GitHub
+workflow. See [Start a new project](docs/how-to.md#start-a-new-project).
 
 ## Documentation
 
-| I want to...                                                        | Read                               |
-| ------------------------------------------------------------------- | ---------------------------------- |
-| Start a plugin, vendor and update dependencies, or bundle a plugin  | [How-to guides](docs/how-to.md)    |
-| Look up commands, options, the manifest and lock, or module ids     | [Reference](docs/reference.md)     |
-| Embed files, stamp metadata, or learn about virtual modules         | [How-to guides](docs/how-to.md) and [Reference](docs/reference.md#virtual-modules) |
-| Understand why plugins vendor, static linking, and type propagation | [Explanation](docs/explanation.md) |
+| I want to...                                               | Read                                                                             |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Do a specific task                                         | [How-to guides](docs/how-to.md)                                                  |
+| Look up a command, an option, or a setting                 | [Reference](docs/reference.md)                                                   |
+| Understand why nvelope vendors, links, and publishes as it does | [Explanation](docs/explanation.md)                                          |
+| Ship a plugin or a command-line tool as one file           | [Bundle a plugin](docs/how-to.md#bundle-a-plugin)                                |
+| Teach a coding agent to use `nvl`                          | [Teach a coding agent to use nvelope](docs/how-to.md#teach-a-coding-agent-to-use-nvelope) |
+| Work on nvelope itself                                     | [Develop nvelope](docs/how-to.md#develop-nvelope)                                |
 
 ## License
 
