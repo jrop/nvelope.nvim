@@ -119,12 +119,18 @@ pub struct Own {
     is_own: HashSet<String>,
 }
 
+impl Own {
+    pub fn has(&self, path: &str) -> bool {
+        self.is_own.contains(path)
+    }
+}
+
 /// What a source declares, which decides who has to read it.
 #[derive(PartialEq, Default)]
 pub struct Declares {
     types: Vec<String>,
-    /// The classes that another class extends.
-    extended: Vec<String>,
+    /// The classes that another class extends, each with that class.
+    extended: Vec<(String, String)>,
     /// The global paths that it may define.
     paths: Vec<String>,
 }
@@ -138,7 +144,8 @@ pub struct Catalog {
     paths: BTreeMap<String, Rc<Vec<String>>>,
     /// The paths one level below a global path that a source may define.
     children: BTreeMap<String, Rc<Vec<String>>>,
-    extended: BTreeSet<String>,
+    /// The classes that extend a class.
+    extended: BTreeMap<String, Rc<Vec<String>>>,
 }
 
 fn add(map: &mut BTreeMap<String, Rc<Vec<String>>>, key: &str, path: &str) {
@@ -238,8 +245,8 @@ impl Checker {
             Fact::Names => entry(|catalog| &catalog.names),
             Fact::Paths => entry(|catalog| &catalog.paths),
             Fact::Children => entry(|catalog| &catalog.children),
-            Fact::Extended => Value::Truth(self.catalog().extended.contains(key)),
-            Fact::IsOwn => Value::Truth(self.own().is_own.contains(key)),
+            Fact::Extended => entry(|catalog| &catalog.extended),
+            Fact::IsOwn => Value::Truth(self.own().has(key)),
             Fact::Source => Value::Source(self.read_source(key)),
             Fact::Definitions => {
                 let source = self.source(key);
@@ -331,6 +338,14 @@ impl Checker {
         }
     }
 
+    /// The comments of a source that declare `name`.
+    pub(super) fn declaration(&self, path: &str, name: &str) -> Rc<Declaration> {
+        match self.get(Fact::Declaration, &format!("{path}\n{name}")) {
+            Value::Declaration(declaration) => declaration,
+            _ => unreachable!("a declaration is one"),
+        }
+    }
+
     fn global_entry(&self, path: &str) -> Rc<Global> {
         match self.get(Fact::Global, path) {
             Value::Global(global) => global,
@@ -343,7 +358,8 @@ impl Checker {
         let mut found: BTreeSet<String> =
             self.buffers.borrow().keys().filter(|path| path.starts_with(&below)).cloned().collect();
         if dir != self.root || !self.is_sealed {
-            let paths = self.or_fail(files::lua_files(Path::new(dir), |folder| !files::is_filled_by_tool(folder)));
+            let root = Path::new(dir);
+            let paths = self.or_fail(files::lua_files(root, |folder| files::can_hold_sources(root, folder)));
             found.extend(paths.into_iter().map(|path| below.clone() + &path));
         }
         found.into_iter().collect()
@@ -362,14 +378,14 @@ impl Checker {
         let docs = self.docs(path);
         let mut out = Declares::default();
         for declared in docs.declarations() {
-            out.types.push(declared.name);
             for parent in &declared.parents {
                 parent.each(&mut |node| {
                     if let Written::Name { name, .. } = &node.kind {
-                        out.extended.push(name.clone());
+                        out.extended.push((name.clone(), declared.name.clone()));
                     }
                 });
             }
+            out.types.push(declared.name);
         }
         if let Some(source) = self.libraries.standard.source(path) {
             out.paths.clone_from(&source.globals);
@@ -391,7 +407,7 @@ impl Checker {
         for path in &paths {
             let Value::Index(index) = self.get(Fact::Index, path) else { unreachable!("an index is one") };
             index.types.iter().for_each(|name| add(&mut out.names, name, path));
-            out.extended.extend(index.extended.iter().cloned());
+            index.extended.iter().for_each(|(parent, child)| add(&mut out.extended, parent, child));
             for name in &index.paths {
                 add(&mut out.paths, name, path);
                 let mut name = &**name;
@@ -406,7 +422,7 @@ impl Checker {
 
     /// The folders whose Lua files a check can look something up in.
     fn source_folders(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.root).chain(&self.libraries.sources)
+        std::iter::once(&self.root).chain(&self.libraries.sources).chain(&self.libraries.plugins)
     }
 
     /// Reads every source that the check is going to need, on all cores.
@@ -415,7 +431,7 @@ impl Checker {
         let listed: Vec<_> = self.source_folders().map(|dir| self.listed(Fact::Listing, dir)).collect();
         let standard = &self.libraries.standard;
         let paths: BTreeSet<&String> = listed.iter().flat_map(|paths| paths.iter()).chain(&own.paths).collect();
-        let texts: Vec<_> = paths.iter().map(|path| (*path, self.text(path), own.is_own.contains(*path))).collect();
+        let texts: Vec<_> = paths.iter().map(|path| (*path, self.text(path), own.has(path))).collect();
         let read = in_parallel(&texts, |(path, text, is_own)| {
             let source = is_own.then(|| Source::new(path, text, Some(standard)));
             Ok((SourceDocs::new(text.clone()), source))
@@ -518,9 +534,16 @@ impl Checker {
         self.builtin(name).is_some() || name == "Readonly" || self.is_declared(name) || self.has_members(name)
     }
 
-    /// Whether another class extends the class.
-    pub(super) fn is_extended(&self, name: &str) -> bool {
-        self.get_truth(Fact::Extended, name)
+    /// The classes that extend the class, also through others.
+    pub(super) fn child_classes(&self, name: &str) -> Vec<Type> {
+        let (mut names, mut next) = (vec![name.to_string()], 0);
+        while let Some(name) = names.get(next) {
+            let found = self.listed(Fact::Extended, name);
+            let new: Vec<String> = found.iter().filter(|child| !names.contains(child)).cloned().collect();
+            names.extend(new);
+            next += 1;
+        }
+        names[1..].iter().filter_map(|child| self.declared(child, Vec::new())).collect()
     }
 
     fn named(&self, name: &str, args: &[syntax::Type], vars: &Vars) -> Type {
@@ -584,9 +607,7 @@ impl Checker {
         let found = Rc::new(Declared::default());
         signal.start_with(Value::Declared(found.clone()));
         for path in self.listed(Fact::Names, name).iter() {
-            let Value::Declaration(read) = self.get(Fact::Declaration, &format!("{path}\n{name}")) else {
-                unreachable!("a declaration is one");
-            };
+            let read = self.declaration(path, name);
             for block in &read.blocks {
                 self.declare_name(path, read.docs.doc(*block), name, &found, signal);
             }
@@ -816,6 +837,47 @@ impl Checker {
         self.class_member(class, name).is_some() || self.first_source(class, provides).is_some()
     }
 
+    /// The methods that code gives a class and its parents. Those that Lua calls itself, such as
+    /// `__eq`, are not something that an object has.
+    pub(super) fn methods(&self, t: &Type) -> Fields {
+        let Some(class) = t.class() else { return Fields::new() };
+        let is_method = |name: &Key, field: &Field| {
+            let is_meta = matches!(name, Key::String(text) if text.starts_with(b"__"));
+            !is_meta && field.ty.function().is_some_and(|function| function.has_self())
+        };
+        let mut out = self.class_members(class);
+        out.retain(|name, field| is_method(name, field));
+        for parent in self.parents(t) {
+            self.methods(&parent).into_iter().for_each(|(name, field)| _ = out.entry(name).or_insert(field));
+        }
+        out
+    }
+
+    /// Whether the code of the project makes the table of a class.
+    pub(super) fn has_table(&self, class: &ClassDecl) -> bool {
+        self.first_source(class, |file| file.learned.tables.borrow().get(&class.id).map(|_| ())).is_some()
+    }
+
+    /// Whether Lua finds a field in the table of the type `t`, or where that table sends it.
+    pub(super) fn finds(&self, t: &Type, name: &Key) -> bool {
+        self.finds_after(t, name, &mut Vec::new())
+    }
+
+    fn finds_after(&self, t: &Type, name: &Key, seen: &mut Vec<u32>) -> bool {
+        let Some(class) = t.class() else {
+            return t.shape().is_none() || self.member(t, &Lookup::Name(name.clone())).is_some();
+        };
+        if seen.contains(&class.id) {
+            return false;
+        }
+        seen.push(class.id);
+        if !self.has_table(class) || self.is_given(class, name) {
+            return true;
+        }
+        let next = self.first_source(class, |file| file.learned.tables.borrow().get(&class.id).cloned());
+        next.into_iter().flatten().any(|next| self.finds_after(&next, name, seen))
+    }
+
     /// What calling the class calls, from the `__call` of its metatable.
     pub(super) fn class_called(&self, class: &ClassDecl) -> Option<Type> {
         self.first_source(class, |file| file.learned.called.borrow().get(&class.id).cloned())
@@ -878,7 +940,9 @@ impl Checker {
             found.extend(doc.overloads.iter().map(|overload| self.resolve(overload, &class.vars)));
             for operator in doc.operators.iter().filter(|operator| operator.name == "call") {
                 let result = self.resolve(&operator.result, &class.vars);
-                found.push(if result.is_fn() { result } else { self.callable(vec![result]) });
+                // `@operator call: fun(name: string): string` gives the function itself.
+                let is_signature = result.is_fn() && operator.operand.is_none();
+                found.push(if is_signature { result } else { self.callable(vec![result]) });
             }
         }
         if found.is_empty() {
@@ -980,7 +1044,7 @@ impl Checker {
             Written::Index { object, key } => {
                 let (object, key) = (self.resolve(object, vars), self.resolve(key, vars));
                 let is_open = self.has_vars(&object) || self.has_vars(&key);
-                let access = self.new_type(TypeKind::Access(object, key));
+                let access = self.access(object, key);
                 if is_open { access } else { self.subst(&access, &itself()) }
             }
             Written::Mapped { name, keys, value } => {
@@ -1071,7 +1135,9 @@ impl Checker {
             let rest = doc.and_then(|doc| doc.params.get("..."));
             rest.map_or_else(|| self.any(), |rest| self.resolve(&rest.value, &inner))
         });
-        let mut out = Function { tparams, vararg, is_method, vars: inner.clone(), ..Function::default() };
+        let has_untyped_rest = vararg.is_some() && doc.is_none_or(|doc| !doc.params.contains_key("..."));
+        let vars = inner.clone();
+        let mut out = Function { tparams, vararg, has_untyped_rest, is_method, vars, ..Function::default() };
         out.body = Some(Body { file: file.clone(), node: body });
         if let Some(doc) = doc {
             self.add_doc(&mut out, doc, &inner);
@@ -1228,7 +1294,10 @@ impl Checker {
             }
         }
         if found.is_none() {
-            let is_table = self.is_declared(path) || self.has_members(path);
+            // nvl describes more than one version of a host. A class that only nvl declares gives
+            // a type to what the host defines, and does not say that the host has it.
+            let says_so = |source: &String| is_defined || !source.starts_with('<');
+            let is_table = self.listed(Fact::Names, path).iter().any(says_so) || self.has_members(path);
             found = if is_table { Some(self.namespace(path)) } else { is_defined.then(|| self.any()) };
         }
         if let Some(found) = &found {
@@ -1283,11 +1352,11 @@ impl Checker {
 
     /// What a field of a global path holds.
     pub(super) fn namespace_member(&self, path: &str, key: &Lookup) -> Option<super::relate::Found> {
-        if let Lookup::Name(Key::String(name)) = key {
+        if let Lookup::Name(only @ Key::String(name)) = key {
             let name = String::from_utf8_lossy(name);
             // A field of `_G` is the global itself.
             let global = if path == "_G" { name.into_owned() } else { format!("{path}.{name}") };
-            if let Some(found) = self.global(&global) {
+            if let Some(found) = self.global(&global).or_else(|| self.added_field(&self.namespace(path), only)) {
                 return Some((found, false));
             }
         }
@@ -1309,12 +1378,68 @@ impl Checker {
         if let Some(builtin) = self.builtin_module(name) {
             return Some(builtin.path.to_string());
         }
-        let relative = name.replace('.', "/");
         let bases = [format!("{}/lua", self.root), self.root.clone()];
-        let paths = bases.iter().chain(&self.libraries.folders).chain(&self.libraries.sources).flat_map(|base| {
-            [format!("{base}/{relative}.lua"), format!("{base}/{relative}/init.lua")]
+        let others = [&self.libraries.folders, &self.libraries.sources, &self.libraries.plugins];
+        bases.iter().chain(others.into_iter().flatten()).find_map(|base| self.module_in(base, name))
+    }
+
+    /// The file of the module `name` in one folder that `require` searches.
+    fn module_in(&self, base: &str, name: &str) -> Option<String> {
+        let path = format!("{base}/{}", name.replace('.', "/"));
+        [format!("{path}.lua"), format!("{path}/init.lua")].into_iter().find(|path| self.get_truth(Fact::Exists, path))
+    }
+
+    /// The files of a module that comes from an installed plugin. With more than one, the
+    /// plugins that the user loads decide which of them runs.
+    pub(super) fn plugin_modules(&self, name: &str) -> Vec<String> {
+        if !self.find_module(name).is_some_and(|path| self.libraries.has_plugin_file(&path)) {
+            return Vec::new();
+        }
+        self.libraries.plugins.iter().filter_map(|base| self.module_in(base, name)).collect()
+    }
+
+    /// The names that `require` finds in the running code, each with the path of its file, as
+    /// `find_module` does. A name has no path when nvl or the host brings the module without a
+    /// file. The project's own modules come first.
+    pub(super) fn modules(&self) -> Vec<(String, Option<String>)> {
+        let file = self.current();
+        let lua = format!("{}/lua", self.root);
+        let mut found = Vec::new();
+        let mut add_folder = |base: &str, listed: &[String], is_host: bool| {
+            for path in listed {
+                let Some(below) = path.strip_prefix(base).and_then(|path| path.strip_prefix('/')) else { continue };
+                let name = below.strip_suffix(".lua").unwrap_or(below);
+                let name = name.strip_suffix("/init").unwrap_or(name);
+                // A host marks its internal modules with an underscore.
+                let is_internal = is_host && name.split('/').any(|part| part.starts_with('_'));
+                if !name.contains('.') && !is_internal && *path != file.path {
+                    found.push((name.replace('/', "."), Some(path.clone())));
+                }
+            }
+        };
+        let own = self.listed(Fact::Listing, &self.root);
+        add_folder(&lua, &own, false);
+        // The root is on the path of a spec or a script, but not where a user runs the project.
+        if !file.is_shipped {
+            let others: Vec<_> = own.iter().filter(|path| !path.starts_with(&format!("{lua}/"))).cloned().collect();
+            add_folder(&self.root, &others, false);
+        }
+        for folder in &self.libraries.folders {
+            add_folder(folder, &self.listed(Fact::Listing, folder), false);
+        }
+        for folder in self.libraries.sources.iter().chain(&self.libraries.plugins) {
+            add_folder(folder, &self.listed(Fact::Listing, folder), true);
+        }
+        let catalog = self.catalog();
+        let loaded = catalog.paths.keys().filter_map(|path| path.strip_prefix("package.loaded."));
+        let builtins = builtin::all().map(|builtin| builtin.name);
+        let known = loaded.chain(builtins).filter(|name| {
+            *name != "_G" && self.problem_of_require(name, self.module(name).is_some()).is_none()
         });
-        paths.into_iter().find(|path| self.get_truth(Fact::Exists, path))
+        found.extend(known.map(|name| (name.to_string(), None)));
+        let mut seen = BTreeSet::new();
+        found.retain(|(name, _)| seen.insert(name.clone()));
+        found
     }
 
     /// What the file at `path` returns, which is read only when something looks inside it.
@@ -1347,7 +1472,8 @@ impl Checker {
         // What this says depends on another file, so no cache may keep an answer.
         self.opened.set(self.opened.get() + 1);
         let exports = file.learned.exports.borrow().clone();
-        exports.unwrap_or_else(|| if file.learned.is_running() { self.any() } else { self.nil() })
+        let is_unknown = || file.learned.is_running() || self.given_up(&file).is_some();
+        exports.unwrap_or_else(|| if is_unknown() { self.any() } else { self.nil() })
     }
 
     /// The names of the globals that Lua and Neovim define.

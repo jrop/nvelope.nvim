@@ -108,11 +108,8 @@ impl Places {
         self.data[place.0 as usize].parts.contains(&part)
     }
 
-    /// Whether the way to `place` goes through an item of `list`, or of any list.
-    pub fn goes_through_item(&self, place: Place, list: Option<Place>) -> bool {
-        self.data[place.0 as usize].parts.iter().any(|part| {
-            let part = &self.data[part.0 as usize];
-            part.step == Some(Step::Item) && (list.is_none() || part.base == list)
-        })
+    /// Whether the way to `place` goes through an item of a list.
+    pub fn goes_through_item(&self, place: Place) -> bool {
+        self.data[place.0 as usize].parts.iter().any(|part| self.data[part.0 as usize].step == Some(Step::Item))
     }
 }

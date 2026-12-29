@@ -100,3 +100,56 @@ end
     let errors: Vec<Finding> = check(&folder.0).into_iter().filter(|finding| finding.code != "unused-function").collect();
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+#[test]
+fn takes_no_types_from_a_git_submodule() {
+    let folder = project(&[
+        ("lua/demo/types.lua", "--- @class demo.Options\n--- @field cwd? string\nreturn {}\n"),
+        ("lua/demo/init.lua", "--- @type demo.Options\nlocal options = {}\nreturn options\n"),
+        ("lua/demo/dep/.git", "gitdir: ../../../.git/modules/lua/demo/dep\n"),
+        ("lua/demo/dep/types.lua", "--- @class demo.Options\n--- @field cwd string\nreturn {}\n"),
+    ]);
+    let found = check(&folder.0);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+fn messages(files: &[(&str, &str)]) -> Vec<String> {
+    let found = check(&project(files).0);
+    found.iter().map(|found| format!("{}:{} {}: {}", found.path, found.span.line, found.code, found.message)).collect()
+}
+
+#[test]
+fn reports_a_class_whose_field_has_another_type_in_another_file() {
+    let vendored = "--- @class dep.Options\n--- @field cwd? string\n--- @field size integer\nreturn {}\n";
+    let copied = "--- @class dep.Options\n--- @field size integer\n--- @field cwd string\nreturn {}\n";
+    assert_eq!(
+        messages(&[("lua/demo/vendor/dep.lua", vendored), ("types/dep.lua", copied)]),
+        [
+            "types/dep.lua:3 duplicate-type: `dep.Options.cwd` is `string` here, and `string?` in \
+             lua/demo/vendor/dep.lua"
+        ]
+    );
+}
+
+#[test]
+fn reports_an_alias_with_other_values_in_another_file() {
+    let (two, three) = ("--- @alias demo.Mode 'a'|'b'\nreturn {}\n", "--- @alias demo.Mode 'a'|'b'|'c'\nreturn {}\n");
+    assert_eq!(
+        messages(&[("lua/demo/a.lua", two), ("lua/demo/b.lua", three)]),
+        ["lua/demo/b.lua:1 duplicate-type: `demo.Mode` is `'a'|'b'|'c'` here, and `'a'|'b'` in lua/demo/a.lua"]
+    );
+}
+
+#[test]
+fn lets_several_files_describe_one_type_when_they_agree() {
+    let list = "--- @class dep.List<T>\n--- @field items T[]\n--- @field on? fun(item: T)\n";
+    let old = "--- @class dep.Old\n--- @field size string\n--- @alias dep.Id string\nreturn {}\n";
+    let new = "--- @class dep.Old\n--- @field size integer\n--- @alias dep.Id integer\nreturn {}\n";
+    let found = messages(&[
+        ("lua/demo/vendor/a.lua", old),
+        ("lua/demo/vendor/b.lua", new),
+        ("lua/demo/vendor/list.lua", &format!("{list}--- @alias dep.Name string?\nreturn {{}}\n")),
+        ("types/list.lua", &format!("{list}--- @field size integer\n--- @alias dep.Name nil|string\nreturn {{}}\n")),
+    ]);
+    assert!(found.is_empty(), "{found:#?}");
+}

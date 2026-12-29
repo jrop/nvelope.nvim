@@ -598,8 +598,9 @@ the files under `lua/<name>/vendor/`, hidden folders,
 [the folders that tools fill](#folders-that-tools-fill), and git
 submodules. Those belong to dependencies, builds, and tools. It checks the types
 against the LuaCATS annotations of the project, of its `vendor/`, and of the
-[libraries](#libraries) that it runs in, such as Neovim. It also checks how the code is
-written. It is experimental. The `lint` script that [`init`](#init) writes runs it.
+[libraries](#libraries) that it runs in, such as Neovim. It takes no types from the
+other folders. To use those of a submodule, name its folder under `libs`. It also
+checks how the code is written. It is experimental. The `lint` script that [`init`](#init) writes runs it.
 
 `--fix` also [fixes](#fixes) the findings that need no judgment.
 
@@ -637,14 +638,32 @@ The type rules are stricter than those of `emmylua_check`:
   checker knows less about the result.
 - `table.sort` without a function needs items that Lua can compare with each other,
   such as only numbers or only strings.
-- A function may not put a value in your table that its type does not allow. A
-  `string[]` fits a parameter of the type `(string|integer)[]`, but when that
-  function adds an integer, the call is an error. A table without a declared
-  type gets the wider type instead. Nor may it put nil in a field that is always
-  there.
-  When only a function's type is known, as for a callback, the checker expects it
-  to put in anything that its parameter allows. If the callback only reads the
-  list, give it the exact type, such as `fun(list: string[])`, or `Readonly`.
+- A table with a declared type does not go to a place that may put other values in
+  it. A `string[]` is no `(string|integer)[]`, because code that holds the wider
+  list may add an integer. This is so for an argument, an assignment, a field of a
+  constructor, a `return`, and the arguments of a class, such as `Queue<string>` for
+  `Queue<string|integer>`. Three things are allowed:
+  - A table without a declared type. After `local names = { 'a' }`, the list goes to a
+    `(string|integer)[]`, and `names` has that type from there on.
+  - A function whose body only reads the table, or that passes the check with your
+    table's own type for its parameter. The functions of Lua and Neovim only read,
+    except those that change a list, such as `table.insert`.
+  - A place that is `Readonly`. When only a function's type is known, as for a
+    callback, the checker expects it to write all that its parameter allows. If it only
+    reads the list, write `Readonly`, or the exact type.
+- The body of a function has to pass for each `@overload`. After
+  `--- @overload fun()`, each parameter can be nil in the body. Each `return` has to give
+  all the values of one `@return_overload`.
+- A write to a union has to fit each table that it can be, so `shape.kind = 'square'` is
+  an error for a `{ kind: 'circle', radius: number }|{ kind: 'square', side: number }`. A
+  write with a key such as `'width'|'height'` has to fit both fields.
+- A list can be shorter than what a call needs. In `shout(...)` and `shout(unpack(names))`,
+  each parameter gets a value or nil. The items of a tuple, such as `[string, string]`, are
+  certain.
+- The `...` of a local function without annotations holds what its calls in the file pass, as
+  each of its parameters does. For a function that others call, write the types, as in
+  `--- @param ... string`, or `A...` to pass on whatever a call gives.
+- A constructor may have a field that its class lacks only when a child class has it.
 - `Readonly<T>` is a table that nothing may write through that name, such as
   `fun(list: Readonly<(string|integer)[]>)`. That callback accepts a `string[]`,
   because it cannot add an integer to it. A write is an error (`readonly`), and
@@ -721,8 +740,10 @@ A class that has `@overload` lines and no fields means the same:
 In a union, functions with different returns stay alternatives: the value is one
 of them.
 
-A table from an enumeration to a type, such as `table<'left'|'right', string>`,
-has a value for each key, so its values need no test.
+Any key of a map can be missing, so each read of a `table<K, V>` needs a test for nil. This
+is also true when the keys have names, as in `table<'left'|'right', string>`. For a table
+that has them all, write `{ left: string, right: string }` or a class: its constructor needs
+each field, and its values need no test.
 
 A table without an annotation has the fields that its own file gives it. A field
 that another file adds is known only in that other file, so declare it where the
@@ -747,6 +768,18 @@ menu.pick = 3 -- assign-type-mismatch
 A table of a library, such as `vim.o`, has only the fields that the library declares. A
 write to another field, such as `vim.o.shiftwith = 2`, is an `inject-field` error.
 
+A misspelled field is an error in a table that goes directly to a place with a declared type,
+and in a variable that code uses only once, to pass its new table on:
+
+```lua
+local options = { relative = 'editor', width = 9, height = 1, row = 0, col = 0, titel = 'x' }
+vim.api.nvim_open_win(0, false, options) -- inject-field: no field `titel`
+```
+
+`_G` holds each global that Lua, Neovim, and the libraries declare. A new global has the type
+that the file itself gives it, such as `_G.count = 1`. A global that only another file sets is
+`unknown`, so test or cast it before you use it.
+
 #### Values that come later
 
 A type without nil says that each read gives a value. So a variable that is declared
@@ -759,7 +792,9 @@ print(icon) -- use-before-assign
 ```
 
 Assign the variable on the other path too, or write `string?`. A function can read a
-variable that gets its value later. It is an error only when no code assigns the variable.
+variable that gets its value later. It is an error when no code assigns the variable, and
+when a call runs the function before the variable has a value. That is also so for a callback
+that the call runs at once.
 
 The same is true for an object. A constructor can set the fields after `setmetatable`, but
 each required field needs a value before the constructor returns the object:
@@ -781,9 +816,16 @@ function Window.new(title)
 end
 ```
 
-A method that sets the fields counts too, such as `self:reset()` before the `return`. An
+A method that sets the fields counts too, such as `self:reset()` before the `return`. A
+method that reads a field without a value yet is an error where the constructor calls it. So is
+a call that gives the unfinished table to a function that reads the field. An
 object that does not go into a new variable first, as in `return setmetatable({}, Window)`,
 needs all its fields in the table.
+
+The table of the class itself, `Window` here, has no constructor. It has a declared field only
+after code gives it one, so `print(Window.title)` is an error in this example. A field that
+code always reads through the class, such as a default, belongs in its table:
+`local Window = { width = 80 }`.
 
 #### Child classes
 
@@ -806,6 +848,16 @@ function Circle:draw(color) print(color) end -- override-type-mismatch
 
 An optional parameter, `color? string`, is correct here. A function without `self`, such as
 `Circle.new`, belongs to one class, so it can differ.
+
+A plain table can stand for an object only when it has the methods of the class too. So
+`draw { color = 'red' }` is an error for a class with methods, and `setmetatable` makes the
+object.
+
+The annotation alone gives an object no methods. An object finds only what the `__index` of its
+class leads to, so without `Circle.__index = Circle`, or without the `setmetatable` that leads
+to `Shape`, `setmetatable({}, Circle)` is an error. The class also has to define each
+`@operator` that it declares, such as `__add`, and a class table that code calls needs a
+`__call`. Each of them has to return what the class says.
 
 #### Functions that suspend
 
@@ -831,7 +883,7 @@ Four tags say what a function does when the check cannot see it:
 | ----------------- | ------------------------------------------------------------------- |
 | `@runs_code`      | The function runs other code, so a call forgets the same facts.     |
 | `@shares_name <param>` | The argument names something for the whole session (`shared-name`). |
-| `@writes <param>` | The function changes that table, so the table cannot be read-only.  |
+| `@writes <param>` | The function changes that table, so its type has to fit exactly.    |
 | `@intrinsic <name>` | The function does the same as a function that the check knows.    |
 
 An example is a function that triggers an autocommand with a plain `vim.api` call:
@@ -893,6 +945,63 @@ A call can also reach the end of the body, so outside a `for` loop its result ma
 be nil. `coroutine.yield` gives what later calls send, when one local variable
 holds the coroutine and nothing else can resume it. Otherwise it gives `unknown`.
 
+#### Generic functions
+
+A call solves each type parameter from its arguments. When an argument is a function
+without annotations, its body says the rest. Here `R` is `vim.SystemCompleted`, because
+that is what `vim.system` gives `done`:
+
+```lua
+--- @generic R
+--- @param start fun(done: fun(value: R))
+--- @return R
+function M.await(start) end
+
+local result = M.await(function(done) vim.system({ 'ls' }, {}, done) end)
+print(result.code + 1)
+```
+
+A direct call such as `done(5)` counts too, also in a function inside the body. When
+several calls give different types, `R` is any of them. When nothing gives a value, `R`
+is `unknown`. With `fun(...: R...)`, the call solves all the values that `done` gets.
+
+A function inside a table gets its types in the same way. The call first reads the fields
+without functions, and the functions with annotations, in any order. Here `items` says that
+`T` is `demo.Node`, so `label` needs no `@param`:
+
+```lua
+--- @class demo.View<T>
+--- @field items T[]
+--- @field label fun(item: T): string
+
+--- @generic T
+--- @param view demo.View<T>
+function M.show(view) end
+
+M.show { label = item -> item.name, items = nodes }
+```
+
+A generic function can itself be an argument. The call solves its type parameters too, so
+`h(List, { ... })` checks the table against the props of `List`, where `List` gets a
+`morph.Ctx<demo.View<T>>`.
+
+What a function takes counts only when no value says more. A `fun(item: { name: string })`
+that gets the items of a `demo.Node[]` leaves `T` as `demo.Node`.
+
+A `setmetatable` with a constructor and a generic class makes an object in the same way. The
+fields of the constructor say what the type parameters of the class are:
+
+```lua
+--- @generic T
+--- @param value T
+--- @return demo.Box<T>
+function Box.new(value) return setmetatable({ value = value }, Box) end
+```
+
+When no field says it, the place of the object can. An example is a task that has no result
+yet: `local task = setmetatable({}, Task) --- @type demo.Task<R>`. Without either, it is
+an object of the class's own `Task<R>`.
+
 The rules about how the code is written need no types. They report:
 
 - `goto` statements and labels (`no-goto`)
@@ -901,11 +1010,14 @@ The rules about how the code is written need no types. They report:
 - blocks nested more than 4 deep (`nesting-depth`)
 - locals that are never read, except names that start with `_` (`unused-local`)
 - globals that neither LuaJIT nor a [library](#libraries) has (`undefined-global`)
+- a `require` of a module that does not exist (`unresolved-require`), see below
 - names that every vendored copy of a library would share (`shared-name`)
 - functions in the project's tables that nothing uses (`unused-function`), see
   below
 - type names in LuaCATS annotations that nothing declares (`undefined-type`)
 - types in LuaCATS annotations that cannot be read (`invalid-type`)
+- a class with a field, or an alias, that has another type in another file
+  (`duplicate-type`), see below
 - each `any` in a LuaCATS annotation (`explicit-any`), see below
 - each variable that is `any` although no annotation says so (`implicit-any`), see
   below
@@ -924,6 +1036,16 @@ The rules about how the code is written need no types. They report:
 `vendor/`, and of its [libraries](#libraries), and the types that emmylua builds
 in. A type parameter, such as `T` in `@generic T`, counts as declared in its
 whole file.
+
+`unresolved-require` looks in `lua/`, in the root of the project, and in its
+[libraries](#libraries). It says nothing about `pcall(require, 'name')`, which is how code
+asks for a module that a user may not have, nor about a name that the code computes. To
+find the plugins that you installed, see [Installed plugins](#installed-plugins).
+
+`duplicate-type` is a warning, because the check uses only one of the two types. An
+example is a copy of a dependency's types that is older than the dependency. Several
+files can still add fields to one class. The warning names the first field that differs,
+and it says nothing about two files in `vendor/`.
 
 `redefined-local` allows three cases. A name can start with `_`. The new value can read
 the variable that it hides, as `local opts = opts or {}` does. A local can also hide one
@@ -948,6 +1070,14 @@ These rules use the types:
 - `operand-type-mismatch` also reports an order comparison that fails when it runs, such
   as `1 < '2'`.
 - `zero-step` reports a `for` loop whose step is 0.
+- `lost-variable` reports a variable from outside in a function that goes to `string.dump`,
+  because the variable is nil when the dumped function runs. The rule follows a function
+  through each parameter that its callee dumps, so it covers `nvim:run(function() return buf end)`
+  in a spec. Pass the value as an argument: `nvim:run(function(buf) return buf end, buf)`.
+  Code that dumps a function which it kept in a table or a variable first is not covered.
+- `gave-up` reports a file whose check takes far more work than that of any real file. It is
+  a bug in nvl, not in your code, so please report it with the file. `nvl check` still checks
+  the other files. What it says about files that use this one can be wrong.
 - `use-before-assign` reports a read of a variable or a field that may not have a value
   yet, although its type has no nil. See [Values that come later](#values-that-come-later).
 - `override-type-mismatch` reports a field or a method of a child class that does not fit
@@ -1052,9 +1182,9 @@ comment is there. A comment inside a string or a `--[[ ]]` comment has no effect
 
 The codes are those of `emmylua_check` where both report the same mistake, so
 one `--- @diagnostic disable-next-line: need-check-nil` comment serves both.
-`explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
+`duplicate-type`, `explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
 `never-equal`, `never-true`, `not-yieldable`, `operand-type-mismatch`, `override-type-mismatch`,
-`require-cycle`, `use-before-assign`, `zero-step`, and the codes of the rules about how the code is written exist only here. Of those rules, `duplicate-index`,
+`require-cycle`, `use-before-assign`, `zero-step`, `gave-up`, `lost-variable`, and the codes of the rules about how the code is written exist only here. Of those rules, `duplicate-index`,
 `duplicate-doc-param`, `redefined-local`, and `unreachable-code` have the names that emmylua
 gives them.
 
@@ -1213,7 +1343,7 @@ such as one in an autocommand or a scheduled callback. A case that expects one s
   `columns`, `rows`, `rtp`, and `env`. The driver has `run(fn, ...)`, `run_async(fn)`,
   `input(keys)`, `screen()`, `drain()`, `wait_until(fn)`, `request(method, ...)`,
   `notify(method, ...)`, and `stop()`. `run` sends the function without its upvalues, so
-  pass it what it needs.
+  pass it what it needs. `nvl check` reports a variable that the function would lose.
 - `Nvim.script(path, args, opts)`, which runs a Lua file in the same Neovim, and returns
   its output and its status.
 
@@ -1231,7 +1361,7 @@ It gives these things:
   the whole project when it starts and after each save. An example is a save that
   changes what `a.lua` returns: the server then also reports the call in `b.lua`
   that no longer fits. While you type, the diagnostics stay those of the last
-  save.
+  save. The server leaves a file with the finding `gave-up` alone until its text changes.
 - **Hover.** It shows the type of the name under the cursor at that place in the
   code. An example is `box.name`, a `string?` that is a `string` inside
   `if box.name then`. A table lists up to 20 fields. A function also shows the
@@ -1244,15 +1374,18 @@ It gives these things:
   Where a key can be in a table, it first offers the fields that the table can still
   have, with the text of each `@field` line. An example is `{ title = 'x', | }` for a
   parameter of the type `demo.Window`, which offers the fields of that class without
-  `title`. Anywhere else, and after those fields, it offers the variables in scope and
-  then the globals of Lua and Neovim. An example is `box.` on a line of its own, which offers the fields of
-  `box`, although the line is not complete. A value of type `any` offers nothing.
+  `title`. In the string of a `require`, or of a `pcall(require, 'name')`, it offers the
+  modules that the file can load, those of the project first. Only a file outside `lua/`, such as a spec, gets `nvl.test`
+  and the modules below the root. Anywhere else, and after those fields, it offers the
+  variables in scope and then the globals of Lua and Neovim. An example is `box.` on a
+  line of its own, which offers the fields of `box`, although the line is not complete. A
+  value of type `any` offers nothing.
 - **Signature help.** Between the `(` and the `)` of a call, it shows the parameters
   and the returns of the function, and marks the parameter that the cursor is at. A
   function with overloads shows each one, and starts at the first one that takes as
   many arguments as the call has.
 - **Go to definition.** It goes to where a variable, a field, or a global is defined.
-  On the string in `require 'name'`, it opens the module. In a comment, it goes to
+  On the string in `require 'name'` or `pcall(require, 'name')`, it opens the module. In a comment, it goes to
   the class or the alias under the cursor. `nvl` describes the functions of Lua
   itself, such as `assert`, in a source that it carries, so the server opens a copy
   of that source in `$XDG_CACHE_HOME/nvelope/lsp/`.
@@ -1708,6 +1841,7 @@ to write. An entry is one of these:
 | Entry            | Library                                                                     |
 | ---------------- | --------------------------------------------------------------------------- |
 | `neovim`         | The one that `nvl` carries. It reads the types of the `nvim` on `PATH`, or of `VIMRUNTIME` when that is set. |
+| `neovim-plugins` | The modules of the [plugins that you installed](#installed-plugins).        |
 | an alias         | A [dependency](#dependencies) or dev dependency of the project, at its locked commit. |
 | `./types/game`   | A folder of the project. The path starts with `./` or `../`.                |
 
@@ -1742,6 +1876,37 @@ Its own `nvelope.json` can say more under `lib`:
 | `sources`     | More folders with Lua files of the host. `${NAME}` is a variable of the environment. |
 | `called`      | The end of a file's path → the functions that the host calls there, so that `unused-function` keeps them. |
 | `application` | A folder that only an application has, not a library. A project with this folder may use a fixed name in `shared-name`. An example is `plugin` for Neovim. |
+
+#### Installed plugins
+
+Without `neovim-plugins`, a `require` of a plugin that you installed is an
+`unresolved-require` error. A configuration of Neovim uses such plugins, so it lists both:
+
+```json
+{ "libs": ["neovim", "neovim-plugins"] }
+```
+
+`check` and `lsp` then find the modules of each installed plugin, and know their types. They
+ask the `nvim` on `PATH` for its folders, without your configuration, and look in these:
+
+- `pack/*/start/*/lua` and `pack/*/opt/*/lua` below each folder of `packpath`, where
+  `vim.pack` and most plugin managers put plugins
+- `lazy/*/lua` below `stdpath('data')`, where lazy.nvim puts them
+
+Those folders depend on `NVIM_APPNAME`. For a project that is a folder in `~/.config`, such as
+`~/.config/work`, `nvl` uses the name of that folder. Any other project uses the variable.
+
+- **The result depends on your computer.** So do not use this in a plugin that others
+  install. There, a `require` of a plugin that its users may not have must stay an error.
+- **An installed plugin counts, also when nothing loads it.** An example is one in `opt`
+  without a `packadd`.
+- **A module that two plugins have is an error** (`unresolved-require`) where the project
+  requires it, because the plugins that you load decide which one runs. An example is a
+  backup, such as `oil.nvim.bak`, beside `oil.nvim`.
+- **A folder that your configuration adds to `runtimepath` is not found.** Name it under
+  [`sources`](#libraries) in a library of your own.
+- **Only `check` and `lsp` use it.** `nvl test` starts Neovim without your plugins, and a
+  bundle keeps the `require`.
 
 ## Lock file: `nvelope.lock.json`
 

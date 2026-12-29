@@ -139,10 +139,7 @@ impl Checker {
         self.check_object(node, &base, &key);
         self.check_access(node, &base, &key);
         let place = self.place(node);
-        let step = match &key {
-            Lookup::Name(Key::String(name)) => Step::Field(name.clone()),
-            _ => Step::Item,
-        };
+        let (step, key_type) = self.step_at(&key);
         if matches!(step, Step::Field(_)) && file.is_vendorable && is_environment(&base) {
             self.report(node, "shared-name", || {
                 "every copy of this module writes this global; give each copy its own name".into()
@@ -153,6 +150,16 @@ impl Checker {
         }
         if self.is_readonly(&base) {
             return self.report(node, "readonly", || format!("cannot write to this `{}`", self.show(&base)));
+        }
+        if let Some(target) = self.write_target(&base) {
+            let Some(wanted) = self.places_of(&target, &key).into_iter().find(|t| !self.is_sub(got, t)) else {
+                if self.member(&target, &key).is_none() {
+                    self.report_no_field(node, &base, &key);
+                }
+                return;
+            };
+            self.fit(value.unwrap_or(node), got, &wanted, "assign-type-mismatch", None);
+            return;
         }
         let mut now = got.clone();
         if let Some(shape) = base.open_shape().filter(|shape| !states(shape, &key)) {
@@ -177,12 +184,6 @@ impl Checker {
         } else if !base.is_any() && !base.is_never() && !base.is_plain_table() {
             now = self.assign_declared(node, &base, &key, got, value, is_stated);
         }
-        let key_type = match &key {
-            Lookup::Type(key) => key.clone(),
-            Lookup::Name(Key::Number(_)) => self.integer(),
-            Lookup::Name(name) => self.literal(name.clone()),
-        };
-        self.give(left, &step, &key_type, got);
         let mut written = BTreeMap::from([(step, now.clone())]);
         // A key of the type `'left'|'right'` reaches the fields with those names.
         let keys = self.members(&key_type);
@@ -213,6 +214,31 @@ impl Checker {
         }
     }
 
+    /// The table that a write goes to instead, as the `__newindex` of a class says in Lua.
+    fn write_target(&self, t: &Type) -> Option<Type> {
+        match &t.kind {
+            TypeKind::Intersection(parts) => parts.iter().find_map(|part| self.write_target(part)),
+            TypeKind::Class(class, _) => self.class_operator(class, "newindex"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn report_no_field(&self, node: NodeId, base: &Type, key: &Lookup) {
+        self.report(node, "inject-field", || {
+            format!("`{}` has no field `{}`", self.show(base), self.show_key(key))
+        });
+    }
+
+    /// Where a write with this key goes, and the type of the key.
+    fn step_at(&self, key: &Lookup) -> (Step, Type) {
+        match key {
+            Lookup::Name(Key::String(name)) => (Step::Field(name.clone()), self.literal(Key::String(name.clone()))),
+            Lookup::Name(Key::Number(_)) => (Step::Item, self.integer()),
+            Lookup::Name(name) => (Step::Item, self.literal(name.clone())),
+            Lookup::Type(key) => (Step::Item, key.clone()),
+        }
+    }
+
     /// Gives a field of a type that a comment declares a value, and returns what it holds then.
     fn assign_declared(
         &self,
@@ -227,7 +253,10 @@ impl Checker {
         let tree = file.tree();
         let Kind::Index { left, right, .. } = tree.kind(node) else { unreachable!("the target is an index") };
         // A cast may have made the variable more than the class, such as callable.
-        let class = self.binding(tree.strip(*left)).and_then(|binding| self.info(binding).class);
+        let class = self.class_table(*left);
+        if let (Some(class), Lookup::Type(_)) = (&class, key) {
+            self.find_next_in(class, Some(self.any()));
+        }
         if let (Some(class), Lookup::Name(name)) = (class.as_ref().and_then(Type::class), key) {
             self.provide(class, name);
             let is_declared = class.declared.borrow().contains_key(name);
@@ -240,11 +269,17 @@ impl Checker {
                 return got.clone();
             }
         }
+        // As in a table without a declared type, a new global is what the code gives it.
+        if let Lookup::Name(only @ Key::String(name)) = key
+            && is_environment(base)
+            && self.global(&String::from_utf8_lossy(name)).is_none()
+        {
+            self.add_global(base, only, got, *right);
+            return got.clone();
+        }
         let Some((declared, is_indexed)) = self.member(base, key) else {
-            if !is_environment(base) && !base.is_var() {
-                self.report(node, "inject-field", || {
-                    format!("`{}` has no field `{}`", self.show(base), self.show_key(key))
-                });
+            if !base.is_var() {
+                self.report_no_field(node, base, key);
             }
             return got.clone();
         };
@@ -257,7 +292,14 @@ impl Checker {
             return self.nil();
         }
         let allowed = self.optional_if(declared, is_indexed);
-        self.fit(value.unwrap_or(node), got, &allowed, "assign-type-mismatch", None);
+        // The table and the key can each be one alternative of a union, so the value has to fit
+        // whichever they are. A table without a declared type becomes wider.
+        let (open, stated) = self.members(base).into_iter().partition::<Vec<_>, _>(|t| t.open_shape().is_some());
+        let (step, key_type) = self.step_at(key);
+        open.iter().for_each(|t| self.put(t, &step, &key_type, got));
+        let mut each = stated.iter().flat_map(|member| self.places_of(member, key));
+        let wanted = each.find(|t| !self.is_sub(got, t)).unwrap_or_else(|| allowed.clone());
+        self.fit(value.unwrap_or(node), got, &wanted, "assign-type-mismatch", None);
         self.assigned(got, &allowed)
     }
 
@@ -276,9 +318,28 @@ impl Checker {
         {
             self.report(at, "override-type-mismatch", || message);
         }
+        if let Key::String(text) = name {
+            self.check_metamethod(class, text, t, at);
+        }
         let ty = if !is_stated && t.literal().is_some() { self.widen(t) } else { t.clone() };
         let field = Field { from: Some(self.origin(at)), ..Field::new(ty, false) };
         self.current().learned.members.borrow_mut().entry(class.id).or_default().insert(name.clone(), field);
+    }
+
+    /// Reports a field such as `__add` that gives something else than the class says about that
+    /// operator.
+    pub(super) fn check_metamethod(&self, class: &ClassDecl, name: &[u8], t: &Type, at: NodeId) {
+        if self.is_quiet() {
+            return;
+        }
+        let Some(operator) = name.strip_prefix(b"__").and_then(|name| std::str::from_utf8(name).ok()) else { return };
+        let (got, wanted) = match operator {
+            "call" if t.is_fn() => (self.without_self(t), self.class_call(class)),
+            _ => (t.clone(), self.class_operator(class, operator).map(|result| self.callable(vec![result]))),
+        };
+        if let Some(wanted) = wanted {
+            self.fit(at, &got, &wanted, "assign-type-mismatch", None);
+        }
     }
 
     /// Runs `read`, which evaluates what a statement assigns to `targets`. A function in it runs

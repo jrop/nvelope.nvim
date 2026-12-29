@@ -205,16 +205,16 @@ two(select(1, t?.f())) -- expect: missing-parameter
 fn a_nil_before_a_nav_skips_the_rest_of_the_chain() {
     expects(
         r#"
---- @class demo.Node
+--- @class demo.Link
 --- @field value integer
---- @field next demo.Node
---- @field last demo.Node?
+--- @field next demo.Link
+--- @field last demo.Link?
 --- @field get fun(): integer
 --- @field map fun(value: integer): integer
---- @field size fun(self: demo.Node): integer
+--- @field size fun(self: demo.Link): integer
 
---- @param maybe demo.Node?
---- @param always demo.Node
+--- @param maybe demo.Link?
+--- @param always demo.Link
 local function run(maybe, always)
   print(maybe?.get(), maybe?.next.get(), maybe?.next.next.value)
   print(maybe?.next:size(), maybe?.:size(), maybe?.next['next'].value)
@@ -224,7 +224,7 @@ local function run(maybe, always)
   print(maybe?.next.map(maybe.value), maybe?.map(maybe.value), maybe.value) -- expect: need-check-nil
 end
 
---- @param maybe demo.Node?
+--- @param maybe demo.Link?
 local function after(maybe)
   print(maybe?.value + 1) -- expect: need-check-nil
   print(maybe?.get() + 1) -- expect: need-check-nil
@@ -233,13 +233,13 @@ local function after(maybe)
   print(maybe?.last.value) -- expect: need-check-nil
 end
 
---- @param maybe demo.Node?
+--- @param maybe demo.Link?
 local function parentheses(maybe)
   print((maybe?.get)()) -- expect: need-check-nil
   print((maybe?.next).value) -- expect: need-check-nil
 end
 
---- @param maybe demo.Node?
+--- @param maybe demo.Link?
 local function test(maybe)
   if maybe?.next.last then print(maybe.value, maybe.next.last.value) end
   if maybe?.next.value == 3 then print(maybe.value) end
@@ -260,16 +260,16 @@ test(nil)
 fn a_nil_before_a_nav_skips_an_assignment() {
     expects(
         r#"
---- @class demo.Node
+--- @class demo.Link
 --- @field value integer
 --- @field name string
---- @field next demo.Node
---- @field last demo.Node?
+--- @field next demo.Link
+--- @field last demo.Link?
 
---- @return demo.Node?
+--- @return demo.Link?
 local function find() end
 
---- @param maybe demo.Node?
+--- @param maybe demo.Link?
 local function run(maybe)
   maybe?.value = 1
   maybe?.next.value = 2
@@ -287,6 +287,43 @@ local function run(maybe)
 end
 
 run(nil)
+"#,
+    );
+}
+
+#[test]
+fn a_metamethod_gives_what_the_class_says_about_its_operator() {
+    expects(
+        r#"
+--- @class demo.V
+--- @field x number
+--- @operator unm: demo.V
+--- @operator add(demo.V): demo.V
+--- @operator len: integer
+--- @operator call(string): string
+local V = {}
+V.__index = V
+--- @param x number
+--- @return demo.V
+function V.new(x) return setmetatable({ x = x }, V) end
+function V:__unm() return V.new(-self.x) end
+--- @param other demo.V
+function V:__add(other) return self.x + other.x end -- expect: assign-type-mismatch
+V.__len = function() return 'x' end -- expect: assign-type-mismatch
+--- @param name string
+function V:__call(name) return self.x + #name end -- expect: assign-type-mismatch
+
+--- @class demo.Caller
+--- @overload fun(size: number): demo.V
+local Caller = setmetatable({}, { __call = function() return 1 end }) -- expect: assign-type-mismatch
+
+--- @class demo.Maker
+--- @operator call(string): fun(): string
+local Maker = {}
+Maker.__index = Maker
+--- @param name string
+function Maker:__call(name) return function() return name end end
+return { V, Caller, Maker }
 "#,
     );
 }

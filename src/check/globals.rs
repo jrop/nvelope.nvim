@@ -86,7 +86,7 @@ impl Described {
 }
 
 /// The names that `@intrinsic` can have, each of which the checker implements.
-const INTRINSICS: &[&str] = &["append", "append_all", "assert", "coroutine.create", "coroutine.resume", "coroutine.running", "coroutine.status", "coroutine.wrap", "coroutine.yield", "deep_copy", "deep_merge", "dofile", "getmetatable", "ipairs", "is_empty", "merge", "next", "pairs", "pcall", "rawset", "require", "select", "setmetatable", "shallow_copy", "sort", "string.byte", "string.find", "string.format", "string.gmatch", "string.match", "type", "unpack", "xpcall"];
+const INTRINSICS: &[&str] = &["append", "append_all", "assert", "coroutine.create", "coroutine.resume", "coroutine.running", "coroutine.status", "coroutine.wrap", "coroutine.yield", "deep_copy", "deep_merge", "dofile", "getmetatable", "ipairs", "is_empty", "merge", "next", "pairs", "pcall", "rawset", "require", "select", "setmetatable", "shallow_copy", "sort", "string.byte", "string.dump", "string.find", "string.format", "string.gmatch", "string.match", "type", "unpack", "validate", "xpcall"];
 
 /// What describes Lua and the hosts of a project.
 pub struct Standard {

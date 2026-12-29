@@ -155,7 +155,7 @@ Pending.__index = Pending
 -- only host globals, because a bundled module cannot be reached by `require`,
 -- so open jobs live in one global table keyed by id.
 --- @diagnostic disable-next-line: shared-name
-_G.__nvl_test_pending = _G.__nvl_test_pending or {}
+_G.__nvl_test_pending = _G.__nvl_test_pending or {} --- @type table<integer, nvl.test.Pending>
 
 --- Only the first result counts, because a second `done` must not change a
 --- value the host may already have read.
@@ -260,6 +260,9 @@ function Nvim:input(keys) return self:request('nvim_input', keys) end
 --- @return string[]
 function Nvim:screen()
   return self:run(function()
+    -- Neovim places a new float only on the redraw after the one that first draws it. With
+    -- a UI, the flush at the end of the first redraw does this, but the child has no UI.
+    vim.cmd 'redraw!'
     vim.cmd 'redraw!'
     local lines = {}
     for r = 1, vim.o.lines do

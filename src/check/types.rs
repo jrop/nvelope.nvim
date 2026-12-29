@@ -2,6 +2,7 @@
 //! which are told apart by where they were written.
 use super::Checker;
 use super::flow::Env;
+use super::place::Place;
 use crate::literal::Key;
 use crate::parser::NodeId;
 use crate::types::docs::{DocClass, DocField};
@@ -168,6 +169,8 @@ pub enum Ran {
 pub struct Function {
     pub params: Vec<Param>,
     pub vararg: Option<Type>,
+    /// Whether no comment says what its `...` holds.
+    pub has_untyped_rest: bool,
     /// How many of the last parameters come after `...`, as in `fun(...: T..., done: fun())`.
     /// It is None when the function has no `...`, or when its own source defines it.
     pub after_vararg: Option<usize>,
@@ -205,6 +208,8 @@ pub struct Function {
     pub waits: bool,
     /// The variable that always holds the function.
     pub name_of: Option<crate::parser::BindingId>,
+    /// What has no value yet when a trial runs the body.
+    pub lacks: Vec<Place>,
     /// The `self` of a table's `__call`.
     pub receiver: Option<Param>,
     /// What a true result says about an argument.
@@ -261,7 +266,7 @@ pub enum Kind {
     Lightuserdata,
     Literal(Key),
     /// A type parameter.
-    Var { name: String, bound: RefCell<Option<Type>>, variadic: Cell<bool> },
+    Var { name: String, bound: RefCell<Option<Type>>, variadic: Cell<bool>, limits: RefCell<Option<Limits>> },
     Array(Type),
     Map(Type, Type),
     Tuple(Pack),
@@ -284,6 +289,15 @@ pub enum Kind {
     Fn(Rc<RefCell<Function>>),
     /// `Readonly<T>`, before `T` is known.
     Readonly,
+}
+
+/// What a call has learned about one of its type parameters, until it solves it.
+#[derive(Clone, Default)]
+pub struct Limits {
+    /// The types of the values that go into it.
+    pub lower: Vec<Type>,
+    /// The types that take its values.
+    pub upper: Vec<Type>,
 }
 
 pub struct Data {
@@ -420,8 +434,23 @@ impl Type {
         }
     }
 
+    /// Whether it is a type parameter such as `K: keyof T`.
+    pub fn is_key(&self) -> bool {
+        self.is_var() && self.bound().is_some_and(|bound| matches!(bound.kind, Kind::Keyof(_)))
+    }
+
     pub fn is_variadic(&self) -> bool {
         matches!(&self.kind, Kind::Var { variadic, .. } if variadic.get())
+    }
+
+    /// Whether what it is depends on a type parameter that is not solved yet.
+    pub fn waits_for_solution(&self) -> bool {
+        matches!(self.kind, Kind::Keyof(_) | Kind::Access(..) | Kind::Mapped { .. })
+    }
+
+    /// Whether it is a type parameter that a call has still to solve.
+    pub fn is_unsolved(&self) -> bool {
+        matches!(&self.kind, Kind::Var { limits, .. } if limits.borrow().is_some())
     }
 
     pub fn bound(&self) -> Option<Type> {
@@ -478,6 +507,7 @@ impl Type {
 enum Identity {
     Array(u32),
     Map(u32, u32),
+    Access(u32, u32),
     Tuple(Vec<u32>, Option<u32>),
     Pack(Vec<u32>, Option<u32>),
     Class(u32, Vec<u32>),
@@ -542,7 +572,12 @@ impl Pool {
         let (thread, userdata) = (new(Kind::Thread), new(Kind::Userdata));
         let (lightuserdata, failure) = (new(Kind::Lightuserdata), new(Kind::Any));
         let (yes, no) = (new(Kind::Literal(Key::Boolean(true))), new(Kind::Literal(Key::Boolean(false))));
-        let this = new(Kind::Var { name: "self".into(), bound: RefCell::default(), variadic: Cell::new(false) });
+        let this = new(Kind::Var {
+            name: "self".into(),
+            bound: RefCell::default(),
+            variadic: Cell::new(false),
+            limits: RefCell::default(),
+        });
         let no_fields = new(Kind::Shape(Rc::default()));
         let text_members = vec![number.clone(), string.clone()];
         let text = new(Kind::Union(text_members));
@@ -625,6 +660,7 @@ impl Checker {
             name: name.to_string(),
             bound: RefCell::default(),
             variadic: Cell::new(variadic),
+            limits: RefCell::default(),
         })
     }
 
@@ -689,6 +725,11 @@ impl Checker {
             args.extend(items.iter().cloned());
         }
         self.intern(Identity::Class(decl.id, ids(&args)), || (Kind::Class(decl.clone(), args), None))
+    }
+
+    /// `T[K]`, which stays as it is until a call solves both.
+    pub fn access(&self, object: Type, key: Type) -> Type {
+        self.intern(Identity::Access(object.id, key.id), || (Kind::Access(object, key), None))
     }
 
     /// An alias that names itself, read only when something looks inside it.
@@ -1095,7 +1136,10 @@ impl Data {
                 *shape.meta.borrow_mut() = None;
                 *shape.call.borrow_mut() = None;
             }
-            Kind::Var { bound, .. } => *bound.borrow_mut() = None,
+            Kind::Var { bound, limits, .. } => {
+                *bound.borrow_mut() = None;
+                *limits.borrow_mut() = None;
+            }
             _ => {}
         }
     }

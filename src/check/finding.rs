@@ -2,10 +2,11 @@ use crate::parser::{Edit, Span};
 
 /// The codes about code that works but needs a cleanup. Every other finding is an error: the
 /// program may do the wrong thing, or the checker cannot tell.
-const WARNINGS: [&str; 17] = [
+const WARNINGS: [&str; 18] = [
     "access-invisible",
     "deprecated",
     "discard-returns",
+    "duplicate-type",
     "else-after-return",
     "explicit-any",
     "if-wraps-function-body",

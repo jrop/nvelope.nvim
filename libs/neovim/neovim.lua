@@ -1,7 +1,7 @@
 --- What the sources of Neovim do not say about its own library. A function
 --- with only tags such as `@runs_code` here gets its type from Neovim, and does
 --- not exist when Neovim does not have it.
---- @diagnostic disable: assign-type-mismatch, missing-return, unused-local, explicit-any -- no function here has a body
+--- @diagnostic disable: assign-type-mismatch, missing-return, unused-function, unused-local, explicit-any -- no function here has a body
 
 --- Neovim says `any`, but nothing is known about a decoded value until code tests it.
 --- @param str string
@@ -41,8 +41,10 @@ function vim.spairs(map) end
 --- Neovim does not say that `relative` is empty when the window does not float.
 --- `nvim_win_get_config` returns the first class before 0.12, and the second one since.
 --- @class vim.api.keyset.win_config
+--- @diagnostic disable-next-line: duplicate-type
 --- @field relative? ''|'cursor'|'editor'|'laststatus'|'mouse'|'tabline'|'win'
 --- @class vim.api.keyset.win_config_ret
+--- @diagnostic disable-next-line: duplicate-type
 --- @field relative ''|'cursor'|'editor'|'laststatus'|'mouse'|'tabline'|'win'
 
 package.loaded['luv'] = vim.uv
@@ -52,14 +54,86 @@ package.loaded['luv'] = vim.uv
 --- @class vim.go: vim.o
 
 --- These have the names of the options. A read gives a `vim.Option`, but a write takes the value
---- of the option, and one type cannot say both.
---- @alias vim.opt_accessor { [K in keyof vim.o]: any }
+--- of the option, or a table for an option that holds a list or a map.
+--- @class vim.opt_writer
+--- @operator newindex: { [K in keyof vim.o]: vim.o[K]|table }
+--- @alias vim.opt_accessor { [K in keyof vim.o]: vim.Option } & vim.opt_writer
 --- @type vim.opt_accessor
 vim.opt = nil
 --- @type vim.opt_accessor
 vim.opt_local = nil
 --- @type vim.opt_accessor
 vim.opt_global = nil
+--- @class vim.Option
+--- @operator add: vim.Option
+--- @operator sub: vim.Option
+--- @operator pow: vim.Option
+
+--- Neovim says `string` for the name and `any` for the value.
+--- @generic K: keyof vim.o
+--- @param name K
+--- @param opts vim.api.keyset.option
+--- @return vim.o[K]
+function vim.api.nvim_get_option_value(name, opts) end
+--- @generic K: keyof vim.o
+--- @param name K
+--- @param value vim.o[K]?
+--- @param opts vim.api.keyset.option
+function vim.api.nvim_set_option_value(name, value, opts) end
+
+--- Neovim says `any`, but these return what the function returns.
+--- @generic R
+--- @param buf integer
+--- @param fn fun(): R...
+--- @return R...
+function vim.api.nvim_buf_call(buf, fn) end
+--- @generic R
+--- @param win integer
+--- @param fn fun(): R...
+--- @return R...
+function vim.api.nvim_win_call(win, fn) end
+
+--- Neovim says `any`, but only the pattern says what a match gives.
+--- @param pattern vim.lpeg.Pattern|string|integer|boolean|table|function
+--- @param subject string
+--- @param init? integer
+--- @param ... unknown
+--- @return unknown ...
+function vim.lpeg.match(pattern, subject, init, ...) end
+--- @class vim.lpeg.Pattern
+--- @field match fun(self: vim.lpeg.Pattern, subject: string, init?: integer, ...: unknown): unknown...
+
+--- @intrinsic validate
+function vim.validate(...) end
+
+--- Neovim makes each field optional, but a new window needs more, by its kind. A variable of the
+--- type `vim.api.keyset.win_config` does not say its kind.
+--- @alias vim.new_window vim.new_window.Float|vim.new_window.AtText|vim.new_window.External|vim.new_window.Split
+--- @class vim.new_window.Float: vim.api.keyset.win_config
+--- @field relative 'cursor'|'editor'|'laststatus'|'mouse'|'tabline'|'win'
+--- @field width integer
+--- @field height integer
+--- @field row number
+--- @field col number
+--- @class vim.new_window.AtText: vim.api.keyset.win_config
+--- @field relative 'win'
+--- @field width integer
+--- @field height integer
+--- @field bufpos integer[]
+--- @class vim.new_window.External: vim.api.keyset.win_config
+--- @field external true
+--- @field width integer
+--- @field height integer
+--- @class vim.new_window.Split: vim.api.keyset.win_config
+--- @field relative? ''
+--- @field external? false
+
+--- @param buf integer
+--- @param enter boolean
+--- @param config vim.new_window
+--- @return integer
+--- @overload fun(buf: integer, enter: boolean, config: vim.api.keyset.win_config): integer
+function vim.api.nvim_open_win(buf, enter, config) end
 
 --- Vim script can call each function of `vim.api` too. A project declares the
 --- functions that Vim script or a plugin defines, as fields of this class.
@@ -107,9 +181,16 @@ function vim.tbl_extend(behavior, first, second, ...) end
 function vim.tbl_get(o, key) end
 --- @intrinsic is_empty
 function vim.tbl_isempty(...) end
+--- Neovim does not say that both lists hold the same.
 --- @intrinsic append_all
 --- @writes dst
-function vim.list_extend(dst, ...) end
+--- @generic T, L
+--- @param dst T[] & L
+--- @param src T[]
+--- @param start? integer
+--- @param finish? integer
+--- @return L
+function vim.list_extend(dst, src, start, finish) end
 
 --- @shares_name name
 function vim.api.nvim_create_augroup(name, ...) end
@@ -152,3 +233,30 @@ function vim.lsp.buf_request_sync(...) end
 function vim.uv.run(mode) end
 --- @runs_code
 function vim.wait(...) end
+
+--- Neovim says that `func` returns a `vim.async.Closable?`, but it ignores each result that
+--- it cannot close. An example is `await(2, vim.uv.fs_stat, path)` in its documentation.
+--- @class vim.async._core
+local core = {}
+--- @async
+--- @generic T, R
+--- @param func fun(callback: fun(...: R...)): any
+--- @return R...
+--- @overload async fun(argc: integer, func: (fun(...: T..., callback: fun(...: R...)): any), ...: T...): R...
+--- @overload async fun(task: vim.async.Task<R>): R...
+function core.await(func) end
+--- @async
+--- @generic T, R
+--- @param func fun(callback: fun(...: R...)): any
+--- @return_overload true, R...
+--- @return_overload false, unknown
+--- @overload async fun(argc: integer, func: (fun(...: T..., callback: fun(...: R...)): any), ...: T...): boolean, R...
+--- @overload async fun(task: vim.async.Task<R>): boolean, R...
+function core.pawait(func) end
+--- @class vim.async
+local async = {}
+--- @generic T, R
+--- @param argc integer
+--- @param func fun(...: T..., callback: fun(...: R...)): any
+--- @return async fun(...: T...): R...
+function async.wrap(argc, func) end

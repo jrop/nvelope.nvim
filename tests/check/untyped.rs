@@ -450,3 +450,35 @@ end
 "#,
     );
 }
+
+#[test]
+fn gives_the_rest_of_a_local_function_what_its_calls_pass() {
+    expects(
+        r#"
+--- @param a string
+--- @param b string
+local function join(a, b) return a:upper() .. b:upper() end
+
+local short = function(...) return join('a', ...) end -- expect: param-type-mismatch
+print(short())
+local function good(...) return join('a', ...) end
+print(good 'b', good('c'))
+local function wrong(first, ...) return first .. join(...) end -- expect: param-type-mismatch
+print(wrong('a', 'b', 2))
+
+local function count(...)
+  local total = select('#', ...)
+  for _, value in ipairs { ... } do total = total + #value end
+  return total
+end
+print(count(), count('a', 'b'))
+
+--- @param ... any -- expect: explicit-any
+local function trusted(...) return join('a', ...) end
+print(trusted())
+
+local kept = function(...) return join('a', ...) end
+return { kept = kept }
+"#,
+    );
+}

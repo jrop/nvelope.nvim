@@ -1,15 +1,15 @@
 //! Calls: which signature fits, what a call gives, and what it may change.
-use super::{Call, Calls, Coroutine, Effects};
+use super::{Call, Calls, Coroutine, Effects, Fit};
 use crate::check::Checker;
 use crate::check::lua_format::{self, Value};
 use crate::check::lua_pattern::{self, Capture};
 use crate::check::place::{Place, Step};
 use crate::check::program::File;
-use crate::check::relate::{Solver, Subst};
+use crate::check::relate::Subst;
 use crate::check::state::{Change, Dead, State};
-use crate::check::types::{BodyKey, Function, Kind as TypeKind, Pack, Type};
+use crate::check::types::{BodyKey, ClassDecl, Function, Kind as TypeKind, Pack, Type};
 use crate::literal::Key;
-use crate::parser::{BindingId, Kind, NodeId, Op, Tree};
+use crate::parser::{BindingId, Kind, Next, NodeId, Op, Tree, Visit};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -29,6 +29,13 @@ pub(super) struct Arguments {
     pub rest: Option<Type>,
     /// How many arguments the call has for certain.
     pub certain: usize,
+}
+
+/// How many type parameters and fits wait for a solution when a call starts.
+#[derive(Clone, Copy)]
+struct Start {
+    vars: usize,
+    fits: usize,
 }
 
 /// Where a call is, and what it calls.
@@ -183,13 +190,23 @@ impl Checker {
 
     /// Forgets what a call may have changed. Without a callee, nothing describes the code that
     /// runs.
-    pub(super) fn after_call(&self, callee: Option<&Type>, arguments: &[Type]) {
+    pub(super) fn after_call(&self, callee: Option<&Type>, arguments: &[Argument]) {
         let (file, frame) = (self.current(), self.frame());
         let before = frame.calls.list.borrow().len();
         let mut callees = vec![callee.cloned().unwrap_or_else(|| self.any())];
         let mut calls = Vec::new();
         calls.extend(callee.map(|callee| Call { callee: callee.clone(), callback: None }));
-        for (i, t) in arguments.iter().enumerate().filter(|(_, t)| t.body().is_some()) {
+        let types = self.types_of(arguments);
+        // The code of a call, such as `extend(Child, Parent)`, can give the table of a class more.
+        let writes = |function: &Function| {
+            !function.is_library || function.facts.as_ref().is_some_and(|facts| !facts.writes.is_empty())
+        };
+        if callee.is_none_or(|callee| callee.function().is_none_or(|function| writes(&function))) {
+            for class in arguments.iter().filter_map(|argument| self.class_table(argument.node)) {
+                self.find_next_in(&class, Some(self.any()));
+            }
+        }
+        for (i, t) in types.iter().enumerate().filter(|(_, t)| t.body().is_some()) {
             callees.push(t.clone());
             calls.extend(callee.map(|callee| Call { callee: callee.clone(), callback: Some((t.clone(), i)) }));
         }
@@ -222,12 +239,19 @@ impl Checker {
             let mut known = state.changes().take_while(|change| !matches!(change, Change::AllWritten));
             known.any(|change| matches!(change, Change::Holds(place, _) if places.step(*place).is_some()))
         };
-        if !has_fields && captured.is_empty() {
+        let is_open = |t: &Type| self.members(t).iter().any(|member| member.open_shape().is_some());
+        let open = arguments.iter().zip(&types).filter(|(_, t)| is_open(t));
+        let open: Vec<Place> = open.filter_map(|(argument, _)| self.place(argument.node)).collect();
+        if !has_fields && captured.is_empty() && open.is_empty() {
             return;
         }
         let (mut total, mut seen) = (Effects::default(), HashSet::new());
         for callee in &callees {
             self.effects_of(callee, &mut seen, &mut total);
+        }
+        // Any table that it gets can be the one that it writes with a computed key.
+        for t in total.tables.values() {
+            open.iter().for_each(|table| self.add_change(Change::WrittenIn(*table, t.clone())));
         }
         total.unknown = total.unknown || self.any_suspends(before);
         if has_fields {
@@ -256,7 +280,7 @@ impl Checker {
             effects.tables.iter().for_each(|(table, t)| self.add_change(Change::WrittenIn(*table, t.clone())));
         }
         if effects.shrinks {
-            self.add_change(Change::Removed(None));
+            self.add_change(Change::Removed);
         }
     }
 }
@@ -368,12 +392,11 @@ impl Checker {
         out
     }
 
-    fn solver(&self, function: &Function) -> Option<Solver> {
-        let vars = || function.tparams.iter().cloned().collect();
-        (!function.tparams.is_empty()).then(|| Solver { vars: vars(), ..Solver::default() })
+    fn accepts(&self, function: &Function, arguments: &Arguments) -> bool {
+        self.ask(|| self.accepts_with(function, arguments, &self.unsolved_copies(&function.tparams)))
     }
 
-    fn accepts(&self, function: &Function, arguments: &Arguments) -> bool {
+    fn accepts_with(&self, function: &Function, arguments: &Arguments, vars: &Subst) -> bool {
         let list = &arguments.list;
         if list.len() > function.params.len() && function.vararg.is_none() {
             return false;
@@ -381,9 +404,8 @@ impl Checker {
         let file = self.current();
         let tree = file.tree();
         let basic = self.basic();
-        let mut solver = self.solver(function);
-        function.params.iter().enumerate().all(|(i, param)| {
-            let mut want = self.optional_if(param.ty.clone().unwrap_or_else(|| self.any()), param.optional);
+        (0..function.params.len()).all(|i| {
+            let mut want = self.subst(&self.taken_type(function, i), vars);
             if want.is_template() {
                 want = basic.string.clone();
             }
@@ -396,15 +418,13 @@ impl Checker {
                 None if matches!(tree.kind(literal), Kind::Table { .. }) => basic.table.clone(),
                 None => basic.function.clone(),
             };
-            if let Some(solver) = &mut solver {
-                self.infer(solver, &want, &got);
-                want = self.subst(&want, &self.solve(solver));
-            }
+            let fits = self.constrain(&got, &want);
+            want = self.so_far(&want);
             if self.has_vars(&want) {
                 if !want.is_var() && !got.is_any() && !self.overlap(&got, &want) {
                     return false;
                 }
-            } else if !self.is_sub(&got, &want) {
+            } else if !fits {
                 let is_table = got.is_plain_table() && self.is_sub(&basic.table, &self.non_nil(&want));
                 if !is_table {
                     return false;
@@ -423,19 +443,23 @@ impl Checker {
     }
 
     /// The signature of `callee` that the arguments fit.
-    fn choose(&self, callee: &Type, arguments: &mut Arguments) -> Type {
+    fn choose(&self, callee: &Type, arguments: &Arguments) -> Type {
         let function = callee.function().expect("only a function is called").clone();
         if function.overloads.is_empty() {
             return callee.clone();
         }
         let file = self.current();
         let tree = file.tree();
-        // `names or {}` has to have a type before it can say which overload fits.
+        // `names or {}` has to have a type before it can say which overload fits. Its place then
+        // says more about the table, so the call reads it again.
+        let (mut arguments, state) = (arguments.clone(), self.copy_state());
         for argument in arguments.list.iter_mut().filter(|argument| argument.ty.is_none()) {
             if matches!(tree.kind(tree.strip(argument.node)), Kind::Binary { .. }) {
-                argument.ty = Some(self.expr(argument.node, None));
+                argument.ty = Some(self.quietly(|| self.expr(argument.node, None)));
             }
         }
+        self.swap_state(state);
+        let arguments = &arguments;
         let overloads: Vec<(&Type, Function)> = function
             .overloads
             .iter()
@@ -483,121 +507,130 @@ impl Checker {
         if is_number || rets.any(holds) { self.widen(&t) } else { t }
     }
 
-    /// What each type parameter stands for in a call.
-    fn solve_call(&self, solver: &Solver, function: &Function, want: Option<&Type>) -> Subst {
-        let mut map = self.solve(solver);
-        // Only what the arguments leave open comes from the place of the result.
-        if let (Some(want), Some(mut from_result)) = (want, self.solver(function)) {
-            for pack in function.rets.iter().flat_map(|rets| rets.iter()) {
-                if let Some(first) = pack.items.first() {
-                    self.infer(&mut from_result, first, want);
-                }
-            }
-            for (var, t) in self.solve(&from_result) {
-                map.entry(var).or_insert(t);
-            }
-        }
-        for var in &solver.vars {
-            let bound = var.bound();
-            let solved = match (map.remove(var), bound) {
-                (None, _) if var.is_variadic() => self.pack(Pack::open(self.unknown())),
-                (None, bound) => bound.unwrap_or_else(|| self.unknown()),
-                // The argument that breaks the bound is what gets reported.
-                (Some(solved), Some(bound)) if !self.is_sub(&solved, &bound) => {
-                    let rest = self.non_nil(&solved);
-                    if self.is_sub(&rest, &bound) { self.widen(&rest) } else { bound }
-                }
-                (Some(solved), _) if var.is_variadic() => solved,
-                (Some(solved), _) => self.settle(var, solved, function),
-            };
-            map.insert(var.clone(), solved);
-        }
-        map
+    fn start_call(&self) -> Start {
+        Start { vars: self.unsolved_count(), fits: self.flow.unsolved_fits.borrow().len() }
     }
 
-    fn infer_argument(&self, solver: &mut Solver, want: &Type, t: &Type) {
-        let TypeKind::Template(inner) = &want.kind else { return self.infer(solver, want, t) };
+    /// What each type parameter of a call stands for. `vars` holds the ones that it solves, and
+    /// `want` is what the place of the result takes.
+    fn solve_call(&self, start: Start, vars: &Subst, function: &Function, want: Option<&Type>) -> Subst {
+        if let Some(want) = want {
+            for first in function.rets.iter().flat_map(|rets| rets.iter()).filter_map(|pack| pack.items.first()) {
+                self.constrain(&self.subst(first, vars), want);
+            }
+        }
+        let mut solved = self.solve(start.vars);
+        let only_reads = function.is_library && function.facts.as_ref().is_none_or(|facts| facts.writes.is_empty());
+        for var in &function.tparams {
+            let own = &vars[var];
+            let bound = var.bound().map(|bound| self.subst(&self.subst(&bound, vars), &solved));
+            let bound = bound.map(|bound| if only_reads { self.readonly(&bound) } else { bound });
+            let t = match (solved[own].clone(), bound) {
+                (t, _) if var.is_variadic() => t,
+                // The argument that breaks the bound is what gets reported.
+                (t, Some(bound)) if !self.is_sub(&t, &bound) => {
+                    let rest = self.non_nil(&t);
+                    if self.is_sub(&rest, &bound) { self.widen(&rest) } else { bound }
+                }
+                (t, _) => self.settle(var, t, function),
+            };
+            solved.insert(own.clone(), t);
+        }
+        let waiting = self.flow.unsolved_fits.borrow_mut().split_off(start.fits);
+        for Fit { node, got, want, code } in waiting {
+            self.fit(node, &self.subst(&got, &solved), &self.subst(&want, &solved), code, None);
+        }
+        solved
+    }
+
+    fn learn_argument(&self, want: &Type, t: &Type) {
+        let TypeKind::Template(inner) = &want.kind else {
+            self.constrain(t, want);
+            return;
+        };
         let class = t.string_literal().and_then(|name| self.declared(&String::from_utf8_lossy(name), Vec::new()));
         if let Some(class) = class {
-            self.infer(solver, inner, &class);
+            self.constrain(&class, inner);
         }
     }
 
     /// Checks the arguments of a call against a signature, and gives what the call returns.
-    fn apply(&self, callee: &Type, arguments: &mut [Argument], want: Option<&Type>) -> Rc<Vec<Pack>> {
+    fn apply(&self, node: NodeId, callee: &Type, arguments: &mut [Argument], want: Option<&Type>) -> Rc<Vec<Pack>> {
         let file = self.current();
         let tree = file.tree();
         let function = callee.function().expect("only a function is called").clone();
         let count = function.params.len();
-        let mut solver = self.solver(&function);
-        let several = function.vararg.clone().filter(|vararg| {
-            vararg.is_variadic() && solver.as_ref().is_some_and(|solver| solver.vars.contains(vararg))
-        });
+        let start = self.start_call();
+        let vars = self.unsolved_copies(&function.tparams);
+        let several = function.vararg.as_ref().and_then(|vararg| vars.get(vararg)).filter(|var| var.is_variadic());
+        // The type parameter of a call around this one, such as that of `done` in
+        // `await(function(done) done(err, result) end)`.
+        let outer = function.vararg.as_ref().filter(|vararg| vararg.is_variadic() && vararg.is_unsolved());
         let wanted = |i: usize| match function.params.get(i) {
-            Some(param) => Some(self.optional_if(param.ty.clone().unwrap_or_else(|| self.any()), param.optional)),
-            None => function.vararg.clone().filter(|_| several.is_none()),
+            Some(_) => Some(self.taken_type(&function, i)),
+            None => function.vararg.clone().filter(|_| several.is_none() && outer.is_none()),
         };
-        let mut wants: Vec<Option<Type>> = (0..arguments.len()).map(wanted).collect();
-        if let Some(solver) = &mut solver {
-            for (argument, want) in arguments.iter().zip(&wants) {
-                if let (Some(t), Some(want)) = (&argument.ty, want) {
-                    self.infer_argument(solver, want, t);
-                }
-            }
-            if let Some(vararg) = several.as_ref().filter(|vararg| !solver.found.contains_key(vararg)) {
-                let given = arguments.iter().skip(count).map(|argument| {
-                    argument.ty.as_ref().map_or_else(|| self.any(), |t| self.widen(t))
-                });
-                let given = Pack::of(given.collect());
-                self.infer_pack(solver, &Pack::of(vec![vararg.clone()]), &given, 0);
+        let mut wants: Vec<Option<Type>> =
+            (0..arguments.len()).map(|i| wanted(i).map(|want| self.subst(&want, &vars))).collect();
+        for (argument, want) in arguments.iter().zip(&wants).filter(|_| !vars.is_empty()) {
+            if let (Some(t), Some(want)) = (&argument.ty, want) {
+                self.learn_argument(want, t);
             }
         }
-        let mut is_built = vec![false; arguments.len()];
         // The other arguments say what a function's parameters are, as in
         // `vim.tbl_map(function(name) ... end, { 'a', 'b' })`.
-        for reads_functions in [false, true] {
-            for (i, argument) in arguments.iter_mut().enumerate() {
-                if argument.ty.is_none() && (reads_functions || !is_function(tree, argument.node)) {
-                    let (t, built) = self.read_argument(argument.node, wants[i].as_ref(), solver.as_ref());
-                    if let (Some(solver), Some(want)) = (&mut solver, &wants[i]) {
-                        self.infer_argument(solver, want, &t);
-                    }
-                    (argument.ty, is_built[i]) = (Some(t), built);
-                }
+        let read = |arguments: &mut [Argument], i: usize| {
+            let t = self.expr(arguments[i].node, wants[i].as_ref());
+            if let Some(want) = wants[i].as_ref().filter(|_| !vars.is_empty()) {
+                self.learn_argument(want, &t);
             }
+            arguments[i].ty = Some(t);
+        };
+        // The values for `...: A...` say it for `fun(...: A...)`.
+        let is_told = |i: &usize| *i < count && is_function(tree, arguments[*i].node);
+        let waiting = (0..arguments.len()).filter(|i| arguments[*i].ty.is_none());
+        let (told, first): (Vec<usize>, Vec<usize>) = waiting.partition(is_told);
+        first.into_iter().for_each(|i| read(arguments, i));
+        let others = |arguments: &[Argument]| -> Vec<Type> {
+            arguments.iter().skip(count).map(|argument| self.type_of(argument)).collect()
+        };
+        if let Some(several) = several {
+            let given = others(arguments).iter().map(|t| self.widen(t)).collect();
+            self.constrain(&self.pack(Pack::of(given)), several);
         }
-        let mut map = solver.map(|solver| self.solve_call(&solver, &function, want)).unwrap_or_default();
-        if let Some(TypeKind::Pack(extra)) = several.and_then(|vararg| map.get(&vararg)).map(|t| &t.kind) {
+        told.into_iter().for_each(|i| read(arguments, i));
+        if let Some(outer) = outer {
+            self.fit(node, &self.pack(Pack::of(others(arguments))), outer, "param-type-mismatch", None);
+        }
+        let map = self.solve_call(start, &vars, &function, want);
+        for argument in arguments.iter_mut() {
+            argument.ty = argument.ty.as_ref().map(|t| self.subst(t, &map));
+        }
+        if let Some(TypeKind::Pack(extra)) = several.and_then(|vararg| map.get(vararg)).map(|t| &t.kind) {
             for (i, want) in wants.iter_mut().enumerate().skip(count) {
                 *want = extra.items.get(i - count).or(extra.rest.as_ref()).cloned();
+            }
+            if count + extra.items.len() > arguments.len() {
+                let want = self.pack(extra.clone());
+                self.fit(node, &self.pack(Pack::of(others(arguments))), &want, "param-type-mismatch", None);
             }
         }
         let operation = function.facts.as_ref().and_then(|facts| facts.operation.as_deref());
         for (i, argument) in arguments.iter().enumerate() {
-            // A table that is still being filled takes any item.
-            let list = arguments[0].ty.as_ref();
-            let is_filled = operation == Some("append") && list.is_some_and(|list| list.open_shape().is_some());
-            let Some(want) = wants[i].as_ref().filter(|want| !want.is_template() && !is_built[i] && !is_filled) else {
-                continue;
-            };
+            let Some(want) = wants[i].as_ref().filter(|want| !want.is_template()) else { continue };
             let want = self.subst(want, &map);
             let got = argument.ty.clone().unwrap_or_else(|| self.any());
-            // What the function does with the table says whether it takes a read-only one.
-            // Without a body, only its type can say so.
-            let given = self.writable(&got);
-            let fits = self.fit(argument.node, &given, &want, "param-type-mismatch", Some((callee, i)));
-            let is_unseen = function.body.is_none() && !function.is_library;
-            if fits && is_unseen && !self.is_sub(&self.readonly(&got), &want) {
-                self.change(argument);
-            }
-            // Lua's and Neovim's own functions only read such a table.
-            if !function.is_library {
-                self.fill(&got, &want);
-            }
+            self.fit(argument.node, &got, &want, "param-type-mismatch", Some((callee, i)));
         }
         let rets = self.returns(callee);
-        if map.is_empty() {
+        if vars.is_empty() {
             return rets;
+        }
+        let mut map: Subst = vars.iter().map(|(var, own)| (var.clone(), map[own].clone())).collect();
+        if !self.takes_keys(callee, &map) {
+            self.report(node, "param-type-mismatch", || {
+                "the function writes a value that does not fit each field that the key can name".into()
+            });
         }
         // What these return is a new table, so it is no longer read-only. Only a deep copy has
         // new tables inside it too.
@@ -609,35 +642,62 @@ impl Checker {
         Rc::new(rets.iter().map(|pack| self.subst_pack(pack, &map)).collect())
     }
 
-    /// The type of an argument that waited for its parameter's type, and whether that type
-    /// already checked it.
-    fn read_argument(&self, node: NodeId, want: Option<&Type>, solver: Option<&Solver>) -> (Type, bool) {
+    /// Checks the constructor in `setmetatable(table, class)`, and gives the type of the object
+    /// and the required fields that it lacks. For a class `Box<T>` it is what
+    /// `fun<T>(value: T): Box<T>` returns, with a parameter for each field in the constructor.
+    pub(super) fn made_object(&self, table: NodeId, class: &Type, want: Option<&Type>) -> (Type, Vec<Key>) {
+        let params = match &class.kind {
+            // Only the class itself has its own type parameters as arguments.
+            TypeKind::Class(decl, args) if *args == decl.params => decl.params.clone(),
+            _ => Vec::new(),
+        };
+        let start = self.start_call();
+        let vars = self.unsolved_copies(&params);
+        let object = self.subst(class, &vars);
+        let missing = self.build_partly(table, &object, self.index_of_meta(class).as_ref());
+        let rets = Some(Rc::new(vec![Pack::of(vec![class.clone()])]));
+        let function = Function { tparams: params, rets, ..Function::default() };
+        // What nothing says stays the type parameter of the class, as in its own code.
+        let solved = self.solve_call(start, &vars, &function, want.or(Some(class)));
+        (self.subst(&object, &solved), missing)
+    }
+
+    /// What the place of a value takes, as far as its type is known. A table says itself what
+    /// the type parameters in it are, so they stay as they are there.
+    pub(super) fn wanted_at(&self, node: NodeId, want: &Type) -> Option<Type> {
+        if !self.is_open(want) {
+            return Some(want.clone());
+        }
         let file = self.current();
         let tree = file.tree();
-        let target = want.map(|want| {
-            let Some(solver) = solver else { return want.clone() };
-            let mut solved = self.solve(solver);
-            if is_function(tree, node) {
-                // The function can take any number of values that nothing describes yet.
-                for var in solver.vars.iter().filter(|var| var.is_variadic()) {
-                    solved.entry(var.clone()).or_insert_with(|| self.pack(Pack::open(self.unknown())));
-                }
-            }
-            self.subst(want, &solved)
+        // Such a type parameter stands for the whole table.
+        let is_whole = |want: &Type| {
+            self.members(want).iter().any(|member| match &member.kind {
+                TypeKind::Intersection(parts) => parts.iter().any(Type::is_unsolved),
+                _ => member.is_unsolved(),
+            })
+        };
+        let is_table = matches!(tree.kind(node), Kind::Table { .. });
+        if is_table && !is_whole(want) {
+            return Some(want.clone());
+        }
+        let want = self.so_far(want);
+        let is_kept = is_function(tree, node) || !if is_table { is_whole(&want) } else { self.is_open(&want) };
+        is_kept.then_some(want)
+    }
+
+    /// Reads the body of a function, for what it says about the type parameters that the calls
+    /// around it have still to solve.
+    pub(super) fn learn_from_body(&self, t: &Type) {
+        let waits = t.function().and_then(|function| {
+            let can_run = function.body.is_some() && function.ran.is_none() && !function.is_running.get();
+            can_run.then_some(function.waits)
         });
-        let is_open = target.as_ref().is_some_and(|target| self.has_vars(target));
-        let literal = tree.strip(node);
-        let kind = tree.kind(literal);
-        if !matches!(kind, Kind::Table { .. }) {
-            let is_operator = matches!(kind, Kind::Binary { .. });
-            return (self.expr(node, target.as_ref().filter(|_| !(is_open && is_operator))), false);
+        if let Some(waits) = waits {
+            let was_learning = self.flow.is_learning.replace(true);
+            self.run_body(t, !waits);
+            self.flow.is_learning.set(was_learning);
         }
-        if is_open {
-            return (self.make_shape(literal), false);
-        }
-        let got = self.expr(node, target.as_ref());
-        let is_built = target.is_some_and(|target| self.is_sub(&got, &target));
-        (got, is_built)
     }
 
     fn check_count(&self, site: Site, function: &Function, arguments: &Arguments) {
@@ -687,7 +747,7 @@ impl Checker {
         let callee_node = *left;
         let operation = self.operation_of(callee_node);
         if let Some(operation) = operation {
-            let result = self.special_call(&operation, node, &list.items);
+            let result = self.special_call(&operation, node, &list.items, want);
             file.learned.operations.borrow_mut().insert(node, operation);
             if let Some(result) = result {
                 self.expr(callee_node, None); // Hover shows the function too.
@@ -773,15 +833,20 @@ impl Checker {
 
     pub(super) fn invoke(&self, site: Site, callee: &Type, arguments: Arguments, want: Option<&Type>) -> Vec<Pack> {
         let frame = self.frame();
-        let param = self.place(site.callee).and_then(|place| frame.params.get(place));
-        if let Some((_, index)) = param.filter(|(given, _)| Rc::ptr_eq(given, &frame.given)) {
+        let param = self.place(site.callee).and_then(|place| frame.params.borrow().get(&place).copied());
+        if let Some(index) = param {
             frame.calls.params.borrow_mut().insert(index);
         }
         let mut arguments = arguments;
         let options = self.members(callee);
         let mut results: Vec<Pack> = Vec::new();
         for option in &options {
-            let Some(base) = self.call_of(option) else {
+            let defines_call = |class: &Rc<ClassDecl>| {
+                !self.has_table(class)
+                    || self.class_called(class).is_some()
+                    || self.finds(option, &Key::String("__call".into()))
+            };
+            let Some(base) = self.call_of(option).filter(|_| option.class().is_none_or(defines_call)) else {
                 let is_open = matches!(
                     option.kind,
                     TypeKind::Any | TypeKind::Function | TypeKind::Never | TypeKind::Table
@@ -795,10 +860,10 @@ impl Checker {
                     argument.ty = Some(self.expr(argument.node, Some(&self.any())));
                 }
                 results.push(Pack::open(self.any()));
-                self.after_call(None, &self.types_of(&arguments.list));
+                self.after_call(None, &arguments.list);
                 continue;
             };
-            let chosen = self.choose(&base, &mut arguments);
+            let chosen = self.choose(&base, &arguments);
             if chosen != base {
                 let (is_library, facts) = {
                     let base = base.function().expect("only a function is called");
@@ -809,13 +874,21 @@ impl Checker {
             }
             let function = chosen.function().expect("only a function is called").clone();
             if function.name_of.is_some() && self.trial().is_none() {
-                self.pass(&function, &arguments.list);
+                self.pass(&function, &arguments);
             }
             self.check_count(site, &function, &arguments);
             let facts = function.facts.clone().unwrap_or_default();
             self.check_shared_name(facts.shares_name, &arguments.list);
             let mut given = arguments.list.clone();
-            let found = self.apply(&chosen, &mut given, want);
+            if let Some(rest) = arguments.rest.as_ref().filter(|rest| !rest.is_any()) {
+                // In `f(...)`, each other parameter gets a value or nil.
+                let other = Argument { node: site.node, ty: Some(self.optional(rest)) };
+                given.resize(given.len().max(function.params.len()), other);
+            }
+            let found = self.apply(site.node, &chosen, &mut given, want);
+            self.check_runs_after(site.node, &chosen, &given);
+            self.check_dumped(&chosen, facts.operation.as_deref(), &given);
+            given.truncate(arguments.list.len());
             let types = self.types_of(&given);
             let merged = match facts.operation.as_deref().filter(|_| arguments.rest.is_none()) {
                 Some("merge") => self.merged(site.node, &types, false),
@@ -828,14 +901,16 @@ impl Checker {
                 None => results.extend(found.iter().cloned()),
             }
             // An overload says only the types. The definition's body says the rest.
-            self.after_call(Some(if base.body().is_some() { &base } else { &chosen }), &types);
+            self.after_call(Some(if base.body().is_some() { &base } else { &chosen }), &given);
             self.write_argument(&function, &facts, &given);
             if let (Some("sort"), [list]) = (facts.operation.as_deref(), &given[..])
                 && let Some(item) = self.item_type(&self.type_of(list))
             {
                 self.check_order(list.node, list.node, &item, &item);
             }
-            self.receive(&chosen, &given);
+            if let (Some("validate"), [_, value, kind, others @ ..]) = (facts.operation.as_deref(), &given[..]) {
+                self.check_validated(value, kind, others.first());
+            }
             if facts.operation.as_deref() == Some("string.format") {
                 let certain = arguments.certain + usize::from(site.is_method);
                 self.check_format(site.node, &given, arguments.rest.is_some(), certain);
@@ -852,13 +927,21 @@ impl Checker {
     }
 
     /// Records what a call gives the untyped parameters of a local function.
-    fn pass(&self, function: &Function, arguments: &[Argument]) {
+    fn pass(&self, function: &Function, arguments: &Arguments) {
         let body = function.body.as_ref().expect("a local function has a body");
         for (i, _) in function.params.iter().enumerate().filter(|(_, param)| param.ty.is_none()) {
-            let t = arguments.get(i).map_or_else(|| self.nil(), |argument| self.type_of(argument));
+            let t = arguments.list.get(i).map_or_else(|| self.nil(), |argument| self.type_of(argument));
             let known = body.file.learned.passed.borrow().get(&body.node).and_then(|passed| passed.get(&i).cloned());
             let t = known.map_or_else(|| t.clone(), |known| self.either(&known, &t));
             body.file.learned.passed.borrow_mut().entry(body.node).or_default().insert(i, t);
+        }
+        if function.has_untyped_rest {
+            let items = arguments.list.iter().skip(function.params.len()).map(|argument| self.type_of(argument));
+            let given = Pack { items: items.collect(), rest: arguments.rest.clone() };
+            let mut rests = body.file.learned.passed_rest.borrow_mut();
+            let known = rests.entry(body.node).or_default();
+            known.push(given);
+            *known = self.tidy(std::mem::take(known));
         }
     }
 
@@ -872,6 +955,61 @@ impl Checker {
 
     /// Reports a fixed name that every vendored copy of the file gives to the same thing. An
     /// empty name makes a new thing at each call.
+    /// Reports the variables that a function loses because the callee gives it to `string.dump`.
+    fn check_dumped(&self, callee: &Type, operation: Option<&str>, arguments: &[Argument]) {
+        for (i, argument) in arguments.iter().enumerate() {
+            let place = self.place(argument.node);
+            let param = place.filter(|place| self.frame().params.borrow().contains_key(place));
+            let body = argument.ty.as_ref().and_then(Type::body);
+            if param.is_none() && body.is_none() {
+                continue;
+            }
+            let dumped = match operation {
+                Some("string.dump") if i == 0 => {
+                    let file = self.current();
+                    Some((self.below_root(&file.path).to_string(), file.tree().span(argument.node).line))
+                }
+                Some(_) => None,
+                None => self.param_place(callee, i).and_then(|param| {
+                    self.calls_of(callee)?.dumped.borrow().get(&param).cloned()
+                }),
+            };
+            let Some(dumped) = dumped else { continue };
+            if let Some(body) = body.filter(|body| Rc::ptr_eq(&body.file, &self.current())) {
+                self.report_captured(body.node, &dumped);
+            }
+            if let Some(param) = param {
+                self.frame().calls.dumped.borrow_mut().insert(param, dumped);
+            }
+        }
+    }
+
+    fn report_captured(&self, body: NodeId, (path, line): &(String, u32)) {
+        let file = self.current();
+        let (tree, names) = (file.tree(), &file.source.names);
+        let own = tree.span(body);
+        let mut seen = HashSet::new();
+        tree.visit(body, |visit, node, _| {
+            let Some(binding) = names.binding_of(node).filter(|_| visit == Visit::Enter) else { return Next::Go };
+            let variable = names.variable(binding);
+            // The implicit `self` belongs to the function that has it.
+            let declared = variable.declaration.or_else(|| {
+                names.self_of.iter().find(|(_, this)| **this == binding).map(|(function, _)| *function)
+            });
+            let is_own = declared.is_none_or(|node| (own.start..own.end).contains(&tree.span(node).start));
+            if !is_own && seen.insert(binding) {
+                self.report(node, "lost-variable", || {
+                    let name = String::from_utf8_lossy(&variable.name);
+                    format!(
+                        "`{name}` is nil when the function runs, because `string.dump` at {path}:{line} \
+                         keeps no variable from outside; pass it as an argument"
+                    )
+                });
+            }
+            Next::Go
+        });
+    }
+
     fn check_shared_name(&self, position: Option<usize>, arguments: &[Argument]) {
         let Some(name) = position.and_then(|position| arguments.get(position)) else { return };
         let is_fixed = name.ty.as_ref().and_then(Type::string_literal).is_some_and(|name| !name.is_empty());

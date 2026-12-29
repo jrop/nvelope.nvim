@@ -151,3 +151,58 @@ fn names_the_part_of_a_union_that_lua_cannot_index() {
     let found = check(&project(&[("lua/demo/types.lua", TYPES), ("lua/demo/init.lua", source)]).0);
     assert_eq!(found[0].message, "`node` may be `false`, which has no field `name`");
 }
+
+#[test]
+fn a_write_to_a_union_has_to_fit_each_table_that_it_can_be() {
+    expects(
+        r#"
+--- @alias demo.Item { kind: 'file', path: string, size?: integer }|{ kind: 'link', url: string, size?: integer }
+
+local item = { kind = 'file', path = 'a.txt' } --- @type demo.Item
+item.kind = 'link' -- expect: assign-type-mismatch
+item.size = 1
+if item.kind == 'link' then print(item.url:upper()) end
+item = { kind = 'link', url = 'b' }
+if item.kind == 'link' then
+  item.kind = 'link'
+  item.url = 'c'
+end
+
+--- @param pair { value: string }|{ value: integer }|{ other: string }
+--- @param text string
+local function set(pair, text)
+  pair.value = text -- expect: assign-type-mismatch
+  pair.other = text
+end
+set({ value = 1 }, 'a')
+"#,
+    );
+}
+
+#[test]
+fn a_value_fits_each_field_that_its_key_can_name() {
+    expects(
+        r#"
+--- @param size { width: string, height: integer }
+--- @param key 'width'|'height'
+local function set(size, key) size[key] = 5 end -- expect: assign-type-mismatch
+local size = { width = 'auto', height = 1 } --- @type { width: string, height: integer }
+set(size, 'width')
+print(size.width:upper())
+"#,
+    );
+}
+
+#[test]
+fn an_extra_field_fits_the_alternative_that_names_it() {
+    expects(
+        r#"
+--- @param value { name: string }|{ size: integer }
+local function show(value)
+  if value.name then print(value.name:upper()) end
+end
+local value = { size = 1, name = 5 }
+show(value) -- expect: param-type-mismatch
+"#,
+    );
+}

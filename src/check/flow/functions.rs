@@ -1,10 +1,10 @@
 //! Functions: what each one is, what running its body shows, and what it returns.
-use super::{Block, Calls, Effects, Env, Frame, GivenTo, Params};
+use super::{Block, Calls, Effects, Env, Frame};
 use crate::check::Checker;
 use crate::check::globals::is_intrinsic;
 use crate::check::place::Place;
-use crate::check::state::{Change, Dead, Group, State};
-use crate::check::types::{Function, Pack, Ran, Type, Vars};
+use crate::check::state::{Change, Group, State};
+use crate::check::types::{Body, Function, Pack, Ran, Type, Vars};
 use crate::parser::{BindingId, Kind, NodeId, Tree};
 use crate::types::docs::Doc;
 use std::cell::{Cell, RefCell};
@@ -76,9 +76,7 @@ impl Checker {
         let given = |call: &Type| {
             let call = call.function().expect("only a function is called").clone();
             let items = (0..count).map(|i| match (call.params.get(i), &call.vararg) {
-                (Some(param), _) => {
-                    self.optional_if(param.ty.clone().unwrap_or_else(|| self.any()), param.optional)
-                }
+                (Some(param), _) => self.param_type(param),
                 (None, Some(vararg)) => self.optional(vararg),
                 (None, None) => self.nil(),
             });
@@ -112,7 +110,6 @@ impl Checker {
         let env = Env {
             state: self.captured(node),
             names: frame.names.borrow().clone(),
-            params: frame.params.clone(),
             visible: frame.visible.clone(),
         };
         let wanted = want.and_then(|want| self.members(want).iter().find_map(|member| self.call_of(member)));
@@ -196,11 +193,10 @@ impl Checker {
             let is_aloud = !is_quiet && !self.is_quiet();
             running.ran = if is_aloud { Some(Ran::Aloud) } else { running.ran.or(Some(Ran::Quietly)) };
         }
-        let (effects, calls, given) = (Rc::<RefCell<Effects>>::default(), Rc::<Calls>::default(), GivenTo::default());
+        let (effects, calls) = (Rc::<RefCell<Effects>>::default(), Rc::<Calls>::default());
         let runs = body.file.learned.runs.borrow().clone();
         runs.effects.set(body.node, effects.clone());
         runs.calls.set(body.node, calls.clone());
-        runs.given.set(body.node, given.clone());
         let env = function.env.as_ref();
         let frame = Rc::new(Frame {
             id: self.new_id(),
@@ -212,7 +208,7 @@ impl Checker {
             visible: Rc::new(RefCell::new(env.map(|env| env.visible.borrow().clone()).unwrap_or_default())),
             want: if function.stated { function.rets.clone() } else { function.wanted_rets.clone() },
             found: RefCell::default(),
-            vararg: function.vararg.clone(),
+            rest: self.rest_of(&function, &body),
             effects,
             calls,
             handoffs: RefCell::default(),
@@ -223,8 +219,7 @@ impl Checker {
             gotos: RefCell::default(),
             loops: RefCell::default(),
             unset: RefCell::default(),
-            params: Rc::new(Params { own: RefCell::default(), outer: env.map(|env| env.params.clone()) }),
-            given,
+            params: RefCell::default(),
         });
         flow.nesting.set(flow.nesting.get() + 1);
         flow.quiet.set(flow.quiet.get() + u32::from(is_quiet));
@@ -240,6 +235,7 @@ impl Checker {
 
     fn run_frame(&self, t: &Type, function: &Function, node: NodeId, frame: &Frame, is_quiet: bool) {
         self.bind_params(function, node);
+        function.lacks.iter().for_each(|place| self.know(*place, self.nil()));
         let file = self.current();
         let tree = file.tree();
         let (code, end) = match tree.kind(node) {
@@ -250,9 +246,7 @@ impl Checker {
         if matches!(tree.kind(code), Kind::Block { .. }) {
             self.block(code);
         } else {
-            let pack = self.values(&[code], |_| None).swap_remove(0);
-            frame.found.borrow_mut().push(pack);
-            self.set_dead(Some(Dead::Stopped));
+            self.return_statement(node, &[code]);
         }
         if !self.is_dead() {
             let wants_value = |pack: &Pack| {
@@ -265,7 +259,10 @@ impl Checker {
             }
             frame.found.borrow_mut().push(Pack::default());
         }
-        let lacks_returns = t.function().is_some_and(|function| function.rets.is_none());
+        let lacks_returns = {
+            let function = t.function().expect("only a function runs");
+            function.rets.is_none() && function.wanted_rets.is_none()
+        };
         if lacks_returns {
             let mut found = frame.found.borrow().clone();
             if found.is_empty() {
@@ -275,6 +272,9 @@ impl Checker {
             t.function_mut().expect("only a function runs").rets = Some(rets);
         }
         self.drain(is_quiet);
+        if !self.is_quiet() {
+            self.check_overloads(function);
+        }
     }
 
     /// Each different alternative, or one that stands for all when there are many.
@@ -298,8 +298,7 @@ impl Checker {
         let shift = isize::from(function.receiver.is_some());
         let mut offset = 0;
         let is_param = |binding: BindingId, index: isize| {
-            let place = self.root(binding);
-            frame.params.own.borrow_mut().insert(place, (frame.given.clone(), index));
+            frame.params.borrow_mut().insert(self.root(binding), index);
         };
         if let Some(this) = file.source.names.self_of.get(&node) {
             offset = usize::from(function.is_method);
@@ -319,9 +318,7 @@ impl Checker {
             }
             if let Some(t) = param.and_then(|param| param.ty.as_ref()) {
                 let t = self.optional_if(t.clone(), param.is_some_and(|param| param.optional));
-                if !is_contextual {
-                    self.change_info(binding, |info| info.declared = Some(t.clone()));
-                }
+                self.change_info(binding, |info| info.declared = (!is_contextual).then(|| t.clone()));
                 self.declare(binding, &t, is_contextual);
             } else {
                 let t = self.untyped(function, node, i, *name, binding);
@@ -330,6 +327,18 @@ impl Checker {
             is_param(binding, i as isize - shift);
         }
         self.link(places, &function.given_packs);
+    }
+
+    /// The variable that holds argument `i` in the body of a function.
+    pub(super) fn param_place(&self, callee: &Type, i: usize) -> Option<Place> {
+        let body = callee.body()?;
+        let is_method = callee.function()?.is_method;
+        let names = &body.file.source.names;
+        let binding = match i.checked_sub(usize::from(is_method)) {
+            Some(i) => names.binding_of(*header(body.file.tree(), body.node).0.get(i)?)?,
+            None => *names.self_of.get(&body.node)?,
+        };
+        Some(self.root(binding))
     }
 
     /// Lets a test of one place say something about the others. `packs` holds the values that
@@ -342,6 +351,17 @@ impl Checker {
         for (_, place) in group.places.iter() {
             self.add_change(Change::OneOf(*place, group.clone()));
         }
+    }
+
+    /// What `...` holds in the body of a function.
+    fn rest_of(&self, function: &Function, body: &Body) -> Vec<Pack> {
+        if function.has_untyped_rest
+            && function.name_of.is_some_and(|name| !self.escapes(name))
+            && let Some(passed) = body.file.learned.passed_rest.borrow().get(&body.node)
+        {
+            return passed.clone();
+        }
+        vec![Pack::open(function.vararg.clone().unwrap_or_else(|| self.any()))]
     }
 
     /// The type of a parameter that no annotation or caller's signature gives. A local function
@@ -364,10 +384,11 @@ impl Checker {
     /// Checks the bodies of the functions that the current body makes. They come last, because
     /// they see every variable that the body assigns.
     pub(super) fn drain(&self, is_quiet: bool) {
-        if is_quiet && !self.flow.recording.get() {
+        let frame = self.frame();
+        // A call that is not solved yet learns from these bodies.
+        if is_quiet && !self.flow.recording.get() && !self.flow.is_learning.get() {
             return;
         }
-        let frame = self.frame();
         for pending in frame.pending.take() {
             let should_run = {
                 let function = pending.function().expect("only functions wait");

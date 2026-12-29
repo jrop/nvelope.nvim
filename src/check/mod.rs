@@ -12,6 +12,7 @@ mod globals;
 mod highlight;
 mod highlighting;
 mod hover;
+mod keeper;
 mod layer;
 mod libraries;
 mod lint;
@@ -36,10 +37,11 @@ use crate::parser::{Edit, NodeId};
 use crate::{Error, Result, files};
 use libraries::Libraries;
 use disable::Uses;
-pub use complete::{Completion, CompletionKind};
+pub use complete::{Completion, CompletionKind, Completions};
 pub use finding::Finding;
 pub use highlight::Highlight;
 pub use highlighting::TypedToken;
+pub use keeper::Keeper;
 use program::File;
 use reach::Reachable;
 pub use libraries::{Host, host_of, json_decoder};
@@ -69,8 +71,15 @@ pub struct Checker {
     places: RefCell<place::Places>,
     signals: signals::Signals,
     /// Whether each pair of types that was compared fits.
-    subs: RefCell<HashMap<(u32, u32), bool>>,
+    subs: RefCell<HashMap<(u32, u32, bool), bool>>,
+    /// Whether the tables being compared are in one without a declared type.
+    is_widening: Cell<bool>,
     with_vars: RefCell<HashMap<u32, bool>>,
+    /// The type parameters that the calls around this point have still to solve. Those of the
+    /// innermost call come last.
+    unsolved: RefCell<Vec<types::Type>>,
+    /// Which fact was learned when, so that a failed attempt can take its own back.
+    learned: RefCell<Vec<relate::Learned>>,
     /// How many pairs of types are being compared.
     pairs_open: Cell<u32>,
     /// How often an answer came from what another file returns.
@@ -78,6 +87,10 @@ pub struct Checker {
     last_id: Cell<u32>,
     failure: RefCell<Option<Error>>,
     flow: flow::Flow,
+    work: keeper::Work,
+    most_steps: u64,
+    /// The files that an earlier checker gave up, by path.
+    given_up: BTreeMap<String, keeper::GivenUp>,
 }
 
 /// The findings, sorted by place, and how many sources were checked.
@@ -98,12 +111,18 @@ impl Checker {
             places: RefCell::default(),
             signals: signals::Signals::default(),
             subs: RefCell::default(),
+            is_widening: Cell::default(),
             with_vars: RefCell::default(),
+            unsolved: RefCell::default(),
+            learned: RefCell::default(),
             pairs_open: Cell::new(0),
             opened: Cell::new(0),
             last_id: Cell::new(0),
             failure: RefCell::default(),
             flow: flow::Flow::default(),
+            work: keeper::Work::default(),
+            most_steps: keeper::MOST_STEPS,
+            given_up: BTreeMap::new(),
         }
     }
 
@@ -171,6 +190,10 @@ impl Checker {
             }));
             // A question about such a file finds more, but a parser that guesses is no proof.
             if !errors.is_empty() {
+                continue;
+            }
+            if let Some(finding) = self.given_up(file) {
+                findings.push(finding.clone());
                 continue;
             }
             findings.extend(file.findings.borrow().iter().cloned());
@@ -337,8 +360,8 @@ fn quote(message: &str, draw: impl Fn(&str) -> String) -> String {
 }
 
 fn find_and_fix(root: &Path, should_fix: bool) -> Result<(Report, usize)> {
-    let checker = Checker::open(root)?;
-    let mut report = checker.check()?;
+    let mut keeper = Keeper::new(root)?;
+    let mut report = keeper.ask(Checker::check)?;
     let mut fixed = 0;
     if !should_fix {
         return Ok((report, fixed));
@@ -350,7 +373,7 @@ fn find_and_fix(root: &Path, should_fix: bool) -> Result<(Report, usize)> {
         }
         fixed += now;
         // A fix can uncover another, such as an `if` that now ends the function.
-        checker.hold(&BTreeMap::new());
-        report = checker.check()?;
+        keeper.is_stale = true;
+        report = keeper.ask(Checker::check)?;
     }
 }

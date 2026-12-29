@@ -1,4 +1,4 @@
-use crate::expects;
+use crate::{check, expects, project};
 
 #[test]
 fn takes_decoded_json_for_unknown_until_it_is_tested() {
@@ -646,6 +646,135 @@ vim.opt.numbr = true -- expect: inject-field
 vim.opt_local.number = true
 vim.opt.runtimepath:append 'x'
 print(vim.opt.numbr) -- expect: undefined-field
+"#,
+    );
+}
+
+#[test]
+fn awaits_a_function_of_neovim_where_neovim_can_await() {
+    let runtime = nvelope::nvim::default_runtime().expect("the tests need Neovim");
+    if !runtime.join("lua/vim/async.lua").exists() {
+        return expects("print(vim.async.await, vim.async.wrap) -- expect: undefined-field, undefined-field\n");
+    }
+    expects(
+        r#"
+local async = vim.async
+--- @async
+return function()
+  local result = async.await(3, vim.system, { 'ls' }, {})
+  print(result.code + 1)
+  print(result.nope) -- expect: undefined-field
+  local err, stat = async.await(2, vim.uv.fs_stat, '/')
+  print(err and err:upper(), stat and stat.size + 1)
+  async.await(2, vim.uv.fs_stat, 5) -- expect: param-type-mismatch
+  local err2, stat2 = async.wrap(2, vim.uv.fs_stat)('/')
+  print(err2 and err2:upper(), stat2 and stat2.size + 1)
+  local ok, value = async.pawait(3, vim.system, { 'ls' }, {})
+  if ok then
+    print(value.code + 1)
+  else
+    print(value.code) -- expect: need-check-unknown
+  end
+end
+"#,
+    );
+}
+
+#[test]
+fn a_function_that_calls_its_argument_gives_what_that_returns() {
+    expects(
+        r#"
+print(vim.api.nvim_buf_call(0, function() return 5 end) + 1)
+print(vim.api.nvim_buf_call(0, function() return 5 end):upper()) -- expect: undefined-field
+print(vim.api.nvim_win_call(0, function() return 'a' end):upper())
+vim.api.nvim_buf_call(0, function() vim.cmd 'edit!' end)
+"#,
+    );
+}
+
+#[test]
+fn a_match_of_lpeg_can_give_anything() {
+    expects(
+        r#"
+print(vim.lpeg.P('x'):match('a') + 1) -- expect: need-check-unknown
+local at = vim.lpeg.match(vim.lpeg.P 'x', 'a')
+if type(at) == 'number' then print(at + 1) end
+"#,
+    );
+}
+
+#[test]
+fn an_option_value_belongs_to_its_name() {
+    expects(
+        r#"
+print(vim.api.nvim_get_option_value('filetype', { buf = 0 }):upper())
+print(vim.api.nvim_get_option_value('nope', {})) -- expect: param-type-mismatch
+vim.api.nvim_set_option_value('number', true, { win = 0 })
+vim.api.nvim_set_option_value('number', 'yes', { win = 0 }) -- expect: param-type-mismatch
+for name, value in pairs { number = false, foldcolumn = '0' } do
+  vim.api.nvim_set_option_value(name, value, { win = 0 })
+end
+"#,
+    );
+}
+
+#[test]
+fn an_option_object_has_methods_and_a_write_takes_the_value() {
+    expects(
+        r#"
+vim.opt.wildignore = { '*.o' }
+vim.opt.wildignore:append '*.a'
+vim.opt.wildignore:appendd '*.a' -- expect: undefined-field
+vim.opt.number = true
+vim.opt.number = 'yes' -- expect: assign-type-mismatch
+vim.opt.shiftwidth = 2
+vim.opt_local.rtp = vim.opt.rtp + 'x'
+print(vim.opt.shiftwidth:get())
+"#,
+    );
+}
+
+#[test]
+fn a_validated_value_has_the_type_that_the_call_names() {
+    // Before Neovim 0.11, it takes only one table.
+    if !check(&project(&[("lua/demo/init.lua", "vim.validate('x', 'y', 'string')\n")]).0).is_empty() {
+        return;
+    }
+    expects(
+        r#"
+vim.validate('x', 5, 'string') -- expect: param-type-mismatch
+--- @param name string?
+--- @param opts unknown
+local function run(name, opts)
+  vim.validate('name', name, 'string', true)
+  vim.validate('opts', opts, 'string')
+  print(opts:upper(), name:upper()) -- expect: need-check-nil
+  vim.validate('name', name, 'string')
+  print(name:upper())
+  vim.validate('name', name, 'number', true) -- expect: param-type-mismatch
+end
+run('a', 1)
+"#,
+    );
+}
+
+#[test]
+fn a_float_needs_its_size_and_its_position() {
+    expects(
+        r#"
+local open = vim.api.nvim_open_win
+open(0, false, { relative = 'editor', width = 1, height = 1, row = 0, col = 0 })
+open(0, false, { relative = 'editor', width = 1, height = 1 }) -- expect: missing-fields
+open(0, false, { relative = 'win', width = 1, height = 1, bufpos = { 1, 1 } })
+open(0, false, { split = 'left', win = 0 })
+open(0, false, { external = true, width = 1, height = 1 })
+open(0, false, { split = 'left', titel = 'a' }) -- expect: inject-field
+open(0, false, { relative = 'editor', width = 1, height = 1, row = 0, col = 0, titel = 'a' }) -- expect: inject-field
+local options = { relative = 'editor', width = 1, height = 1, row = 0, col = 0, titel = 'a' }
+open(0, false, options) -- expect: inject-field
+local config = { width = 1 } --- @type vim.api.keyset.win_config
+open(0, false, config)
+vim.api.nvim_win_set_config(0, { title = 'a' })
 "#,
     );
 }

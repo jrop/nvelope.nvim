@@ -1,9 +1,9 @@
 //! How types relate: which values fit where, what a class holds, and what a call's arguments
 //! say about its type parameters.
 use super::Checker;
-use super::types::{ClassDecl, Entry, Field, Fields, Function, Kind, Pack, Param, Type};
+use super::types::{ClassDecl, Entry, Limits, Field, Fields, Function, Kind, Pack, Param, Type};
 use crate::literal::Key;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// What stands in the place of each type parameter.
@@ -34,17 +34,10 @@ impl From<&str> for Lookup {
 /// The type that a read gives, and whether the key may be missing at runtime.
 pub type Found = (Type, bool);
 
-/// What the arguments of a call say about its type parameters.
-#[derive(Default)]
-pub struct Solver {
-    pub vars: BTreeSet<Type>,
-    pub found: BTreeMap<Type, Vec<Type>>,
-}
-
-impl Solver {
-    fn candidate(&mut self, var: &Type, t: Type) {
-        self.found.entry(var.clone()).or_default().push(t);
-    }
+/// A fact about a type parameter: a value that goes into it, or a type that takes its values.
+pub struct Learned {
+    var: Type,
+    is_lower: bool,
 }
 
 fn holds_tables(t: &Type) -> bool {
@@ -116,7 +109,7 @@ impl Checker {
             || match &t.kind {
                 Kind::Var { .. } | Kind::Mapped { .. } | Kind::Access(..) | Kind::Keyof(_) => true,
                 Kind::Union(list) | Kind::Intersection(list) | Kind::Class(_, list) | Kind::Ref(_, list) => any(list),
-                Kind::Array(item) => self.has_vars(item),
+                Kind::Array(item) | Kind::Template(item) => self.has_vars(item),
                 Kind::Map(key, val) => self.has_vars(key) || self.has_vars(val),
                 Kind::Tuple(pack) | Kind::Pack(pack) => in_pack(pack),
                 Kind::Fn(function) => {
@@ -149,6 +142,10 @@ impl Checker {
             Kind::Union(members) => self.union(each(members)),
             Kind::Intersection(members) => self.intersection(each(members)),
             Kind::Array(item) => self.array(self.subst(item, map)),
+            Kind::Template(name) => {
+                let new = self.subst(name, map);
+                if new == *name { t.clone() } else { self.new_type(Kind::Template(new)) }
+            }
             Kind::Map(key, val) => self.map(self.subst(key, map), self.subst(val, map)),
             Kind::Tuple(pack) => self.tuple(self.subst_pack(pack, map)),
             Kind::Pack(pack) => self.pack(self.subst_pack(pack, map)),
@@ -156,7 +153,7 @@ impl Checker {
             Kind::Ref(decl, args) => self.reference(decl, each(args)),
             Kind::Fn(function) => {
                 let function = function.borrow().clone();
-                self.subst_function(function, map)
+                self.subst_function(t, function, map)
             }
             Kind::Shape(shape) => {
                 let mut fields = shape.fields.borrow().clone();
@@ -164,20 +161,39 @@ impl Checker {
                     field.ty = self.subst(&field.ty, map);
                     field.stated = false;
                 }
-                let index = shape.index.borrow().clone();
-                self.new_shape(fields, index.iter().map(|entry| self.subst_entry(entry, map)).collect())
+                let index: Vec<Entry> =
+                    shape.index.borrow().iter().map(|entry| self.subst_entry(entry, map)).collect();
+                let has_same_fields =
+                    shape.fields.borrow().values().zip(fields.values()).all(|(old, new)| old.ty == new.ty);
+                let is_same = |(old, new): (&Entry, &Entry)| old.key == new.key && old.val == new.val;
+                if has_same_fields && shape.index.borrow().iter().zip(&index).all(is_same) {
+                    return t.clone();
+                }
+                self.new_shape(fields, index)
             }
             Kind::Keyof(inner) => {
-                let Some(fields) = self.fields(&self.subst(inner, map)) else {
+                let new = self.subst(inner, map);
+                if new.is_unsolved() || new.is_var() {
+                    return if new == *inner { t.clone() } else { self.new_type(Kind::Keyof(new)) };
+                }
+                let Some(fields) = self.fields(&new) else {
                     return self.basic().string.clone();
                 };
                 self.union(fields.into_keys().map(|name| self.literal(name)).collect())
             }
             Kind::Access(object, key) => {
-                let (object, key) = (self.subst(object, map), self.subst(key, map));
-                self.member_type(&object, &key.into()).unwrap_or_else(|| self.any())
+                let (new, new_key) = (self.subst(object, map), self.subst(key, map));
+                if [&new, &new_key].iter().any(|t| t.is_unsolved() || t.is_var()) {
+                    let is_same = new == *object && new_key == *key;
+                    return if is_same { t.clone() } else { self.access(new, new_key) };
+                }
+                self.member_type(&new, &new_key.into()).unwrap_or_else(|| self.any())
             }
-            Kind::Mapped { key, keys, val } => self.subst_mapped(key, keys, val, map),
+            Kind::Mapped { key, keys, val } => {
+                let is_same = |part: &Type| self.subst(part, map) == *part;
+                let waits = matches!(&keys.kind, Kind::Keyof(source) if source.is_unsolved());
+                if waits && is_same(keys) && is_same(val) { t.clone() } else { self.subst_mapped(key, keys, val, map) }
+            }
             _ => t.clone(),
         }
     }
@@ -186,7 +202,13 @@ impl Checker {
         Entry { key: self.subst(&entry.key, map), val: self.subst(&entry.val, map), optional: entry.optional }
     }
 
-    fn subst_function(&self, mut function: Function, map: &Subst) -> Type {
+    /// `t`, which is `function`, with other types in the places of its type parameters.
+    fn subst_function(&self, t: &Type, mut function: Function, map: &Subst) -> Type {
+        let parts = |function: &Function| {
+            let params: Vec<_> = function.params.iter().map(|param| param.ty.clone()).collect();
+            (params, function.vararg.clone(), function.rets.clone(), function.overloads.clone())
+        };
+        let before = parts(&function);
         for param in &mut function.params {
             param.ty = param.ty.as_ref().map(|t| self.subst(t, map));
             param.contextual = false;
@@ -209,7 +231,7 @@ impl Checker {
         }
         function.rets = function.rets.map(|rets| Rc::new(rets.iter().map(|pack| self.subst_pack(pack, map)).collect()));
         function.overloads = function.overloads.iter().map(|overload| self.subst(overload, map)).collect();
-        self.new_fn(function)
+        if parts(&function) == before { t.clone() } else { self.new_fn(function) }
     }
 
     pub(super) fn subst_mapped(&self, key: &Type, keys: &Type, val: &Type, map: &Subst) -> Type {
@@ -217,6 +239,10 @@ impl Checker {
             Kind::Keyof(inner) => Some(self.subst(inner, map)),
             _ => None,
         };
+        if let Some(source) = source.as_ref().filter(|source| source.is_unsolved()) {
+            let keys = self.new_type(Kind::Keyof(source.clone()));
+            return self.new_type(Kind::Mapped { key: key.clone(), keys, val: self.subst(val, map) });
+        }
         let Some(fields) = source.as_ref().and_then(|source| self.fields(source)) else {
             if source.is_some_and(|source| source.is_any()) {
                 return self.any();
@@ -324,7 +350,15 @@ impl Checker {
     /// The `[K]: V` entries that a class or a shape itself declares.
     pub(super) fn index_of(&self, t: &Type) -> Vec<Entry> {
         let mut entries = match &t.kind {
-            Kind::Shape(shape) => shape.index.borrow().clone(),
+            Kind::Shape(shape) => {
+                let mut entries = shape.index.borrow().clone();
+                // An `__index` that is a function gives what it returns for each key.
+                if let Some(meta) = shape.meta.borrow().as_ref().filter(|meta| meta.is_fn()) {
+                    let val = self.non_nil(&self.at(&self.returns(meta), 0));
+                    entries.push(Entry { key: self.any(), val, optional: false });
+                }
+                entries
+            }
             Kind::Class(decl, _) => self.class_index(decl),
             _ => Vec::new(),
         };
@@ -432,22 +466,22 @@ impl Checker {
             }
             Kind::Shape(_) => self.shape_member(&t, key),
             Kind::Class(decl, _) => self.class_member_read(&t, decl, key),
-            Kind::Var { .. } => self.member(&t.bound()?, key),
+            Kind::Var { .. } => {
+                // `T` has every key of the type `K: keyof T`.
+                if let Lookup::Type(key) = key
+                    && key.is_var()
+                    && key.bound().is_some_and(|bound| matches!(&bound.kind, Kind::Keyof(of) if *of == t))
+                {
+                    return Some((self.access(t.clone(), key.clone()), false));
+                }
+                self.member(&t.bound()?, key)
+            }
             _ => None,
         }
     }
 
     fn map_member(&self, keys: &Type, val: &Type, key: &Type) -> Option<Found> {
-        if key.is_any() {
-            return Some((val.clone(), true));
-        }
-        if self.is_sub(key, keys) {
-            // A map from a fixed set of names, such as `table<'a'|'b', T>`, has them all.
-            let is_fixed = matches!(key.kind, Kind::Literal(_) | Kind::Union(_))
-                && self.members(keys).iter().all(|part| part.string_literal().is_some());
-            return Some((val.clone(), !is_fixed));
-        }
-        self.overlap(key, keys).then(|| (val.clone(), true))
+        (key.is_any() || self.is_sub(key, keys) || self.overlap(key, keys)).then(|| (val.clone(), true))
     }
 
     fn shape_member(&self, t: &Type, key: &Lookup) -> Option<Found> {
@@ -466,8 +500,8 @@ impl Checker {
                 if let Some((found, _)) = self.entry_for(&index, &self.literal(name.clone())) {
                     return Some((found, true));
                 }
-                let meta = shape.meta.borrow().clone();
-                self.member(&meta?, key)
+                let meta = shape.meta.borrow().clone()?;
+                if meta.is_fn() { Some((self.at(&self.returns(&meta), 0), false)) } else { self.member(&meta, key) }
             }
             Lookup::Type(key) => {
                 let fields = shape.fields.borrow().clone();
@@ -541,71 +575,173 @@ impl Checker {
         self.with_vars.borrow_mut().clear();
     }
 
-    fn fields_fit(&self, a: &Type, b: &Type) -> bool {
-        self.fields(b).unwrap_or_default().into_iter().all(|(name, want)| {
+    /// Whether every one of `items` fits. To learn, it goes on after one that does not.
+    fn every<T>(&self, learns: bool, items: impl IntoIterator<Item = T>, fits: impl Fn(T) -> bool) -> bool {
+        let mut all = true;
+        for item in items {
+            all &= fits(item);
+            if !all && !learns {
+                return false;
+            }
+        }
+        all
+    }
+
+    /// Whether one of `items` fits. One that does not teaches nothing.
+    fn some<T>(&self, items: impl IntoIterator<Item = T>, fits: impl Fn(T) -> bool) -> bool {
+        items.into_iter().any(|item| {
+            let start = self.learned.borrow().len();
+            let does_fit = fits(item);
+            if !does_fit {
+                self.unlearn(start);
+            }
+            does_fit
+        })
+    }
+
+    /// Whether an object of a generic class has a function that takes values of the type
+    /// parameter `var`, so that a wider argument gives it values that it does not take. A method
+    /// may take less.
+    fn is_taken(&self, class: &ClassDecl, var: &Type) -> bool {
+        let names: Vec<Key> = class.declared.borrow().keys().cloned().collect();
+        names.iter().filter_map(|name| self.class_field(class, name)).any(|field| {
+            field.ty.function().is_some_and(|function| {
+                let takes = |param: &Param| param.ty.as_ref().is_some_and(|t| self.mentions(t, var));
+                !function.has_self() && function.params.iter().any(takes)
+            })
+        })
+    }
+
+    /// Whether a table without the class `b` as its metatable has the methods of its objects.
+    fn has_methods(&self, a: &Type, b: &Type) -> bool {
+        self.methods(b).keys().all(|name| self.member_type(a, &Lookup::Name(name.clone())).is_some())
+    }
+
+    fn fields_fit(&self, a: &Type, b: &Type, learns: bool) -> bool {
+        self.every(learns, self.fields(b).unwrap_or_default(), |(name, want)| {
             match self.member_type(a, &Lookup::Name(name)) {
                 None => want.optional || want.ty.is_any() || self.has_nil(&want.ty),
-                Some(got) => self.is_sub(&got, &self.optional_if(want.ty, want.optional)),
+                Some(got) => self.relate(&got, &self.optional_if(want.ty, want.optional), learns),
             }
         })
     }
 
-    fn entries_fit(&self, a: &Type, key: &Type, val: &Type) -> bool {
+    fn entries_fit(&self, a: &Type, key: &Type, val: &Type, learns: bool) -> bool {
         let integer = &self.basic().integer;
+        let fits = |given_key: &Type, given: &Type| {
+            self.relate(given_key, key, learns) && self.relate(given, val, learns)
+        };
         match &a.kind {
-            Kind::Array(item) => self.is_sub(integer, key) && self.is_sub(item, val),
-            Kind::Map(keys, vals) => self.is_sub(keys, key) && self.is_sub(vals, val),
-            Kind::Tuple(pack) => {
-                (pack.items.is_empty() || self.is_sub(integer, key))
-                    && pack.items.iter().chain(&pack.rest).all(|item| self.is_sub(item, val))
-            }
+            Kind::Array(item) => fits(integer, item),
+            Kind::Map(keys, vals) => fits(keys, vals),
+            Kind::Tuple(pack) => self.every(learns, pack.items.iter().chain(&pack.rest), |item| fits(integer, item)),
             Kind::Shape(_) | Kind::Class(..) => {
-                self.fields(a).unwrap_or_default().into_iter().all(|(name, field)| {
-                    self.is_sub(&self.literal(name), key) && self.is_sub(&self.non_nil(&field.ty), val)
-                }) && self.index_of(a).iter().all(|entry| self.is_sub(&entry.key, key) && self.is_sub(&entry.val, val))
+                let name_of = |name: Key| {
+                    let name = self.literal(name);
+                    if key.is_unsolved() { self.widen(&name) } else { name }
+                };
+                let fields = self.fields(a).unwrap_or_default();
+                let named = self.every(learns, fields, |(name, field)| fits(&name_of(name), &self.non_nil(&field.ty)));
+                self.every(learns, self.index_of(a), |entry| fits(&entry.key, &entry.val)) && named
             }
             _ => false,
         }
     }
 
-    fn functions_fit(&self, a: &Type, b: &Type) -> bool {
+    fn functions_fit(&self, a: &Type, b: &Type, learns: bool) -> bool {
         let (Some(from), Some(to)) = (a.function().map(|f| f.clone()), b.function().map(|f| f.clone())) else {
             return false;
         };
-        self.params_fit(&from, &to, 0, from.is_method || to.is_method) && self.returns_fit(a, &to)
+        let takes = self.params_fit(a, &to, 0, from.is_method || to.is_method, learns);
+        (takes || learns) && self.returns_fit(a, &to, learns) && takes
     }
 
-    /// Whether `from` takes each argument that `to` takes, after the first `skipped` ones. Other
+    pub(super) fn param_type(&self, param: &Param) -> Type {
+        self.optional_if(param.ty.clone().unwrap_or_else(|| self.any()), param.optional)
+    }
+
+    /// What a function takes as argument `i`. A library function only reads its tables, except
+    /// those that `@writes` names.
+    pub(super) fn taken_type(&self, function: &Function, i: usize) -> Type {
+        let t = self.param_type(&function.params[i]);
+        let writes = function.facts.as_ref().is_some_and(|facts| facts.writes.contains(&i));
+        if function.is_library && !writes { self.readonly_with_vars(&t) } else { t }
+    }
+
+    /// Whether `callee` takes each argument that `to` takes, after the first `skipped` ones. Other
     /// languages let a method take less, which `is_lenient` allows.
-    fn params_fit(&self, from: &Function, to: &Function, skipped: usize, is_lenient: bool) -> bool {
-        from.params.iter().enumerate().skip(skipped).all(|(i, param)| {
-            let given = param_at(to, from.params.len(), i).and_then(|at| to.params.get(at));
-            let got = match (given, &to.vararg) {
-                (Some(given), _) => {
-                    self.optional_if(given.ty.clone().unwrap_or_else(|| self.any()), given.optional)
-                }
+    fn params_fit(&self, callee: &Type, to: &Function, skipped: usize, is_lenient: bool, learns: bool) -> bool {
+        let from = callee.function().expect("only a function takes arguments").clone();
+        let count = from.params.len();
+        let given = |i: usize| param_at(to, count, i).filter(|at| *at < to.params.len());
+        // What a parameter such as `...: R...` stands for on one side is several parameters on
+        // the other.
+        let is_several = |vararg: &&Type| learns && vararg.is_variadic() && vararg.is_unsolved();
+        let several = to.vararg.as_ref().filter(is_several);
+        let fits = |i: usize| {
+            let got = match (given(i), &to.vararg) {
+                (Some(given), _) => self.param_type(&to.params[given]),
+                (None, Some(_)) if several.is_some() => return true,
                 (None, Some(vararg)) if vararg.is_unknown() || vararg.is_any() => self.any(),
                 (None, Some(vararg)) => self.optional(vararg),
                 (None, None) => self.nil(),
             };
-            let want = self.optional_if(param.ty.clone().unwrap_or_else(|| self.any()), param.optional);
-            self.is_sub(&got, &want) || is_lenient && self.is_sub(&want, &got)
+            let want = self.taken_type(&from, i);
+            // What the call says later about a type parameter in `got` has to fit too.
+            let read = self.readonly(&want);
+            if self.is_open(&got) && !self.has_vars(&want) && want != read && self.takes_table(callee, i, &read) {
+                return self.relate(&got, &read, learns);
+            }
+            self.relate(&got, &want, learns)
+                || is_lenient && self.is_sub(&want, &got)
+                || self.reads_fit(&got, &want) && self.takes_table(callee, i, &got)
+        };
+        let mut all = self.every(learns, skipped..count, fits);
+        if let Some(several) = several {
+            let others = (0..count).filter(|i| given(*i).is_none()).map(|i| self.taken_type(&from, i)).collect();
+            let others = Pack { items: others, rest: from.vararg.clone() };
+            all &= self.relate(several, &pack_from(self, &others, 0), learns);
+        } else if let Some(taken) = from.vararg.as_ref().filter(is_several) {
+            let items = to.params.iter().skip(count).map(|param| self.param_type(param)).collect();
+            all &= self.relate(&pack_from(self, &Pack { items, rest: to.vararg.clone() }, 0), taken, learns);
+        }
+        all
+    }
+
+    fn returns_fit(&self, a: &Type, to: &Function, learns: bool) -> bool {
+        let Some(wants) = to.rets.as_ref().filter(|rets| !rets.is_empty()) else { return true };
+        self.every(learns, self.returns(a).iter(), |pack| match &wants[..] {
+            [only] => self.packs_fit(pack, only, learns),
+            wants => self.some(wants, |wanted| self.packs_fit(pack, wanted, learns)),
         })
     }
 
-    fn returns_fit(&self, a: &Type, to: &Function) -> bool {
-        let Some(wants) = to.rets.as_ref().filter(|rets| !rets.is_empty()) else { return true };
-        let fits = |pack: &Pack, wanted: &Pack| {
-            wanted.items.iter().enumerate().all(|(i, want)| {
-                let got = match (pack.items.get(i), &pack.rest) {
-                    (Some(got), _) => got.clone(),
-                    (None, Some(rest)) => self.optional(rest),
-                    (None, None) => self.nil(),
-                };
-                self.is_sub(&got, want)
-            })
-        };
-        self.returns(a).iter().all(|pack| wants.iter().any(|wanted| fits(pack, wanted)))
+    fn packs_fit(&self, got: &Pack, want: &Pack, learns: bool) -> bool {
+        let is_several = |t: &Type| learns && t.is_variadic() && t.is_unsolved();
+        if let [only] = &got.items[..]
+            && is_several(only)
+        {
+            return self.relate(only, &pack_from(self, want, 0), learns);
+        }
+        let every = self.every(learns, want.items.iter().enumerate(), |(i, wanted)| {
+            if is_several(wanted) {
+                return self.relate(&pack_from(self, got, i), wanted, learns);
+            }
+            let given = match (got.items.get(i), &got.rest) {
+                (Some(given), _) => given.clone(),
+                (None, Some(rest)) if rest.is_any() => self.any(),
+                (None, Some(rest)) => self.optional(rest),
+                (None, None) => self.nil(),
+            };
+            self.relate(&given, wanted, learns)
+        });
+        let Some(others) = want.rest.as_ref().filter(|_| learns) else { return every };
+        let start = want.items.len();
+        if is_several(others) {
+            return self.relate(&pack_from(self, got, start), others, learns) && every;
+        }
+        self.every(learns, got.items.iter().skip(start).chain(&got.rest), |given| self.relate(given, others, learns))
+            && every
     }
 
     /// Whether a field of a child class can stand in the place of the one of its parent. Code
@@ -620,10 +756,8 @@ impl Checker {
             return true;
         }
         let fits = |call: &Type, want: &Type| {
-            let (Some(from), Some(to)) = (call.function().map(|f| f.clone()), want.function().map(|f| f.clone())) else {
-                return false;
-            };
-            self.params_fit(&from, &to, 1, false) && self.returns_fit(call, &to)
+            let Some(to) = want.function().map(|f| f.clone()) else { return false };
+            self.params_fit(call, &to, 1, false, false) && self.returns_fit(call, &to, false)
         };
         let calls = self.calls(&method);
         (self.has_nil(parent) || !self.has_nil(child))
@@ -664,8 +798,37 @@ impl Checker {
         if function.body().is_some() { vec![function.clone()] } else { self.calls(function) }
     }
 
-    fn compute_is_sub(&self, a: &Type, b: &Type) -> bool {
+    /// Whether the fields that a table has and `chosen` does not name are what the other
+    /// alternatives say. Code that finds such a field takes the table for one of those.
+    fn agrees(&self, a: &Type, chosen: &Type, alternatives: &[Type]) -> bool {
+        let has_names = |t: &Type| t.shape().is_some() || t.class().is_some();
+        if a.shape().is_none() || !has_names(chosen) {
+            return true;
+        }
+        let known = self.fields(chosen).unwrap_or_default();
+        let others: Vec<Fields> = alternatives.iter().filter(|t| has_names(t)).filter_map(|t| self.fields(t)).collect();
+        self.fields(a).unwrap_or_default().iter().filter(|(name, _)| !known.contains_key(name)).all(|(name, field)| {
+            let mut named = others.iter().filter_map(|fields| fields.get(name)).peekable();
+            let fits = |other: &Field| self.is_sub(&field.ty, &self.optional_if(other.ty.clone(), other.optional));
+            named.peek().is_none() || named.any(fits)
+        })
+    }
+
+    fn compute_relate(&self, a: &Type, b: &Type, learns: bool) -> bool {
         let basic = self.basic();
+        if a.is_unsolved() || b.is_unsolved() {
+            // This answer holds only until the call solves the type parameter.
+            self.opened.set(self.opened.get() + 1);
+            if learns {
+                return self.learn_about(a, b);
+            }
+        }
+        if learns && a.is_any() {
+            self.learn_any(b);
+        }
+        if learns && b.is_any() {
+            self.learn_any(a);
+        }
         if b.is_any() || b.is_unknown() || a.is_any() || a.is_never() {
             return true;
         }
@@ -676,31 +839,49 @@ impl Checker {
             return false;
         }
         if let Kind::Union(members) = &a.kind {
-            return members.iter().all(|member| self.is_sub(member, b));
+            return self.every(learns, members, |member| self.relate(member, b, learns));
         }
         if let Kind::Union(members) = &b.kind {
-            return members.iter().any(|member| self.is_sub(a, member))
-                || a.is_var() && a.bound().is_some_and(|bound| self.is_sub(&bound, b))
+            // A type parameter gets only what no other alternative takes, but a function says
+            // something about each function that it can stand for.
+            let (vars, others): (Vec<&Type>, Vec<&Type>) = members.iter().partition(|member| member.is_unsolved());
+            let fits = |member: &Type| self.relate(a, member, learns) && self.agrees(a, member, members);
+            let does_fit = if learns && a.is_fn() {
+                others.into_iter().filter(|member| fits(member)).count() > 0
+            } else {
+                self.some(others, fits)
+            };
+            return does_fit
+                || self.some(vars, fits)
+                || a.is_var() && a.bound().is_some_and(|bound| self.relate(&bound, b, learns))
                 || matches!(a.kind, Kind::Boolean) && self.is_sub(&basic.yes, b) && self.is_sub(&basic.no, b);
         }
         if let Kind::Intersection(members) = &b.kind {
-            return members.iter().all(|member| self.is_sub(a, member));
+            return self.every(learns, members, |member| self.relate(a, member, learns));
         }
         if let Kind::Intersection(members) = &a.kind {
-            return members.iter().any(|member| self.is_sub(member, b)) || b.shape().is_some() && self.fields_fit(a, b);
+            return self.some(members, |member| self.relate(member, b, learns))
+                || b.shape().is_some() && self.fields_fit(a, b, learns);
         }
         if a.is_readonly_mark() {
             let bound = a.writable.as_ref().and_then(|inner| inner.bound());
-            return bound.is_some_and(|bound| self.is_sub(&self.readonly(&bound), b));
+            return bound.is_some_and(|bound| self.relate(&self.readonly(&bound), b, learns));
         }
         if let (Kind::Readonly, Some(writable)) = (&b.kind, &b.writable) {
-            return self.is_sub(a, writable);
+            return self.relate(a, writable, learns);
         }
         if a.is_var() {
-            return a.bound().is_some_and(|bound| self.is_sub(&bound, b));
+            return a.bound().is_some_and(|bound| self.relate(&bound, b, learns));
         }
         if b.is_var() {
             return false;
+        }
+        if let (Kind::Pack(got), Kind::Pack(want)) = (&a.kind, &b.kind) {
+            return self.packs_fit(got, want, learns);
+        }
+        if learns && b.waits_for_solution() {
+            self.learn_mapped(a, b);
+            return true;
         }
         match (&a.kind, &b.kind) {
             (Kind::Literal(_), Kind::Literal(_)) => return false,
@@ -715,35 +896,73 @@ impl Checker {
             (Kind::Fn(_), Kind::Function) => return true,
             (_, Kind::Function) => return self.call_of(a).is_some(),
             (Kind::Function, kind) => return matches!(kind, Kind::Fn(_)),
-            (_, Kind::Fn(_)) => return self.is_callable_as(a, b),
+            (_, Kind::Fn(_)) => return self.is_callable_as(a, b, learns),
             (Kind::Fn(_), Kind::Class(..)) => {
                 // A class that lists only calls describes a function. One with fields is a
                 // table.
                 let has_fields = self.fields(b).is_some_and(|fields| !fields.is_empty());
-                return !has_fields && self.call_of(b).is_some_and(|call| self.is_sub(a, &call));
+                return !has_fields && self.call_of(b).is_some_and(|call| self.relate(a, &call, learns));
             }
             (Kind::Fn(_), _) => return false,
             _ => {}
         }
-        if a.writable.is_some() && b.writable.is_none() {
+        if a.writable.is_some() && b.writable.is_none() && !learns {
             return false;
         }
         if b.is_plain_table() {
             return holds_tables(a);
         }
         if a.is_plain_table() {
+            if learns {
+                self.learn_any(b);
+            }
             return holds_tables(b);
         }
-        holds_tables(a) && holds_tables(b) && self.is_sub_table(a, b)
+        // A table without a declared type becomes wider, with all that it holds. That of a type
+        // parameter is not known yet.
+        let becomes_wider = self.is_widening.get() || a.open_shape().is_some();
+        let is_settled = !learns && !becomes_wider && !self.has_vars(a) && !self.has_vars(b);
+        holds_tables(a)
+            && holds_tables(b)
+            && self.widening(becomes_wider, || self.tables_fit(a, b, learns))
+            && (!is_settled || a.writable.is_some() || self.holds_writes(a, b))
     }
 
-    fn is_callable_as(&self, a: &Type, b: &Type) -> bool {
-        let Some(callee) = self.call_of(a) else { return false };
-        if callee.function().is_some_and(|f| !f.tparams.is_empty()) {
-            return true;
+    /// Compares what two tables hold. In a table without a declared type, nothing has to take
+    /// what the other place writes.
+    fn widening(&self, is_widening: bool, compare: impl FnOnce() -> bool) -> bool {
+        let outer = self.is_widening.replace(is_widening);
+        let result = compare();
+        self.is_widening.set(outer);
+        result
+    }
+
+    /// Whether a table of the type `a` can hold all that code may write to one of the type `b`.
+    pub(super) fn holds_writes(&self, a: &Type, b: &Type) -> bool {
+        self.writes_of(b).iter().all(|(step, given)| self.may_hold(a, step, &given.key, &given.val))
+    }
+
+    /// Whether what code reads from `a` is what it reads from `b`.
+    pub(super) fn reads_fit(&self, a: &Type, b: &Type) -> bool {
+        self.is_sub(&self.readonly(a), &self.readonly(b))
+    }
+
+    fn is_callable_as(&self, a: &Type, b: &Type, learns: bool) -> bool {
+        let Some(mut callee) = self.call_of(a) else { return false };
+        let tparams = callee.function().map(|f| f.tparams.clone()).unwrap_or_default();
+        if !tparams.is_empty() {
+            if !learns {
+                return true;
+            }
+            // The copy has to get what the body returns, because it cannot run the body itself.
+            self.returns(&callee);
+            callee = self.subst(&callee, &self.unsolved_copies(&tparams));
         }
         let calls = self.calls(&callee);
-        self.required_calls(b).iter().all(|want| calls.iter().any(|call| self.functions_fit(call, want)))
+        self.every(learns, self.required_calls(b), |want| {
+            self.some(&calls, |call| self.functions_fit(call, &want, learns))
+                || learns && self.functions_fit(&callee, &want, learns)
+        })
     }
 
     /// The arguments of a class, which are read-only when the class is.
@@ -752,47 +971,70 @@ impl Checker {
         args.iter().map(mark).collect()
     }
 
-    fn is_sub_table(&self, a: &Type, b: &Type) -> bool {
+    fn tables_fit(&self, a: &Type, b: &Type, learns: bool) -> bool {
         match &b.kind {
             Kind::Class(decl, args) => match &a.kind {
                 Kind::Class(from, given) if from.id == decl.id => {
                     let wanted = self.arguments_of(b, args);
-                    given.iter().zip(&wanted).all(|(given, wanted)| self.is_sub(given, wanted))
+                    if wanted.last().is_some_and(Type::is_variadic) {
+                        return self.packs_fit(&Pack::of(given.clone()), &Pack::of(wanted), learns);
+                    }
+                    self.every(learns, decl.params.iter().zip(given.iter().zip(&wanted)), |(var, (given, wanted))| {
+                        self.relate(given, wanted, learns)
+                            && (!self.is_taken(decl, var) || self.relate(wanted, given, learns))
+                    })
                 }
-                Kind::Class(..) => self.parents(a).iter().any(|parent| self.is_sub(parent, b)),
-                Kind::Shape(_) => self.fields_fit(a, b),
+                Kind::Class(..) => self.some(self.parents(a), |parent| self.relate(&parent, b, learns)),
+                Kind::Shape(_) => {
+                    self.learn_entries(a, b, learns);
+                    self.fields_fit(a, b, learns) && self.others_fit(a, b) && self.has_methods(a, b)
+                }
                 Kind::Tuple(_) | Kind::Map(..) | Kind::Array(_) => {
                     let map = self.class_map(b);
-                    let fits = |entry: &Entry| {
-                        self.entries_fit(a, &self.subst(&entry.key, &map), &self.subst(&entry.val, &map))
+                    let fits = |entry: Entry| {
+                        self.entries_fit(a, &self.subst(&entry.key, &map), &self.subst(&entry.val, &map), learns)
                     };
-                    self.index_of(b).iter().all(fits) && self.fields_fit(a, b)
+                    self.every(learns, self.index_of(b), fits) && self.fields_fit(a, b, learns)
                 }
                 _ => false,
             },
             Kind::Array(item) => match a.kind {
-                Kind::Class(..) => self.item_type(a).is_some_and(|got| self.is_sub(&got, item)),
-                _ => self.entries_fit(a, &self.basic().number, item),
+                Kind::Class(..) => self.item_type(a).is_some_and(|got| self.relate(&got, item, learns)),
+                _ => self.entries_fit(a, &self.basic().number, item, learns),
             },
-            Kind::Map(key, val) => self.entries_fit(a, key, val),
-            Kind::Tuple(pack) => pack.items.iter().enumerate().all(|(i, want)| {
+            Kind::Map(key, val) => self.entries_fit(a, key, val, learns),
+            Kind::Tuple(pack) => self.every(learns, pack.items.iter().enumerate(), |(i, want)| {
                 match self.member(a, &Lookup::Name(Key::Number(i as f64 + 1.0))) {
                     None => self.has_nil(want),
-                    Some((got, is_indexed)) => self.is_sub(&self.optional_if(got, is_indexed), want),
+                    Some((got, is_indexed)) => self.relate(&self.optional_if(got, is_indexed), want, learns),
                 }
             }),
             Kind::Shape(_) => {
                 let is_plain = matches!(a.kind, Kind::Array(_) | Kind::Map(..));
-                self.fields_fit(a, b)
-                    && (!is_plain || self.index_of(b).iter().all(|entry| self.entries_fit(a, &entry.key, &entry.val)))
+                let fits = |entry: Entry| self.entries_fit(a, &entry.key, &entry.val, learns);
+                if !is_plain {
+                    self.learn_entries(a, b, learns);
+                }
+                self.fields_fit(a, b, learns)
+                    && if is_plain { self.every(learns, self.index_of(b), fits) } else { self.others_fit(a, b) }
             }
             _ => false,
         }
     }
 
-    /// Whether every value of `a` is a value of `b`. A pair being compared counts as fitting,
-    /// so types that name themselves come to an end.
+    /// Whether every value of `a` is a value of `b`.
     pub(super) fn is_sub(&self, a: &Type, b: &Type) -> bool {
+        self.relate(a, b, false)
+    }
+
+    /// The same, and records what the answer says about the type parameters that a call has
+    /// still to solve.
+    pub(super) fn constrain(&self, a: &Type, b: &Type) -> bool {
+        self.relate(a, b, self.is_open(a) || self.is_open(b))
+    }
+
+    /// A pair being compared counts as fitting, so types that name themselves come to an end.
+    fn relate(&self, a: &Type, b: &Type, learns: bool) -> bool {
         /// How many pairs deep a comparison goes. The arguments of a generic type that names
         /// itself can grow at each step, so its pairs never repeat.
         const MOST_PAIRS: u32 = 60;
@@ -803,20 +1045,25 @@ impl Checker {
         if a == b {
             return true;
         }
-        let pair = (a.id, b.id);
-        if let Some(known) = self.subs.borrow().get(&pair) {
+        let learns = learns && (self.has_vars(&a) || self.has_vars(&b));
+        let pair = (a.id, b.id, self.is_widening.get());
+        // Types that do not fit can still say something about a type parameter.
+        if let Some(known) = self.subs.borrow().get(&pair).filter(|fits| **fits || !learns) {
             return *known;
         }
         if self.pairs_open.get() >= MOST_PAIRS {
             return true;
         }
+        self.count_work();
         self.subs.borrow_mut().insert(pair, true);
         self.pairs_open.set(self.pairs_open.get() + 1);
         let opened = self.opened.get();
-        let result = self.compute_is_sub(&a, &b);
+        let result = self.compute_relate(&a, &b, learns);
         self.pairs_open.set(self.pairs_open.get() - 1);
-        // An open shape can still gain fields, so an answer about it may go stale.
-        let may_change = a.open_shape().is_some() || b.open_shape().is_some() || self.opened.get() != opened;
+        // An open shape can still gain fields, so an answer about it may go stale. One that
+        // teaches something has to do so each time.
+        let may_change =
+            learns || a.open_shape().is_some() || b.open_shape().is_some() || self.opened.get() != opened;
         if may_change {
             self.subs.borrow_mut().remove(&pair);
         } else {
@@ -870,203 +1117,214 @@ impl Checker {
     }
 }
 
-/// Inference
+/// Type parameters that a call has still to solve
 impl Checker {
-    pub(super) fn infer_pack(&self, solver: &mut Solver, want: &Pack, got: &Pack, depth: u32) {
-        for (i, item) in want.items.iter().enumerate() {
-            if item.is_variadic() && solver.vars.contains(item) {
-                return solver.candidate(item, pack_from(self, got, i));
+    /// A new type parameter for each of `vars`, which the current call solves.
+    pub(super) fn unsolved_copies(&self, vars: &[Type]) -> Subst {
+        let copy = |var: &Type| {
+            let Kind::Var { name, .. } = &var.kind else { unreachable!("a type parameter is a variable") };
+            let copy = self.new_var(name, var.is_variadic());
+            if let Kind::Var { limits, .. } = &copy.kind {
+                *limits.borrow_mut() = Some(Limits::default());
             }
-            if let Some(given) = got.items.get(i).or(got.rest.as_ref()) {
-                self.infer_at(solver, item, given, depth);
-            }
-        }
-        let Some(others) = &want.rest else { return };
-        if others.is_variadic() && solver.vars.contains(others) {
-            return solver.candidate(others, pack_from(self, got, want.items.len()));
-        }
-        for given in got.items.iter().skip(want.items.len()).chain(&got.rest) {
-            self.infer_at(solver, others, given, depth);
-        }
-    }
-
-    /// The way to call `callee` that fits in the place of `want`, whatever the type
-    /// parameters turn out to be.
-    fn call_for(&self, callee: Type, want: &Type, solver: &Solver) -> Type {
-        let calls = self.calls(&callee);
-        if calls.len() == 1 {
-            return callee;
-        }
-        let open = |var: &Type| if var.is_variadic() { self.pack(Pack::open(self.unknown())) } else { self.any() };
-        let wanted = self.subst(want, &solver.vars.iter().map(|var| (var.clone(), open(var))).collect());
-        calls.into_iter().find(|call| self.functions_fit(call, &wanted)).unwrap_or(callee)
-    }
-
-    /// Records what `got` says about the type parameters that `want` holds.
-    pub(super) fn infer(&self, solver: &mut Solver, want: &Type, got: &Type) {
-        self.infer_at(solver, want, got, 0);
-    }
-
-    fn infer_at(&self, solver: &mut Solver, want: &Type, got: &Type, depth: u32) {
-        let depth = depth + 1;
-        if depth > 12 || !self.has_vars(want) {
-            return;
-        }
-        let (want, got) = (self.force(want), self.force(got));
-        match &want.kind {
-            Kind::Readonly => {
-                let inner = want.writable.as_ref().expect("a mark is around a type");
-                return self.infer_at(solver, inner, &got, depth);
-            }
-            Kind::Var { .. } => {
-                if solver.vars.contains(&want) {
-                    solver.candidate(&want, got);
-                }
-                return;
-            }
-            Kind::Union(members) => return self.infer_union(solver, &want, members, got, depth),
-            Kind::Intersection(members) => {
-                return members.iter().for_each(|member| self.infer_at(solver, member, &got, depth));
-            }
-            _ => {}
-        }
-        if let Kind::Union(members) = &got.kind {
-            for member in members.iter().filter(|member| !member.is_nil()) {
-                self.infer_at(solver, &want, member, depth);
-            }
-            return;
-        }
-        if got.is_any() || got.is_plain_table() {
-            for var in solver.vars.clone() {
-                if !solver.found.contains_key(&var) && self.mentions(&want, &var) {
-                    solver.candidate(&var, self.any());
-                }
-            }
-            return;
-        }
-        match &want.kind {
-            Kind::Array(item) => {
-                if let Some(given) = self.item_type(&got) {
-                    self.infer_at(solver, item, &given, depth);
-                }
-            }
-            Kind::Map(key, val) => self.infer_map(solver, key, val, &got, depth),
-            Kind::Tuple(pack) => {
-                if let Kind::Tuple(given) = &got.kind {
-                    self.infer_pack(solver, pack, given, depth);
-                }
-            }
-            Kind::Class(decl, args) if got.class().is_some() => {
-                let Kind::Class(from, given) = &got.kind else { return };
-                if from.id == decl.id {
-                    let given = Pack::of(self.arguments_of(&got, given));
-                    return self.infer_pack(solver, &Pack::of(args.clone()), &given, depth);
-                }
-                self.parents(&got).iter().for_each(|parent| self.infer_at(solver, &want, parent, depth));
-            }
-            Kind::Fn(_) => self.infer_function(solver, &want, &got, depth),
-            Kind::Shape(_) => self.infer_fields(solver, &want, &got, depth),
-            Kind::Class(..) if got.shape().is_some() => self.infer_fields(solver, &want, &got, depth),
-            Kind::Mapped { keys, val, .. } => {
-                if let Kind::Keyof(source) = &keys.kind
-                    && source.is_var()
-                {
-                    self.infer_mapped(solver, source, val, &got, depth);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn infer_union(&self, solver: &mut Solver, want: &Type, members: &[Type], got: Type, depth: u32) {
-        let (vars, others): (Vec<&Type>, Vec<&Type>) = members.iter().partition(|member| member.is_var());
-        let mut rest = got.clone();
-        for member in &others {
-            rest = self.filter(&rest, |part| !self.is_sub(part, member));
-            self.infer_at(solver, member, &got, depth);
-        }
-        let is_structured = others.len() > usize::from(self.has_nil(want));
-        for var in vars {
-            if !rest.is_never() && !(is_structured && solver.found.contains_key(var)) {
-                self.infer_at(solver, var, &rest, depth);
-            }
-        }
-    }
-
-    fn infer_map(&self, solver: &mut Solver, key: &Type, val: &Type, got: &Type, depth: u32) {
-        let mut infer = |given_key: &Type, given_val: &Type| {
-            self.infer_at(solver, key, given_key, depth);
-            self.infer_at(solver, val, given_val, depth);
+            (var.clone(), copy)
         };
-        match &got.kind {
-            Kind::Array(item) => infer(&self.integer(), item),
-            Kind::Map(keys, vals) => infer(keys, vals),
-            _ => {
-                for (name, field) in self.fields(got).unwrap_or_default() {
-                    infer(&self.widen(&self.literal(name)), &self.non_nil(&field.ty));
-                }
-                for entry in self.index_of(got) {
-                    infer(&entry.key, &entry.val);
-                }
+        let copies: Subst = vars.iter().map(copy).collect();
+        for (var, copy) in &copies {
+            if let Kind::Var { bound, .. } = &copy.kind {
+                *bound.borrow_mut() = var.bound().map(|bound| self.subst(&bound, &copies));
             }
         }
+        self.unsolved.borrow_mut().extend(copies.values().cloned());
+        copies
     }
 
-    fn infer_function(&self, solver: &mut Solver, want: &Type, got: &Type, depth: u32) {
-        let Some(callee) = self.call_of(got) else { return };
-        let callee = self.call_for(callee, want, solver);
-        let type_of = |param: &Param| param.ty.clone().unwrap_or_else(|| self.any());
-        let (params, vararg) = {
-            let function = callee.function().expect("only a function is called");
-            (function.params.iter().map(type_of).collect::<Vec<_>>(), function.vararg.clone())
+    pub(super) fn unsolved_count(&self) -> usize {
+        self.unsolved.borrow().len()
+    }
+
+    /// Gives what `run` answers, and forgets what it learned.
+    pub(super) fn ask<T>(&self, run: impl FnOnce() -> T) -> T {
+        let (unsolved, learned) = (self.unsolved_count(), self.learned.borrow().len());
+        let answer = run();
+        self.unlearn(learned);
+        self.unsolved.borrow_mut().truncate(unsolved);
+        answer
+    }
+
+    /// Whether `t` holds a type parameter that a call has still to solve.
+    pub(super) fn is_open(&self, t: &Type) -> bool {
+        let unsolved = self.unsolved.borrow().clone();
+        self.has_vars(t) && unsolved.iter().any(|var| self.mentions(t, var))
+    }
+
+    /// Records that `a`, or a value of it, goes where `b` is. One of them is a type parameter.
+    fn learn_about(&self, a: &Type, b: &Type) -> bool {
+        let (var, other, is_lower) = if b.is_unsolved() { (b, a, true) } else { (a, b, false) };
+        let Kind::Var { limits, .. } = &var.kind else { unreachable!("only a type parameter is unsolved") };
+        if !is_lower && other.is_unknown() {
+            return true;
+        }
+        let is_single = var.is_variadic() && !other.is_variadic() && !matches!(other.kind, Kind::Pack(_));
+        let other = if is_single { self.pack(Pack::of(vec![other.clone()])) } else { other.clone() };
+        let across = {
+            let mut limits = limits.borrow_mut();
+            let Limits { lower, upper } = limits.as_mut().expect("the type parameter is unsolved");
+            let (own, across) = if is_lower { (lower, upper) } else { (upper, lower) };
+            if !own.contains(&other) {
+                own.push(other.clone());
+                self.learned.borrow_mut().push(Learned { var: var.clone(), is_lower });
+            }
+            across.clone()
         };
-        for call in self.required_calls(want) {
-            let call = call.function().expect("only a function is called").clone();
-            let wanted: Vec<Type> = call.params.iter().map(type_of).collect();
-            let mut given = Pack { items: Vec::new(), rest: vararg.clone() };
-            for (i, param) in params.iter().enumerate() {
-                let at = param_at(&call, params.len(), i).and_then(|at| wanted.get(at));
-                match at.filter(|_| call.after_vararg.is_some()) {
-                    Some(at) => self.infer_at(solver, at, param, depth),
-                    None => given.items.push(param.clone()),
-                }
-            }
-            let items = if call.after_vararg.is_some() { Vec::new() } else { wanted };
-            self.infer_pack(solver, &Pack { items, rest: call.vararg }, &given, depth);
-        }
-        let wanted = want.function().and_then(|f| f.rets.clone()).filter(|rets| !rets.is_empty());
-        if let Some(wanted) = wanted {
-            for pack in self.returns(&callee).iter() {
-                self.infer_pack(solver, &wanted[0], pack, depth);
+        self.every(true, across, |across| {
+            if is_lower { self.relate(&other, &across, true) } else { self.relate(&across, &other, true) }
+        })
+    }
+
+    /// Forgets each fact after the first `start` ones.
+    pub(super) fn unlearn(&self, start: usize) {
+        for Learned { var, is_lower } in self.learned.borrow_mut().drain(start..).rev() {
+            let Kind::Var { limits, .. } = &var.kind else { unreachable!("only a type parameter has facts") };
+            if let Some(Limits { lower, upper }) = limits.borrow_mut().as_mut() {
+                if is_lower { lower.pop() } else { upper.pop() };
             }
         }
     }
 
-    fn infer_fields(&self, solver: &mut Solver, want: &Type, got: &Type, depth: u32) {
-        for (name, field) in self.fields(want).unwrap_or_default() {
-            if let Some(given) = self.member_type(got, &Lookup::Name(name)) {
-                let given = if field.optional { self.non_nil(&given) } else { given };
-                self.infer_at(solver, &field.ty, &given, depth);
-            }
+    /// `any` in the place of `t` says nothing about the type parameters in it, so they become
+    /// `any` too, unless something else says more.
+    fn learn_any(&self, t: &Type) {
+        let unsolved = self.unsolved.borrow().clone();
+        for var in unsolved.iter().filter(|var| self.fact_of(var).is_none() && self.mentions(t, var)) {
+            self.learn_about(&self.any(), var);
         }
-        for entry in self.index_of(want) {
-            self.infer_at(solver, &self.map(entry.key, entry.val), got, depth);
+    }
+
+    /// Records what the index of a table type says about the fields of `a`.
+    /// Whether the fields of `a` that `b` does not name are what the `[K]: V` entries of `b` say.
+    fn others_fit(&self, a: &Type, b: &Type) -> bool {
+        let wanted = self.index_of(b);
+        if wanted.is_empty() {
+            return true;
+        }
+        let (map, named) = (self.class_map(b), self.fields(b).unwrap_or_default());
+        let others = self.fields(a).unwrap_or_default().into_iter().filter(|(name, _)| !named.contains_key(name));
+        let mut others: Vec<(Type, Type)> = others.map(|(name, field)| (self.literal(name), field.ty)).collect();
+        others.extend(self.index_of(a).into_iter().map(|entry| (entry.key, entry.val)));
+        wanted.iter().all(|entry| {
+            let (key, val) = (self.subst(&entry.key, &map), self.optional(&self.subst(&entry.val, &map)));
+            others.iter().all(|(name, given)| !self.overlap(name, &key) || self.is_sub(given, &val))
+        })
+    }
+
+    fn learn_entries(&self, a: &Type, b: &Type, learns: bool) {
+        for entry in self.index_of(b).iter().filter(|_| learns) {
+            let map = self.class_map(b);
+            self.entries_fit(a, &self.subst(&entry.key, &map), &self.subst(&entry.val, &map), learns);
         }
     }
 
     /// `{ [K in keyof S]: F<S[K]> }` is solved in reverse, one field at a time.
-    fn infer_mapped(&self, solver: &mut Solver, source: &Type, val: &Type, got: &Type, depth: u32) {
-        let Some(fields) = self.fields(got) else { return };
-        let Kind::Var { name: source_name, .. } = &source.kind else { return };
+    fn learn_mapped(&self, got: &Type, want: &Type) {
+        let Kind::Mapped { keys, val, .. } = &want.kind else { return };
+        let (Kind::Keyof(source), Some(fields)) = (&keys.kind, self.fields(got)) else { return };
+        if !source.is_unsolved() {
+            return;
+        }
         let mut solved = Fields::new();
         for (name, field) in fields {
-            let probe = self.new_var(source_name, false);
-            let mut inner = Solver { vars: BTreeSet::from([probe.clone()]), ..Solver::default() };
-            self.infer_at(&mut inner, &self.replace_access(val, source, &probe), &field.ty, depth);
-            let part = inner.found.remove(&probe).map_or_else(|| self.unknown(), |found| self.union(found));
-            solved.insert(name, Field::new(self.non_nil(&part), self.has_nil(&part)));
+            let start = self.unsolved.borrow().len();
+            let part = self.unsolved_copies(std::slice::from_ref(source)).remove(source).expect("it was copied");
+            self.relate(&field.ty, &self.replace_access(val, source, &part), true);
+            let found = self.solve(start).remove(&part).unwrap_or_else(|| self.unknown());
+            solved.insert(name, Field::new(self.non_nil(&found), self.has_nil(&found)));
         }
-        solver.candidate(source, self.new_shape(solved, Vec::new()));
+        self.learn_about(&self.new_shape(solved, Vec::new()), source);
+    }
+
+    /// The types of the values that `a` and `b` both take.
+    fn meet(&self, a: &Type, b: &Type) -> Type {
+        let both = self.either(&self.filter(a, |t| self.is_sub(t, b)), &self.filter(b, |t| self.is_sub(t, a)));
+        if both.is_never() { a.clone() } else { both }
+    }
+
+    /// What the facts about one type parameter say that it is. The values that go into it say
+    /// more than the types that take them, but the parameters of a function that a call gets
+    /// say what its other arguments have to be.
+    fn fact_of(&self, var: &Type) -> Option<Type> {
+        let Kind::Var { limits, .. } = &var.kind else { return None };
+        let limits = limits.borrow();
+        let Limits { lower, upper } = limits.as_ref()?;
+        if var.is_variadic() {
+            let packs = if upper.is_empty() { lower } else { upper };
+            let packs: Vec<Type> = packs.iter().filter(|pack| *pack != var).cloned().collect();
+            return (!packs.is_empty()).then(|| self.joined(&packs));
+        }
+        let is_other = |t: &Type| self.members(t).iter().any(|part| part != var);
+        let lower: Vec<Type> = lower.iter().filter(|t| t.is_never() || is_other(t)).cloned().collect();
+        if !lower.is_empty() {
+            return Some(self.filter(&self.union(lower), |part| part != var));
+        }
+        let mut upper = upper.iter().filter(|t| *t != var).cloned();
+        let first = upper.next()?;
+        Some(upper.fold(first, |a, b| if a.is_any() { b } else if b.is_any() { a } else { self.meet(&a, &b) }))
+    }
+
+    /// What the type parameters after the first `start` ones are, as far as anything says so.
+    fn known(&self, start: usize) -> Subst {
+        let unsolved = self.unsolved.borrow()[start..].to_vec();
+        let facts: Subst = unsolved.into_iter().filter_map(|var| Some((var.clone(), self.fact_of(&var)?))).collect();
+        facts.keys().map(|var| (var.clone(), self.known_type(var, &facts))).collect()
+    }
+
+    /// The type of `var`, with what `facts` says about the type parameters in it.
+    fn known_type(&self, var: &Type, facts: &Subst) -> Type {
+        let mut others = facts.clone();
+        let t = others.remove(var).expect("something is known about it");
+        if !self.has_vars(&t) {
+            return t;
+        }
+        let inside: Vec<Type> = others.keys().filter(|other| self.mentions(&t, other)).cloned().collect();
+        let map = inside.iter().map(|other| (other.clone(), self.known_type(other, &others))).collect();
+        self.subst(&t, &map)
+    }
+
+    /// `t` as far as the calls around this point have solved it.
+    pub(super) fn so_far(&self, t: &Type) -> Type {
+        if self.unsolved.borrow().is_empty() || !self.has_vars(t) { t.clone() } else { self.subst(t, &self.known(0)) }
+    }
+
+    /// Ends the search for the type parameters after the first `start` ones, and gives what is
+    /// known about them. What is not becomes the bound, or else `unknown`.
+    pub(super) fn solve(&self, start: usize) -> Subst {
+        let known = self.known(start);
+        let vars = self.unsolved.borrow_mut().split_off(start);
+        if start == 0 {
+            self.learned.borrow_mut().clear();
+        }
+        let rest = |var: &Type| {
+            let open = || if var.is_variadic() { self.pack(Pack::open(self.unknown())) } else { self.unknown() };
+            var.bound().unwrap_or_else(open)
+        };
+        let missing: Subst =
+            vars.iter().filter(|var| !known.contains_key(var)).map(|var| (var.clone(), rest(var))).collect();
+        let mut solved: Subst = known.iter().map(|(var, t)| (var.clone(), self.subst(t, &missing))).collect();
+        solved.extend(missing.iter().map(|(var, t)| (var.clone(), self.subst(t, &known))));
+        for var in &vars {
+            if let Kind::Var { bound, limits, .. } = &var.kind {
+                *limits.borrow_mut() = None;
+                *bound.borrow_mut() = Some(solved[var].clone());
+            }
+        }
+        // The calls around this one may have learned something in terms of these.
+        for var in self.unsolved.borrow().iter() {
+            let Kind::Var { limits, .. } = &var.kind else { continue };
+            if let Some(Limits { lower, upper }) = limits.borrow_mut().as_mut() {
+                lower.iter_mut().chain(upper).for_each(|t| *t = self.subst(t, &solved));
+            }
+        }
+        solved
     }
 
     pub(super) fn mentions(&self, t: &Type, var: &Type) -> bool {
@@ -1105,13 +1363,5 @@ impl Checker {
         let rests: Vec<Type> = alternatives.iter().filter_map(|pack| pack.rest.clone()).collect();
         let rest = (!rests.is_empty()).then(|| self.union(rests));
         self.pack(Pack { items: (0..width).map(|i| self.at(&alternatives, i)).collect(), rest })
-    }
-
-    pub(super) fn solve(&self, solver: &Solver) -> Subst {
-        let solved = |(var, found): (&Type, &Vec<Type>)| {
-            let is_pack = var.is_variadic() && matches!(found[0].kind, Kind::Pack(_));
-            (var.clone(), if is_pack { self.joined(found) } else { self.union(found.clone()) })
-        };
-        solver.found.iter().filter(|(var, _)| solver.vars.contains(var)).map(solved).collect()
     }
 }

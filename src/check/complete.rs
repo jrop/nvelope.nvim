@@ -1,7 +1,7 @@
 //! Says which names can come at a place in the code: the members of the value before a `.` or a
-//! `:`, the fields that a table can have, or else the variables.
+//! `:`, the fields that a table can have, the modules in a `require`, or else the variables.
 use super::Checker;
-use super::definition::{each_node, name_at};
+use super::definition::{each_node, name_at, required_at};
 use super::origins::is_word;
 use super::relate::Lookup;
 use super::types::{Kind as TypeKind, Type};
@@ -26,6 +26,13 @@ pub struct Completion {
     pub detail: String,
     /// The text above a function.
     pub text: String,
+}
+
+pub struct Completions {
+    /// With the best ones first.
+    pub items: Vec<Completion>,
+    /// The bytes that an item takes the place of, when they are not just the word at the cursor.
+    pub replaces: Option<Range<usize>>,
 }
 
 /// What reads a member of a value.
@@ -123,6 +130,27 @@ fn key_place(tree: &Tree, at: usize) -> Option<KeyPlace> {
     let after = source[end..].trim_ascii_start();
     let has_value = start < end && after.starts_with(b"=") && !after.starts_with(b"==");
     Some(KeyPlace { table: table?, word: start..end, has_value })
+}
+
+/// A string in quotes that the cursor is in.
+struct Quoted {
+    /// The bytes between the quotes, up to the cursor when nothing closes the string.
+    text: Range<usize>,
+    is_closed: bool,
+}
+
+fn quoted_at(tree: &Tree, at: usize) -> Option<Quoted> {
+    let tokens = tree.tokens.iter().map(|token| token.span.range());
+    // The parser leaves out a string that nothing closes.
+    let mut spans = tokens.chain(tree.trivia.iter().map(|trivia| trivia.span.range()));
+    spans.find_map(|span| {
+        let quote = tree.source.get(span.start).filter(|byte| matches!(byte, b'\'' | b'"'))?;
+        let start = span.start + 1;
+        let is_closed = span.len() > 1 && tree.source[span.end - 1] == *quote;
+        let end = if is_closed { span.end - 1 } else { span.end };
+        let text = start..if is_closed { end } else { at };
+        (start..=end).contains(&at).then_some(Quoted { text, is_closed })
+    })
 }
 
 impl Checker {
@@ -266,15 +294,49 @@ impl Checker {
         self.with_text(path, [&source[..at], added.as_bytes(), &source[at..]].concat(), read)
     }
 
-    /// The names that can come at the byte `at` of a file, with the best ones first.
-    pub fn completions(&self, path: &str, at: usize) -> Vec<Completion> {
+    /// The modules that the `require` around a string at the byte `at` can load.
+    fn module_completions(&self, path: &str, at: usize) -> Vec<Completion> {
+        let file = self.read(path);
+        if required_at(&file, at).is_none() {
+            return Vec::new();
+        }
+        let below_root = |path: String| path.strip_prefix(&format!("{}/", self.root)).map(str::to_string);
+        self.seen_from(&file, || {
+            let item = |(name, path): (String, Option<String>)| Completion {
+                name,
+                kind: CompletionKind::Module,
+                detail: path.and_then(below_root).unwrap_or_default(),
+                text: String::new(),
+            };
+            self.modules().into_iter().map(item).collect()
+        })
+    }
+
+    /// The names that can come at the byte `at` of a file.
+    pub fn completions(&self, path: &str, at: usize) -> Completions {
+        let full = self.full_path(path);
+        let source = self.source(&full);
+        let Some(Quoted { text, is_closed }) = quoted_at(&source.tree, at) else {
+            return Completions { items: self.code_completions(path, at), replaces: None };
+        };
+        let items = if is_closed {
+            self.module_completions(path, at)
+        } else {
+            let quote = (source.tree.source[text.start - 1] as char).to_string();
+            self.with_added(&full, at, &quote, || self.module_completions(path, at))
+        };
+        Completions { items, replaces: Some(text) }
+    }
+
+    /// The names that can come outside a string.
+    fn code_completions(&self, path: &str, at: usize) -> Vec<Completion> {
         let full = self.full_path(path);
         let source = self.source(&full);
         match member_at(&source.tree, at) {
             // Lua reads a name on the next line as the field: `foo.` before `y = 2` assigns
             // `foo.y`. A `;` at the cursor keeps the two apart.
             Some(member) if member.is_later => {
-                return self.with_added(&full, at, ";", || self.completions(path, at));
+                return self.with_added(&full, at, ";", || self.code_completions(path, at));
             }
             Some(member) => return self.member_completions(path, member.object, member.operator),
             None => {}

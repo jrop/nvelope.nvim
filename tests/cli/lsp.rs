@@ -94,6 +94,7 @@ impl Client {
     fn open_project(project: Project) -> Client {
         let mut command = nvl_command(&["lsp"]);
         command.env("XDG_CACHE_HOME", project.beside("cache"));
+        project.set_user(&mut command);
         let mut server = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (sender, messages) = channel();
         let mut stdout = BufReader::new(server.stdout.take().unwrap());
@@ -287,6 +288,33 @@ fn follows_the_libraries_that_the_manifest_names() {
     client.project.write("nvelope.json", r#"{ "name": "demo" }"#);
     client.save(INIT, "print(vim.NIL)\n");
     client.waits_until_shown(&["0:6-0:9 ERROR undefined-global"]);
+}
+
+const WITH_PLUGINS: &str = r#"{ "name": "demo", "libs": ["neovim", "neovim-plugins"] }"#;
+
+#[test]
+fn sees_a_plugin_that_is_installed_while_it_runs() {
+    let source = "print(require 'tree')\n";
+    let mut client = Client::open_project(Project::new(&[("nvelope.json", WITH_PLUGINS), (INIT, source)]));
+    client.waits_until_shown(&["0:14-0:20 ERROR unresolved-require"]);
+    client.project.write_beside(&format!("{}/lazy/tree.nvim/lua/tree.lua", data_of("nvim")), "return {}\n");
+    client.save(INIT, source);
+    client.waits_until_shown(&[]);
+}
+
+#[cfg(unix)]
+#[test]
+fn does_not_read_the_project_as_a_plugin_too() {
+    let text = |kind: &str| format!("print(missing)\n--- @class demo.Size\n--- @field size {kind}\n");
+    let project = Project::new(&[("nvelope.json", WITH_PLUGINS), (INIT, &text("integer"))]);
+    let lazy = project.beside(&format!("{}/lazy", data_of("nvim")));
+    std::fs::create_dir_all(&lazy).unwrap();
+    std::os::unix::fs::symlink(&project.root, format!("{lazy}/demo.nvim")).unwrap();
+    let mut client = Client::open_project(project);
+    client.waits_until_shown(&["0:6-0:13 ERROR undefined-global"]);
+    client.change(INIT, &format!("\n{}", text("string")));
+    client.save("lua/demo/other.lua", "return {}\n");
+    client.waits_until_shown(&["1:6-1:13 ERROR undefined-global"]);
 }
 
 // ----------------------------------------------------------------------------
@@ -729,6 +757,87 @@ local function draw(shape) print(shape) end
     assert_eq!(fields("draw { kind = 'box', | }"), "width");
 }
 
+const MODULES: [(&str, &str); 6] = [
+    (INIT, "return 1\n"),
+    ("lua/demo/other.lua", "return 1\n"),
+    ("lua/demo/deep/init.lua", "return 1\n"),
+    ("lua/demo/vendor/dep.lua", "return 1\n"),
+    ("lua/demo/types.build.lua", "return 1\n"),
+    ("spec/helper.lua", "return 1\n"),
+];
+
+#[test]
+fn offers_the_modules_that_a_require_can_load() {
+    let mut client = Client::open(&MODULES);
+    for line in [
+        "local x = require '|'",
+        "local x = require '|",
+        "local x = require('|",
+        "local x = require('|)",
+        "local x = require(\"demo.|\")",
+        "local x = require 'demo.|\nprint(x)",
+        "local x = require('de|mo.other').run()",
+        "local load = require\nlocal x = load 'demo.|'",
+        "local ok, x = pcall(require, 'demo.|')",
+        "local ok, x = pcall(require, '|",
+        "local load = require\nlocal ok, x = pcall(load, '|')",
+    ] {
+        let found = client.completions(line);
+        let own: Vec<_> = found.keys().filter(|name| name.starts_with("demo")).collect();
+        assert_eq!(own, ["demo.deep", "demo.other", "demo.vendor.dep"], "{line}");
+        for name in ["ffi", "string.buffer", "vim.lsp"] {
+            assert!(found.contains_key(name), "{line}: {name}");
+        }
+        for name in ["spec.helper", "nvl.test", "print", "vim.lsp._watchfiles"] {
+            assert!(!found.contains_key(name), "{line}: {name}");
+        }
+    }
+    for line in [
+        "print '|'",
+        "print '|",
+        "pcall(print, '|')",
+        "pcall(require, 'demo.other', '|')",
+        "pcall('|')",
+        "require('demo.other', '|')",
+        "local x = '|'",
+        "require 'demo.other' .. '|'",
+    ] {
+        assert_eq!(client.labels(line), "", "{line}");
+    }
+}
+
+#[test]
+fn puts_a_module_in_the_place_of_the_whole_name() {
+    let mut client = Client::open(&MODULES);
+    for (line, wanted) in [
+        ("local x = print('é', require 'demo.|')", "local x = print('é', require 'demo.other')"),
+        ("local x = require 'de|mo.gone'", "local x = require 'demo.other'"),
+        ("local x = require('demo.|)", "local x = require('demo.other)"),
+    ] {
+        let found = client.completions(line);
+        let edits = json!([found["demo.other"]["textEdit"]]);
+        assert_eq!(edited(&cursor(line).0, &edits), wanted);
+    }
+}
+
+#[test]
+fn offers_a_spec_the_modules_that_only_it_can_load() {
+    let mut client = Client::open(&MODULES);
+    client.open_file("spec/helper.lua");
+    let (text, position) = cursor("require '|'");
+    let uri = client.uri("spec/helper.lua");
+    client.change("spec/helper.lua", &text);
+    let params = json!({ "textDocument": { "uri": uri }, "position": position });
+    let found = client.request("textDocument/completion", params);
+    let labels: Vec<_> = found.as_array().unwrap().iter().map(|item| item["label"].as_str().unwrap()).collect();
+    for name in ["demo", "demo.other", "nvl.test"] {
+        assert!(labels.contains(&name), "{name}");
+    }
+    assert!(!labels.contains(&"spec.helper"), "a module cannot load itself");
+    assert_eq!(found[0]["label"], "demo.deep");
+    assert_eq!(found[0]["detail"], "lua/demo/deep/init.lua");
+}
+
 #[test]
 fn leaves_the_project_as_it_is() {
     let mut client = empty();
@@ -910,6 +1019,7 @@ assert(use, 'é𝄞' .. settings.size)
 print(vim.split('a', 'b'), ('x'):rep(2), vim.api.nvim_get_current_buf())
 print(missing, helper.nothing)
 local wide = { width = 1 } --- @type demo.Box
+print(pcall(require, 'demo.other'))
 return helper
 ";
     let other = "local M = { count = 1 }\nfunction M.run() end\nM.made = {}\nreturn M\n";
@@ -948,6 +1058,7 @@ return Box
             "lua/demo/init.lua deep = 2 } }",
         ),
         ("local other = require 'demo|.other'", "lua/demo/other.lua local M = { count = 1 }"),
+        ("print(pcall(require, 'demo|.other'))", "lua/demo/other.lua local M = { count = 1 }"),
         ("print(other.r|un(), other.count, other.made)", "lua/demo/other.lua run() end"),
         ("print(other.run(), other.co|unt, other.made)", "lua/demo/other.lua count = 1 }"),
         ("print(other.run(), other.count, other.ma|de)", "lua/demo/other.lua made = {}"),

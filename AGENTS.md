@@ -162,9 +162,13 @@ Each module says at its top what it is for. This list says what is not in one fi
   both. A loop does the same: a pass starts with the state before the loop, joined with
   that state plus the changes of the pass before it. A condition runs once, and `test`
   gives what holds when it is truthy and when it is not. `look` reads what an expression
-  gave, so a condition does not run it again. `program.rs` reads a source only when
-  something asks for it. Each own file runs twice: the first run learns what later code
-  fills in, and the second one reports.
+  gave, so a condition does not run it again. A type parameter that a call has still to
+  solve keeps two lists: the types that go into it, and the types that it goes into.
+  `relate` in `relate.rs` is the only walk over two types. `is_sub` asks whether one fits
+  the other, and `constrain` also adds to these lists what the answer says. Do not write a
+  second walk that infers. `ask` tries something and forgets what it learned. `program.rs`
+  reads a source only when something asks for it. Each own file runs twice: the first run
+  learns what later code fills in, and the second one reports.
 - **`src/check/std.lua`** and **`libs/`** - what the checker knows. `std.lua` holds the
   types of LuaJIT's library. A folder in `libs/` describes a host, such as Neovim, and the
   `libs` key of a project names the ones that it runs in. These files are plain Lua, which
@@ -173,6 +177,9 @@ Each module says at its top what it is for. This list says what is not in one fi
   `@intrinsic append` say what a function does. Never test for the name of a library
   function or of a host in the checker: add a tag, and read it from the type of the
   value, so that every alias counts.
+- **`src/check/keeper.rs`** - keeps the checker between questions, and ends the check of a
+  file that takes too much work. A file that gets the finding `gave-up` shows a mistake in the
+  checker: find what makes the work grow, and add the file to `tests/check/limit.rs`.
 - **`src/check/signals.rs`** - every fact that an edit can change. A signal records which
   signals it reads, and computes again only when something asks for it and one of them has
   another value. Only the text of a file, a list of files, and whether a path exists come
@@ -193,6 +200,38 @@ threads. A trial in which each thread learned the types for itself was slower
 than one thread (1.34 s on four and 1.63 s on eight, against 1.29 s, for the 129 Lua
 files of nvelope on 2026-12-26). Reading the sources, formatting, linking, and fetching
 dependencies use every core.
+
+### The checker is a few rules, not a list of cases
+
+This is the purpose behind each change in `src/check/`: fewer ideas to keep in your head. The
+checker once had a rule for each form of code that somebody had met, and each new form fell
+between two of them. So do not patch it.
+
+- **A wrong program that passes, or a right one that fails, says that a rule is wrong.** Find the
+  one rule that should have decided it, and correct that rule. An `if` for the form in the bug
+  report only moves the gap to the next form.
+- **Ask which other code asks the same question.** A table in an argument, an assignment, a
+  constructor field and a `return` all ask "does this value fit this place?", so they all ask
+  `fit`. Two answers to one question are the bug, also while both are right.
+- **Count the ideas before and after.** A change should remove more than it adds: fields,
+  flags, passes, and special words. When a fix needs a new idea, look for the old ones that it
+  makes needless, and remove them in the same change.
+- **A rule has to fit in a sentence or two** that a person who writes Lua can agree with. If it
+  needs an "except when", look for the rule under it.
+- **Let real code judge it.** Run the check on the plugins that use it, before and after. A
+  rule that reports right code is not strict, it is wrong.
+- **Keep the program.** Put it in `tests/check/`, so that the next person can replace the rule
+  and not lose what it caught.
+
+An example is a table that goes to a place of a wider type, such as a `string[]` to a place for
+`(string|integer)[]`. There were separate rules for writes in a body, for lists that a function
+fills, and for read-only arguments, and a constructor field fell between them. Two rules replace
+these:
+
+1. A table fits a place when its contents fit, and it can hold all that the place may write. A
+   `Readonly` place writes nothing. A table without a declared type becomes wider instead.
+2. A function takes a table when its body also passes with the type of that table for the
+   parameter. A library function only reads, except what `@writes` names.
 
 ## Documentation
 
@@ -290,12 +329,18 @@ explanation instead.
 - **`spec/`** holds the specs of `nvl.test` itself, which `nvl test` runs in Neovim. A case
   in `tests/cli/test.rs` runs them, and runs those outside `spec/neovim/` in plain LuaJIT too.
 - **`tests/check/`** checks small projects in process. `-- expect: <code>` names what a
-  line must report, and a case fails on any other finding.
+  line must report, and a case fails on any other finding. `misses.rs` holds wrong programs
+  that the check still accepts, with `-- missed: <code>`. A case there fails when the check
+  starts to report one.
 - **`tests/parser/`**, **`tests/types/`** and the single files test modules of the crate.
 
-A test must be able to fail: see it fail before you make it pass. A bug gets its test
-first. A test cannot rely on the user's shell, their configuration, or a short temporary
-path.
+**Never fix a defect without a test that reproduces it and that you saw fail.** This is so
+for every defect: one that the user reports, one that you notice yourself, and one that your
+own change made a minute ago. Write the smallest program that shows it, run the test, see it
+fail for the right reason, and only then change the code. If you cannot reproduce it, say so
+and do not guess at a fix.
+
+A test cannot rely on the user's shell, their configuration, or a short temporary path.
 
 A test must also pass on Windows, which only CI runs, so a mistake there shows up after the
 push. Do not compare text that the host writes, only the part that `nvl` decides:

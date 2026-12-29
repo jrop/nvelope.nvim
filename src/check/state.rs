@@ -54,8 +54,8 @@ pub enum Change {
     AllWritten,
     /// One of the fields of the table got a value of this type.
     WrittenIn(Place, Type),
-    /// The list may have fewer items, or each list when it names none.
-    Removed(Option<Place>),
+    /// A list has fewer items. Another path may reach the same one, so this is about each list.
+    Removed,
 }
 
 struct Link {
@@ -172,7 +172,7 @@ impl Checker {
             Change::Holds(..) | Change::Means(..) | Change::OneOf(..) => false,
             Change::Assigned(other) => places().depends(place, *other),
             Change::AllWritten => places().step(place).is_some(),
-            Change::Removed(list) => places().goes_through_item(place, *list),
+            Change::Removed => places().goes_through_item(place),
             // Another path may reach the same table, so a fact about a field with this name
             // holds only when the new value agrees with it.
             Change::Written(written) => {

@@ -344,8 +344,10 @@ It checks the types against the LuaCATS annotations, and it is stricter than
 `emmylua_check`. List items and table values may be nil until the code tests
 them, and each parameter needs a type. `vim.json.decode` returns `unknown`. A
 cast must not name an unrelated type, or the type that the value already has. A
-function must not put a value in your table that the table's type does not allow.
-Write `Readonly<T>` for a table that a callback or a function only reads. The
+table with a declared type must not go where code can put other values in it: a
+`string[]` is no `(string|integer)[]`, unless the function only reads it. A body
+must pass for each `@overload`. Write `Readonly<T>` for a table that a callback or a
+class only reads. The
 editor needs `--- @alias Readonly<T> T` once in the project.
 
 It also reports `goto` and labels, an `else` after branches that all return, an
@@ -429,7 +431,7 @@ end)
 - A spec requires everything it uses. `nvl test` sets no global.
 - In Neovim, `require('nvl.test.neovim').Nvim.start()` starts a second Neovim that a
   spec drives with `run`, `input`, and `screen`. Call `stop()` at the end. `run` sends a
-  function without its upvalues.
+  function without its upvalues, so pass it what it needs: `nvl check` reports the others.
 
 ## Scripts
 
@@ -474,6 +476,8 @@ nvl run --neovim 0.10.4,0.11.7,nightly test   # on each, then exit 1 if any fail
 | `... .vendor.nvl.types is now nvl.types` | A build script has the old name. Write `require('nvl.types')`. |
 | `cannot find the module ...: add "embed" to \`virtual\` ...` | The project does not list this virtual module. Do what the message says. |
 | `undefined-global: 'vim' ...` | `nvelope.json` does not say that the project runs in Neovim. Add `"libs": ["neovim"]`. |
+| `unresolved-require` for an installed plugin | In a configuration of Neovim, add `"neovim-plugins"` to `libs`. In a plugin that others install, vendor the dependency, or use `pcall(require, 'name')`. |
+| `more than one installed plugin has the module ...` | Remove the copy that Neovim does not load. |
 | `<script> failed on Neovim <versions>` | Run one of them alone: `nvl run --neovim <version> <script>`. |
 | `vendor/ holds files the lock does not record; ...` | Stray files, often from a merge. Run `nvl install` to delete them. |
 | `nvelope.local.json overrides <alias>; ...` | A local override is in place. Run `nvl unlink <alias>` before you bundle. |

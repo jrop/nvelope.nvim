@@ -72,6 +72,14 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - An author states each call that a callback has to take, such as an error or a
   result, and a test of one value says what the other is (owner: jrop, consumer:
   tuis.nvim).
+- An author passes a function without annotations to a generic function, and the check
+  learns the result from what that function does (owner: jrop, 2026-12-28, consumer: the
+  planned async library).
+- An author writes the functions in a table for a generic function without annotations, and
+  the check gives them types from the other fields. A table of props is also checked when
+  the component is generic (owner: jrop, 2026-12-28, consumer: the pickers in tuis.nvim).
+- An author makes an object of a class with type parameters without a cast (owner: jrop,
+  2026-12-28, consumer: the planned async library).
 - An author learns where other code can run in the middle of a function, and
   where a function that waits cannot be used (owner: jrop, 2026-12-23. No sibling
   plugin suspends a coroutine yet).
@@ -100,9 +108,12 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - An author's findings and formatting leave out the folders that other tools fill,
   such as `target/` and `node_modules/` (owner: jrop, 2026-12-26, consumer:
   nvelope, whose Rust build holds Lua files of LuaJIT).
+- An author learns that two files give one type different meanings (owner: jrop,
+  2026-12-28, on trial, consumer: the sibling plugins).
 - An author gets the names that fit at the cursor while the line is still
-  incomplete: fields, methods, the keys that a table can still have, variables, and
-  globals (owner: jrop, 2026-12-25, consumer: nvelope's own `.nvim.lua`).
+  incomplete: fields, methods, the keys that a table can still have, variables,
+  globals, and the modules that a `require` can load (owner: jrop, 2026-12-25, consumer:
+  nvelope's own `.nvim.lua`).
 - An author sees each place where `any` turns the check off, whether an annotation
   writes it or a value brings it in
   (owner: jrop, 2026-12-23, consumer: nvelope).
@@ -139,6 +150,10 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - A project says which hosts its code runs in, such as Neovim, and the check knows the
   names of those hosts and no others (owner: jrop, 2026-12-26, consumers: the sibling
   plugins).
+- A configuration of Neovim uses the plugins that its user installed, and the check knows
+  their modules and types. A project asks for this, because a plugin for others must not
+  pass only on its author's computer (owner: jrop, 2026-12-28, consumer: jrop's
+  configuration, where the check found two calls of a function that no longer exists).
 - A coding agent can ask nvelope how to use it (consumer: jrop's agents).
 
 ## Engineering features
@@ -205,6 +220,8 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   string or for a variable that has the same name (on 2026-12-22, a text search
   missed 23 definitions in Neovim, so the check said that `vim.validate` does
   not exist).
+- A git submodule changes no finding, also one that an older branch left behind (on
+  2026-12-28, two of them gave tuis.nvim 792 errors on one computer and none on another).
 - The check asks for proof where a value can be nil or unknown, and does not
   guess in favor of the code (owner's choice: strict over lenient).
 - A type without nil is a promise: a variable, and each required field of a new object, has
@@ -213,6 +230,19 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - An object of a child class can go wherever its parent can, and modules that load each
   other are an error (owner: jrop. On 2026-12-26, the check accepted ten programs that
   broke one of the two and then failed).
+- A table with a declared type goes only where no code can put another value in it, and
+  one without a declared type gets the wider type (owner: jrop. On 2026-12-28, 25 of
+  about 400 programs that crash passed the check for this reason, or because a body did
+  not take the arguments of its own overload).
+- An annotation is not proof that something exists. A class has to define the methods and
+  operators that it declares, and a list has to be long enough for the call (owner: jrop, who
+  asked on 2026-12-28 to close the known gaps. 17 programs that crash passed the check).
+  The same is true for the fields of a class's own table, and for a global that no library
+  declares (owner: jrop, 2026-12-28).
+- A spec cannot send a function to another Neovim that uses a variable from outside, because
+  that variable is nil there (owner: jrop, 2026-12-28).
+- The arguments that a function passes on with `...` are checked like the others (owner: jrop,
+  2026-12-28).
 - The checked project's Neovim version decides what exists (`vim.validate`
   takes one argument in 0.10 and up to five in 0.11).
 - A check that starts from what an earlier one knows says the same as a new check
@@ -227,7 +257,9 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - A check never crashes because of the order in which it reads files (on 2026-12-27, the
   check of morph.nvim against Neovim 0.11.7 did).
 - A check ends, whatever the code (on 2026-12-26, the check of Neovim's own `health.lua`
-  did not, because its generic methods call each other).
+  did not, because its generic methods call each other. On 2026-12-28, a program of 13 lines
+  did not either). When a mistake in the check makes a file take too much work, the check
+  names the file and the line, and checks the others (owner: jrop).
 
 ### How the source is read
 

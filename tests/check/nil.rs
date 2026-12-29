@@ -131,18 +131,6 @@ end
 }
 
 #[test]
-fn takes_a_map_from_a_fixed_set_of_names_to_have_them_all() {
-    expects(
-        r#"
---- @type table<'a'|'b', string>
-local names = { a = 'x', b = 'y' }
-print(names.a:upper())
-return names
-"#,
-    );
-}
-
-#[test]
 fn lets_a_callback_see_the_variable_that_its_own_call_gives_a_value() {
     expects(
         r#"
@@ -331,7 +319,10 @@ fn chooses_an_overload_by_the_value_of_an_argument_with_an_or() {
 --- @param next fun(state: integer): T
 --- @return T
 --- @overload fun<T>(list: T[]): T
-local function first(next) return next(1) end
+local function first(next)
+  if type(next) == 'table' then return assert(next[1]) end
+  return next(1)
+end
 --- @param names string[]?
 return function(names)
   print(first(names or {}):upper())
@@ -1157,6 +1148,37 @@ local function add() a, b = a + 1, b + 1 end
 local function show() print(a + 1, b + 1) end
 add()
 show()
+"#,
+    );
+}
+
+#[test]
+fn a_second_name_can_make_a_list_shorter() {
+    expects(
+        r#"
+local names = { 'a' } --- @type string[]
+local same = names
+if #names > 0 then
+  table.remove(same)
+  print(names[1]:upper()) -- expect: need-check-nil
+end
+"#,
+    );
+}
+
+#[test]
+fn a_loop_calls_its_function() {
+    expects(
+        r#"
+local text = { value = 'a' } --- @type { value?: string }
+if text.value then
+  local function take()
+    local value = text.value
+    text.value = nil
+    return value
+  end
+  for _ in take do print(text.value:upper()) end -- expect: need-check-nil
+end
 "#,
     );
 }

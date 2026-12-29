@@ -192,6 +192,23 @@ describe('Nvim', function()
     assert.deep_equal(#assert(screen[1]), 40)
   end)
 
+  it('captures a new float in its place before the child is idle', function()
+    -- Neovim redraws by itself when it is idle, which would hide a capture that redraws too
+    -- little. `vim.wait` answers the request from `screen` before the child is idle.
+    nv:notify(
+      'nvim_exec_lua',
+      [[
+        local buf = vim.api.nvim_create_buf(false, true)
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'float' })
+        local config = { relative = 'editor', anchor = 'NE', row = 0, col = 40, width = 5, height = 1 }
+        vim.api.nvim_open_win(buf, false, config)
+        vim.wait(100)
+      ]],
+      {}
+    )
+    assert.equal(nv:screen()[1], (' '):rep(35) .. 'float')
+  end)
+
   it('drains scheduled child work', function()
     nv:run(function()
       _G.drained = false

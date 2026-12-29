@@ -9,11 +9,23 @@ use crate::check::types::{Facts, Field, Fields, Function, Kind as TypeKind, Pack
 use crate::literal::Key;
 use crate::{builtin, virtual_module};
 use crate::parser::{Kind, NodeId};
+use std::collections::BTreeSet;
 use std::rc::Rc;
+
+fn meta_field(meta: &Type, name: &str) -> Option<Type> {
+    let fields = meta.shape()?.fields.borrow();
+    fields.get(&Key::String(name.into())).map(|field| field.ty.clone())
+}
 
 impl Checker {
     /// What a call gives when the checker computes it, or None when the signature says it.
-    pub(super) fn special_call(&self, operation: &str, node: NodeId, arguments: &[NodeId]) -> Option<Vec<Pack>> {
+    pub(super) fn special_call(
+        &self,
+        operation: &str,
+        node: NodeId,
+        arguments: &[NodeId],
+        want: Option<&Type>,
+    ) -> Option<Vec<Pack>> {
         let first = *arguments.first()?;
         let one = |t: Type| vec![Pack::of(vec![t])];
         match operation {
@@ -44,7 +56,7 @@ impl Checker {
                 }
                 Some(self.protected(node, first, arguments.get(2..).unwrap_or_default()))
             }
-            "setmetatable" => Some(one(self.call_setmetatable(node, first, *arguments.get(1)?))),
+            "setmetatable" => Some(one(self.call_setmetatable(node, first, *arguments.get(1)?, want))),
             "pairs" => Some(one(self.call_pairs(node, first))),
             "ipairs" => Some(one(self.call_ipairs(first))),
             _ => None,
@@ -52,7 +64,7 @@ impl Checker {
     }
 
     /// Why the running code cannot require the module `name`.
-    fn problem_of_require(&self, name: &str, is_found: bool) -> Option<String> {
+    pub(in crate::check) fn problem_of_require(&self, name: &str, is_found: bool) -> Option<String> {
         if let Some(builtin) = self.builtin_module(name) {
             let file = self.current();
             let is_script = file.path.ends_with(".build.lua");
@@ -60,7 +72,10 @@ impl Checker {
             return (!is_there).then(|| format!("`{name}` exists only in {}", builtin.place));
         }
         if is_found {
-            return None;
+            let paths = self.plugin_modules(name);
+            let is_ambiguous = paths.len() > 1;
+            return is_ambiguous
+                .then(|| format!("more than one installed plugin has the module `{name}`: {}", paths.join(", ")));
         }
         let virtual_kind = virtual_module::kind(name).map(virtual_module::advice);
         let lib = builtin::named(name).and_then(|builtin| builtin.lib);
@@ -137,7 +152,7 @@ impl Checker {
     }
 
     /// What calling a table calls: its `__call` without the first parameter.
-    fn without_self(&self, function: &Type) -> Type {
+    pub(super) fn without_self(&self, function: &Type) -> Type {
         let mut out = function.function().expect("a `__call` is a function").clone();
         if out.params.is_empty() {
             out.vararg = Some(self.any());
@@ -147,7 +162,66 @@ impl Checker {
         self.new_fn(out)
     }
 
-    fn call_setmetatable(&self, node: NodeId, target: NodeId, meta_node: NodeId) -> Type {
+    /// Notes that code makes the table of a class, and that Lua looks in `next` for what that
+    /// table does not have itself.
+    pub(super) fn find_next_in(&self, class: &Type, next: Option<Type>) {
+        let class = class.class().expect("only a class has a table");
+        self.current().learned.tables.borrow_mut().entry(class.id).or_default().extend(next);
+    }
+
+    /// Where a table with this metatable sends a read of a field that it does not have.
+    pub(super) fn index_of_meta(&self, meta: &Type) -> Option<Type> {
+        let name = Key::String("__index".into());
+        match meta.class() {
+            Some(class) => self.class_member(class, &name).map(|field| field.ty),
+            None if meta.shape().is_some() => self.member_type(meta, &Lookup::Name(name)),
+            None => Some(self.any()),
+        }
+    }
+
+    /// Notes what the metatable of a class's table, or of an object, gives the class.
+    pub(super) fn set_class_meta(&self, class: &Type, meta: &Type, at: NodeId) {
+        if self.has_table(class.class().expect("only a class has a table")) {
+            self.find_next_in(class, self.index_of_meta(meta));
+        }
+        if let Some(call) = meta_field(meta, "__call").filter(Type::is_fn) {
+            let class = class.class().expect("only a class has a table");
+            self.check_metamethod(class, b"__call", &call, at);
+            self.current().learned.called.borrow_mut().insert(class.id, self.without_self(&call));
+        }
+    }
+
+    /// The class whose table a variable holds.
+    pub(super) fn class_table(&self, node: NodeId) -> Option<Type> {
+        self.info(self.binding(self.current().tree().strip(node))?).class
+    }
+
+    /// Reports what a class says about its objects, and what an object with the table of that
+    /// class as its metatable does not have.
+    fn check_class_table(&self, node: NodeId, t: &Type) {
+        let class = t.class().expect("only a class has a table");
+        if !self.has_table(class) {
+            return;
+        }
+        let (mut missing, index) = (BTreeSet::new(), self.index_of_meta(t));
+        for name in self.methods(t).into_keys() {
+            match &index {
+                Some(index) if self.finds(index, &name) => {}
+                Some(_) => _ = missing.insert(name),
+                None => _ = missing.insert(Key::String("__index".into())),
+            }
+        }
+        let docs = class.docs.borrow().clone();
+        for operator in docs.iter().flat_map(|doc| &doc.operators).filter(|operator| operator.name != "call") {
+            let name = Key::String(format!("__{}", operator.name).into());
+            if !self.finds(t, &name) {
+                missing.insert(name);
+            }
+        }
+        self.report_missing(node, t, &missing.into_iter().collect::<Vec<_>>());
+    }
+
+    fn call_setmetatable(&self, node: NodeId, target: NodeId, meta_node: NodeId, want: Option<&Type>) -> Type {
         const CODE: &str = "param-type-mismatch";
         let file = self.current();
         let table = &self.basic().table;
@@ -157,39 +231,38 @@ impl Checker {
             let literal = file.tree().strip(target);
             match file.tree().kind(literal) {
                 Kind::Table { .. } if !self.has_cast(literal) => {
-                    let missing = self.build_partly(literal, &meta);
+                    self.check_class_table(literal, &meta);
+                    let (object, missing) = self.made_object(literal, &meta, want);
                     match self.frame().unset.borrow_mut().get_mut(&node) {
                         Some(unset) => *unset = missing,
-                        None => self.report_missing(literal, &meta, &missing),
+                        None => self.report_missing(literal, &object, &missing),
                     }
+                    return object;
                 }
                 _ => {
                     self.fit(target, &self.expr(target, None), table, CODE, None);
+                    if let Some(class) = self.class_table(target) {
+                        self.set_class_meta(&class, &meta, meta_node);
+                    }
                 }
             }
             return meta;
         }
         let value = self.expr(target, None);
         self.fit(target, &value, table, CODE, None);
-        let field = |name: &str| {
-            let fields = meta.shape()?.fields.borrow();
-            fields.get(&Key::String(name.into())).map(|field| field.ty.clone())
-        };
-        let call = field("__call").filter(Type::is_fn);
-        if let (Some(class), Some(call)) = (value.class(), &call) {
-            file.learned.called.borrow_mut().insert(class.id, self.without_self(call));
+        if value.class().is_some() {
+            self.set_class_meta(&value, &meta, meta_node);
         }
+        let field = |name| meta_field(&meta, name);
         let (Some(shape), Some(meta_shape)) = (value.open_shape(), meta.shape()) else { return value };
         if let Some(index) = field("__index") {
             let place = self.force(&index);
-            if place.is_fn() {
-                *shape.meta.borrow_mut() = Some(self.any());
-            } else if place != value {
+            if place != value {
                 *shape.meta.borrow_mut() = Some(place);
             }
         }
-        if let Some(call) = &call {
-            *shape.call.borrow_mut() = Some(self.without_self(call));
+        if let Some(call) = field("__call").filter(Type::is_fn) {
+            *shape.call.borrow_mut() = Some(self.without_self(&call));
         }
         *meta_shape.instance.borrow_mut() = Some(Rc::downgrade(&value.0));
         value
@@ -326,7 +399,11 @@ impl Checker {
         if !is_known || !self.index_of(table).is_empty() {
             return None;
         }
-        self.fields(table)
+        let mut fields = self.fields(table)?;
+        if let Some(class) = table.class() {
+            self.class_members(class).into_iter().for_each(|(name, field)| _ = fields.entry(name).or_insert(field));
+        }
+        Some(fields)
     }
 
     /// The fields of a table after another one gives it `later`.
@@ -356,7 +433,6 @@ impl Checker {
         let Some(position) = written else { return };
         let written = &arguments[position];
         let Some(given) = &written.ty else { return };
-        self.change(written);
         let wants_list = |param: &Param| param.ty.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Array(_)));
         if matches!(given.kind, TypeKind::Tuple(_)) && function.params.get(position).is_some_and(wants_list) {
             self.report(written.node, "param-type-mismatch", || {
@@ -367,7 +443,7 @@ impl Checker {
         let operation = facts.operation.as_deref();
         let appends_one = operation == Some("append");
         if !(appends_one && arguments.len() < 3 || operation == Some("append_all")) {
-            self.add_change(Change::Removed(list));
+            self.add_change(Change::Removed);
             self.frame().effects.borrow_mut().shrinks = true;
         }
         let last = arguments.len() - 1;
@@ -381,17 +457,23 @@ impl Checker {
                 && self.members(given).iter().filter_map(|t| self.fields(t)).any(|fields| fields.contains_key(name))
                 && let Key::String(text) = name
             {
-                self.put(written, &Step::Field(text.clone()), key, &self.nil());
+                let step = Step::Field(text.clone());
+                self.put(given, &step, key, &self.nil());
+                if self.members(given).iter().any(|t| !self.may_hold(t, &step, key, &self.nil())) {
+                    self.report(written.node, "param-type-mismatch", || {
+                        format!("`{}` needs the field `{}`", self.show(given), String::from_utf8_lossy(text))
+                    });
+                }
             }
         } else if appends_one {
-            self.put(written, &Step::Item, &self.integer(), &added);
+            self.put(given, &Step::Item, &self.integer(), &added);
             if let Some(list) = list.filter(|_| arguments.len() == 2 && !added.is_any()) {
                 self.know(self.last_place(list), added);
             }
         } else if operation == Some("append_all")
-            && let Some((item, _)) = self.member(&added, &Lookup::Type(self.integer()))
+            && let Some(item) = self.item_type(&added)
         {
-            self.put(written, &Step::Item, &self.integer(), &self.non_nil(&item));
+            self.put(given, &Step::Item, &self.integer(), &self.non_nil(&item));
         }
     }
 

@@ -1,4 +1,5 @@
 //! Statements, loops, and what comments say about them.
+use super::calls::is_function;
 use super::functions::Owner;
 use super::{Block, FieldName, field_parts};
 use crate::check::Checker;
@@ -10,7 +11,7 @@ use crate::check::types::{Kind as TypeKind, Pack, Type, Vars};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op, Tree};
 use crate::types::docs::{Doc, DocCast, without_comment};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 /// The value at `i`, or the last one, which may give several.
@@ -95,23 +96,44 @@ impl Checker {
         Some(self.class(&decl, decl.params.clone()))
     }
 
-    fn define_class(&self, class: &Type, value: Option<NodeId>) {
-        let Some(value) = value else { return };
+    /// Notes the declared fields that the new table of a class does not have yet. `given` holds
+    /// the ones in its constructor.
+    fn lack_fields(&self, table: Place, class: &Type, given: &BTreeSet<Key>) {
+        let decl = class.class().expect("only a class has a table");
+        let next = self.current().learned.tables.borrow().get(&decl.id).cloned().unwrap_or_default();
+        let is_missing = |name: &Key| !given.contains(name) && !next.iter().any(|next| self.finds(next, name));
+        let names: Vec<Key> = decl.declared.borrow().keys().cloned().collect();
+        for name in names.iter().filter(|name| is_missing(name)) {
+            self.know(self.field_place(table, name), self.nil());
+        }
+    }
+
+    /// Reads the statement that makes the table of a class, and gives the names of the fields in
+    /// its constructor.
+    fn define_class(&self, class: &Type, value: Option<NodeId>) -> BTreeSet<Key> {
         let decl = class.class().expect("a class comment declares a class");
+        let mut given = BTreeSet::new();
+        self.find_next_in(class, None);
+        let Some(value) = value else {
+            self.find_next_in(class, Some(self.any()));
+            return given;
+        };
         let file = self.current();
         let tree = file.tree();
         let mut table = tree.strip(value);
         if let Some(arguments) = self.call_to(table, "setmetatable")
             && let Some(target) = arguments.first()
         {
-            if let Some(meta) = arguments.get(1) {
-                self.expr(*meta, None);
+            if let Some(at) = arguments.get(1) {
+                let meta = self.expr(*at, None);
+                self.set_class_meta(class, &meta, *at);
             }
             table = tree.strip(*target);
         }
         let Kind::Table { fields, .. } = tree.kind(table) else {
-            self.expr(table, None);
-            return;
+            let made = self.expr(table, None);
+            self.find_next_in(class, Some(made));
+            return given;
         };
         self.see(table, class);
         for field in &fields.items {
@@ -126,6 +148,7 @@ impl Checker {
             }
             if let Some(name) = &name {
                 self.provide(decl, name);
+                given.insert(name.clone());
             }
             if let Some(wanted) = wanted {
                 self.fit(value, &t, &wanted, "assign-type-mismatch", None);
@@ -133,6 +156,7 @@ impl Checker {
                 self.add_member(decl, &name, &t, is_stated, key);
             }
         }
+        given
     }
 }
 
@@ -210,6 +234,7 @@ impl Checker {
 
     fn statement(&self, node: NodeId) {
         let file = self.current();
+        self.reach(&file, file.tree().span(node));
         match file.tree().kind(node) {
             Kind::Local { names, values, .. } => self.local(node, &names.items, &values.items),
             Kind::LocalFunction { name, body, .. } => self.local_function(node, *name, *body),
@@ -306,8 +331,9 @@ impl Checker {
             self.change_info(binding, |info| {
                 (info.class, info.declared) = (Some(class.clone()), Some(class.clone()));
             });
-            self.define_class(&class, values.first().copied());
-            return self.declare(binding, &class, true);
+            let given = self.define_class(&class, values.first().copied());
+            self.declare(binding, &class, true);
+            return self.lack_fields(self.root(binding), &class, &given);
         }
         let types = doc.map(|doc| &doc.types[..]).unwrap_or_default();
         let declared: Vec<Type> = types.iter().map(|read| self.resolve(read, &frame.vars)).collect();
@@ -344,6 +370,9 @@ impl Checker {
                 !self.has_writes(binding) && values.get(i).is_some_and(|value| self.is_global(*value));
             self.change_info(binding, |info| info.is_global = is_global);
             self.declare(binding, &t, true);
+            if values.get(i).is_some_and(|value| is_function(file.tree(), *value)) {
+                self.name_function(&t, binding);
+            }
             places.push((i, self.root(binding)));
             let unset = values.get(i).and_then(|value| frame.unset.borrow_mut().remove(&file.tree().strip(*value)));
             let later = value_for(values, i).map(|value| self.set_later(value, &t)).unwrap_or_default();
@@ -403,6 +432,16 @@ impl Checker {
         }
     }
 
+    /// Notes that a new variable always holds this function.
+    fn name_function(&self, made: &Type, binding: BindingId) {
+        if !self.has_writes(binding)
+            && made.body().is_some()
+            && let Some(mut function) = made.function_mut()
+        {
+            function.name_of = Some(binding);
+        }
+    }
+
     fn local_function(&self, node: NodeId, name: NodeId, body: NodeId) {
         let file = self.current();
         let doc = file.doc_above(file.tree().span(node));
@@ -410,17 +449,16 @@ impl Checker {
         self.declare(binding, &self.any(), false);
         let made = self.closure(node, body, doc, None);
         let place = self.root(binding);
-        let is_constant = !self.has_writes(binding);
+        self.name_function(&made, binding);
         {
             let mut function = made.function_mut().expect("a closure is a function");
             // The body can call the function itself.
             let env = function.env.as_mut().expect("a closure has a place");
             env.state.add(Change::Holds(place, made.clone()));
-            function.name_of = is_constant.then_some(binding);
         }
         self.know(place, made.clone());
         self.see(name, &made);
-        if is_constant {
+        if !self.has_writes(binding) {
             self.change_info(binding, |info| info.recorded = Some(made));
         } else {
             self.record(binding, &made);
@@ -551,7 +589,7 @@ impl Checker {
         self.swap_state(self.join(done, last));
     }
 
-    fn return_statement(&self, node: NodeId, values: &[NodeId]) {
+    pub(super) fn return_statement(&self, node: NodeId, values: &[NodeId]) {
         let frame = self.frame();
         let want = frame.want.clone();
         let packs = self.values(values, |i| want.as_ref().map(|want| self.at(want, i)));
@@ -563,14 +601,19 @@ impl Checker {
         self.set_dead(Some(Dead::Stopped));
     }
 
-    /// Reports an object that leaves the function before each required field has a value.
-    fn check_is_complete(&self, node: NodeId) {
-        let Some(place) = self.place(node) else { return };
-        let t = self.look(node);
+    /// The required fields of an object that do not have a value yet.
+    pub(super) fn unset_fields(&self, place: Place, t: &Type) -> Vec<Key> {
         let fields = self.copy_state().fields_of(place, &self.places.borrow());
-        let is_unset = |name: &Key| self.unset_field(&t, name, self.field_place(place, name)).is_some();
-        let missing: Vec<Key> = fields.into_iter().map(Key::String).filter(is_unset).collect();
-        self.report_missing(node, &t, &missing);
+        let is_unset = |name: &Key| self.unset_field(t, name, self.field_place(place, name)).is_some();
+        fields.into_iter().map(Key::String).filter(is_unset).collect()
+    }
+
+    /// Reports an object that leaves the function before each required field has a value. The
+    /// table of a class is not an object, and it can lack what each object has.
+    fn check_is_complete(&self, node: NodeId) {
+        let Some(place) = self.place(node).filter(|_| self.class_table(node).is_none()) else { return };
+        let t = self.look(node);
+        self.report_missing(node, &t, &self.unset_fields(place, &t));
     }
 
     fn check_return(&self, node: NodeId, values: &[NodeId], packs: &[Pack], want: &[Pack]) {
@@ -580,17 +623,31 @@ impl Checker {
             let mut fits = None;
             let mut bad = 0;
             for option in want {
-                let is_bad = |(i, t): (usize, &Type)| !self.is_sub(&self.value_at(pack, i), t);
+                let is_bad =
+                    |(i, t): (usize, &Type)| !t.is_variadic() && !self.is_sub(&self.value_at(pack, i), t);
                 match option.items.iter().enumerate().position(is_bad) {
                     Some(i) => bad = i,
                     None => fits = fits.or(Some(option)),
                 }
             }
             let Some(fits) = fits else {
-                self.fit(value_at(bad), &self.value_at(pack, bad), &self.at(want, bad), CODE, None);
+                let fits = self.fit(value_at(bad), &self.value_at(pack, bad), &self.at(want, bad), CODE, None);
+                // Each value can be right by itself and wrong with the others.
+                let may_be = |option: &Pack| {
+                    option.items.iter().enumerate().all(|(i, t)| self.overlap(&self.value_at(pack, i), t))
+                };
+                if fits && !want.iter().any(may_be) {
+                    let list = |packs: &[Pack]| {
+                        let shown = packs.iter().map(|pack| format!("`{}`", self.show(&self.pack(pack.clone()))));
+                        shown.collect::<Vec<_>>().join(" or ")
+                    };
+                    self.report(value_at(bad), CODE, || {
+                        format!("expected {} but found {}", list(want), list(std::slice::from_ref(pack)))
+                    });
+                }
                 return;
             };
-            for (i, t) in fits.items.iter().enumerate() {
+            for (i, t) in fits.items.iter().enumerate().filter(|(_, t)| !t.is_variadic()) {
                 self.fit(value_at(i), &self.value_at(pack, i), t, CODE, None);
             }
         }
@@ -718,7 +775,7 @@ impl Checker {
         if !iterator.is_any() {
             iterator = self.need(iterated, &iterator, "iterate with");
         }
-        let (mut rets, mut runs_code) = (Vec::new(), Vec::new());
+        let (mut rets, mut called) = (Vec::new(), Vec::new());
         for member in self.members(&iterator) {
             let Some(function) = self.call_of(&member) else {
                 if !matches!(member.kind, TypeKind::Any | TypeKind::Function | TypeKind::Never) {
@@ -730,8 +787,9 @@ impl Checker {
                 continue;
             };
             let coroutine = function.function().and_then(|function| function.coroutine.clone());
-            if coroutine.is_some() || self.suspends(&function, &mut HashSet::new()) {
-                runs_code.push(function.clone());
+            // Of a function that only a type describes, nothing says what else it does.
+            if function.body().is_some() || self.suspends(&function, &mut HashSet::new()) {
+                called.push(function.clone());
             }
             let given = self.returns(&function);
             // The loop calls it with its state, which is nil here, and the last value.
@@ -744,7 +802,7 @@ impl Checker {
             rets.extend(if goes_on.is_empty() { given.to_vec() } else { goes_on });
         }
         let enter = || {
-            for function in &runs_code {
+            for function in &called {
                 self.after_call(Some(function), &[]);
             }
             for (i, name) in names.iter().enumerate() {

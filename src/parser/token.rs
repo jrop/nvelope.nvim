@@ -46,7 +46,7 @@ impl TokenKind {
 
 /// Where something is in a source. `start` and `end` are byte offsets from 0, and
 /// `end` is just past the last byte. Lines and columns count from 1, in bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub start: u32,
     pub end: u32,

@@ -1,10 +1,11 @@
 //! What a test says about the places that it reads.
+use super::calls::Argument;
 use crate::check::Checker;
 use crate::check::place::Place;
 use crate::check::program::constant;
 use crate::check::relate::Lookup;
 use crate::check::state::{Branches, Change, Dead, Group, Told};
-use crate::check::types::{Kind as TypeKind, Type};
+use crate::check::types::{ClassDecl, Kind as TypeKind, Type};
 use crate::literal::Key;
 use crate::parser::{Kind, NodeId, Op};
 use std::rc::Rc;
@@ -124,7 +125,7 @@ impl Checker {
         if t.is_never() {
             // No value is left, as after a branch for each tag of a union. The first pass does
             // not know every type yet, so it goes on.
-            if !self.is_quiet() && !may_be_absent {
+            if (!self.is_quiet() || self.trial_here().is_some()) && !may_be_absent {
                 self.set_dead(Some(Dead::NoValue));
             }
             return;
@@ -272,12 +273,18 @@ impl Checker {
         }
         let meta = self.call_to(meaning, "getmetatable").and_then(|arguments| arguments.first().copied());
         let other = self.look(right);
-        if let Some(meta) = meta.filter(|_| yes) {
-            let instance = instance_of(&other);
-            if other.class().is_some() || instance.is_some() {
-                self.narrow_place(meta, false, |_| instance.unwrap_or_else(|| other.clone()));
-                return;
-            }
+        if let Some(meta) = meta
+            && let Some(object) = instance_of(&other).or_else(|| other.class().is_some().then(|| other.clone()))
+        {
+            // An object of a child class has another metatable, and a plain table can stand for an
+            // object that has no methods.
+            let is_only = |class: &&Rc<ClassDecl>| {
+                !self.methods(&object).is_empty() && self.child_classes(&class.name).is_empty()
+            };
+            let only = object.class().filter(is_only).map(|class| class.id);
+            let is_other = |t: &Type| only.is_none() || t.class().map(|class| class.id) != only;
+            self.narrow_place(meta, false, |t| if yes { object.clone() } else { self.filter(t, is_other) });
+            return;
         }
         self.narrow_place(left, other.is_nil(), |t| {
             let kept = self.by_equality(t, &other, yes);
@@ -293,6 +300,27 @@ impl Checker {
         if meaning != tree.strip(left) {
             self.narrow_place(meaning, other.is_nil(), |t| self.by_equality(t, &other, yes));
         }
+    }
+
+    /// `vim.validate('name', value, 'string', is_optional)`, which raises an error for a value of
+    /// another kind.
+    pub(super) fn check_validated(&self, value: &Argument, kind: &Argument, is_optional: Option<&Argument>) {
+        let kind = self.type_of(kind);
+        let Some(name) = kind.string_literal().filter(|name| *name != b"callable") else { return };
+        let is_optional = is_optional.is_some_and(|option| self.type_of(option) == self.basic().yes);
+        let valid = |t: &Type| self.optional_if(self.by_kind(t, name, true), is_optional && self.may_be_nil(t));
+        let t = self.type_of(value);
+        if self.non_nil(&valid(&t)).is_never() && !(is_optional && t.is_nil()) {
+            self.report(value.node, "param-type-mismatch", || {
+                format!("expected `{}` but found `{}`", String::from_utf8_lossy(name), self.show(&t))
+            });
+        } else {
+            self.narrow_place(value.node, false, valid);
+        }
+    }
+
+    fn may_be_nil(&self, t: &Type) -> bool {
+        self.has_nil(t) || t.is_any() || t.is_unknown()
     }
 
     /// `#list` compared with a number, or an index compared with `#list`.

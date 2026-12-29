@@ -284,8 +284,10 @@ end
 -- so calling the namespace keeps the built-in `assert(value, msg)` form
 -- working. It is `ok`, inlined so `fail`'s level still lands on the spec.
 setmetatable(M, {
-  --- @param value unknown
+  --- @generic T
+  --- @param value T?
   --- @param msg string?
+  --- @return T
   __call = function(_, value, msg)
     if not value then fail('ok', msg, 'expected a truthy value', value, true) end
     return value

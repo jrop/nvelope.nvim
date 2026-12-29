@@ -4,7 +4,10 @@ use crate::project;
 use nvelope::check::{Checker, Finding, with_deep_stack};
 use nvelope::files::{own_lua, read, write};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 enum Step {
@@ -14,6 +17,15 @@ enum Step {
     Complete(String, usize),
     Define(String, usize),
     Check,
+}
+
+impl Step {
+    fn name(&self) -> String {
+        match self {
+            Step::Edit { path, how, .. } => format!("{path}: {how}"),
+            other => format!("{other:?}"),
+        }
+    }
 }
 
 type Texts = BTreeMap<String, Vec<u8>>;
@@ -121,7 +133,26 @@ fn find_what_a_new_check_finds() {
     });
 }
 
+/// Ends the test when an edit takes too long, because a test cannot stop a thread that hangs.
+fn watch(seed: u64, steps: &Receiver<String>) {
+    const LONGEST: Duration = Duration::from_secs(120);
+    let mut last = String::new();
+    loop {
+        match steps.recv_timeout(LONGEST) {
+            Ok(step) => last = step,
+            Err(RecvTimeoutError::Disconnected) => return println!("seed {seed} ended after: {last}"),
+            Err(RecvTimeoutError::Timeout) => {
+                // The test runner shows nothing that `println!` wrote before the end of a process.
+                writeln!(std::io::stderr(), "seed {seed} hangs after: {last}").unwrap();
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
 fn compare_after(edits: u64, seed: u64) {
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || watch(seed, &receiver));
     let mut state = seed * 0x9E37_79B9;
     let mut below = |end: usize| {
         state ^= state << 13;
@@ -153,6 +184,7 @@ fn compare_after(edits: u64, seed: u64) {
                 _ => edit(path, &text, &mut below),
             };
             let is_edit = matches!(step, Step::Edit { .. } | Step::Undo(_));
+            sender.send(format!("edit {done}, {}", step.name())).unwrap();
             take(&kept, &mut texts, &step);
             steps.push(step);
             if !is_edit {
@@ -167,12 +199,7 @@ fn compare_after(edits: u64, seed: u64) {
                 continue;
             }
             let steps = shrink(root, steps);
-            for step in &steps {
-                match step {
-                    Step::Edit { path, how, .. } => println!("{path}: {how}"),
-                    other => println!("{other:?}"),
-                }
-            }
+            steps.iter().for_each(|step| println!("{}", step.name()));
             panic!("{:#?}", replay(root, &steps));
         }
     });

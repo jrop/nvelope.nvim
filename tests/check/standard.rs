@@ -1,5 +1,5 @@
 //! What the check knows of Lua's own library.
-use crate::{check, project};
+use crate::{check, expects, project};
 
 fn codes_of(source: &str) -> Vec<String> {
     let folder = project(&[("lua/demo/init.lua", source)]);
@@ -33,4 +33,24 @@ fn has_every_global_of_luajit_and_every_field_of_its_libraries() {
 fn has_no_function_that_only_a_later_lua_has() {
     let found = codes_of("print(rawlen)\n");
     assert!(matches!(&found[..], [only] if only.starts_with("undefined-global")), "{found:#?}");
+}
+
+#[test]
+fn a_global_that_no_library_declares_is_what_the_file_gives_it() {
+    expects(
+        r#"
+print(_G.no_such_global.name) -- expect: need-check-unknown
+print(_G.string.format('%d', 1), _G.vim.fn.has 'nvim')
+if type(_G.other) == 'string' then print(_G.other:upper()) end
+
+local function fill() _G.names = { 'a' } end -- expect: shared-name
+fill()
+print(#_G.names, _G.names.nope) -- expect: undefined-field
+function _G.show(text) print(text) end -- expect: shared-name, missing-param-type
+_G.show 'a'
+_G.count = nil -- expect: shared-name
+_G.count = 1 -- expect: shared-name
+print(function() return _G.count + 1 end) -- expect: need-check-nil
+"#,
+    );
 }

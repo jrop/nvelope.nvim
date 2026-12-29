@@ -155,3 +155,180 @@ return { Base = Base, Child = Child }
 "#,
     );
 }
+
+/// Since Neovim 0.12, `vim.api.keyset.win_config` has a child class, for example.
+#[test]
+fn a_table_for_a_parent_can_only_have_the_fields_of_a_child_too() {
+    expects(
+        r#"
+--- @class demo.Opts
+--- @field title? string
+
+--- @class demo.SavedOpts: demo.Opts
+--- @field id? integer
+
+--- @class demo.SharedOpts: demo.SavedOpts
+--- @field owner? string
+
+--- @param opts demo.Opts
+local function open(opts)
+  for key in pairs(opts) do assert(key ~= 'titel', 'unknown key ' .. key) end
+end
+open { title = 'Files', id = 1, owner = 'me' }
+open { titel = 'Files' } -- expect: inject-field
+"#,
+    );
+}
+
+#[test]
+fn knows_the_ways_to_give_a_class_the_methods_of_its_parent() {
+    expects(
+        r#"
+--- @class demo.Panel
+local Panel = {}
+Panel.__index = Panel
+function Panel:show() print(self) end
+--- @param child table
+--- @param parent table
+local function extend(child, parent) return setmetatable(child, { __index = parent }) end
+
+--- @class demo.A: demo.Panel
+local A = extend({}, Panel)
+A.__index = A
+setmetatable({}, A):show()
+
+--- @class demo.B: demo.Panel
+local B = {}
+B.__index = B
+extend(B, Panel)
+setmetatable({}, B):show()
+
+--- @class demo.C: demo.Panel
+local C = setmetatable({}, Panel)
+C.__index = C
+setmetatable({}, C):show()
+
+--- @class demo.D: demo.Panel
+local D = vim.tbl_extend('force', {}, Panel)
+D.__index = D
+setmetatable({}, D):show()
+
+--- @class demo.E: demo.Panel
+local E = { __index = Panel }
+setmetatable({}, E):show()
+
+--- @class demo.F: demo.C
+local F = setmetatable({}, { __index = C })
+F.__index = F
+setmetatable({}, F):show()
+"#,
+    );
+}
+
+#[test]
+fn an_object_finds_only_what_the_index_of_its_class_leads_to() {
+    expects(
+        r#"
+--- @class demo.Panel
+local Panel = {}
+function Panel:show() print(self) end
+local panel = setmetatable({}, Panel) -- expect: missing-fields
+panel:show()
+"#,
+    );
+    expects(
+        r#"
+--- @class demo.Panel
+local Panel = {}
+Panel.__index = Panel
+function Panel:show() print(self) end
+--- @class demo.Popup: demo.Panel
+local Popup = {}
+Popup.__index = Popup
+local popup = setmetatable({}, Popup) -- expect: missing-fields
+popup:show()
+"#,
+    );
+}
+
+#[test]
+fn a_class_defines_the_operators_and_the_call_that_it_declares() {
+    expects(
+        r#"
+--- @class demo.Vector
+--- @operator unm: demo.Vector
+local Vector = {}
+Vector.__index = Vector
+print(-setmetatable({}, Vector)) -- expect: missing-fields
+"#,
+    );
+    expects(
+        r#"
+--- @class demo.Parser
+--- @overload fun(text: string): string
+local Parser = {}
+print(Parser 'a') -- expect: call-non-callable
+"#,
+    );
+}
+
+#[test]
+fn a_class_without_a_table_in_the_code_has_what_it_declares() {
+    expects(
+        r#"
+--- @class demo.Handle
+--- @field id integer
+--- @overload fun(): string
+
+--- @param handle demo.Handle
+return function(handle)
+  setmetatable(handle, { __gc = function() print 'closed' end })
+  print(handle(), handle.id)
+end
+"#,
+    );
+}
+
+#[test]
+fn a_plain_table_can_stand_for_an_object_without_methods() {
+    expects(
+        r#"
+--- @class demo.Point
+--- @field x integer
+local Point = {}
+Point.__index = Point
+--- @param point demo.Point|fun()
+local function move(point)
+  if getmetatable(point) ~= Point then point() end -- expect: call-non-callable
+end
+move { x = 1 }
+"#,
+    );
+}
+
+#[test]
+fn a_plain_table_stands_for_an_object_only_with_its_methods() {
+    expects(
+        r#"
+--- @class demo.Task
+--- @field name string
+local Task = {}
+Task.__index = Task
+Task.__tostring = function() return 'task' end
+function Task:run() print(self.name) end
+--- @param task demo.Task|fun()
+local function go(task)
+  if getmetatable(task) == Task then task:run() else task() end
+end
+go { name = 'a' } -- expect: missing-fields
+local plain = { name = 'a' }
+go(plain) -- expect: param-type-mismatch
+--- @param task demo.Task
+local function start(task) task:run() end
+start { name = 'a' } -- expect: missing-fields
+start(plain) -- expect: param-type-mismatch
+start { name = 'a', run = function(self) print(self.name) end }
+start(setmetatable({ name = 'a' }, Task))
+"#,
+    );
+}

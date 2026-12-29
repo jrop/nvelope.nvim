@@ -147,3 +147,63 @@ return {
 "#,
     );
 }
+
+#[test]
+fn a_map_can_lack_any_key_and_a_shape_none() {
+    expects(
+        r#"
+--- @param side 'left'|'right'
+--- @param icons table<'left'|'right', string>
+--- @param all { left: string, right: string }
+return function(side, icons, all)
+  icons = { left = '<' }
+  print(icons.right:upper()) -- expect: need-check-nil
+  print(icons[side]:upper()) -- expect: need-check-nil
+  if icons.right then print(icons.right:upper()) end
+  icons.left = nil
+  icons.up = '^' -- expect: inject-field
+  print(all.right:upper(), all[side]:upper())
+  all = { left = '<' } -- expect: missing-fields
+end
+"#,
+    );
+}
+
+#[test]
+fn an_index_function_gives_what_it_returns() {
+    expects(
+        r#"
+--- @class demo.Names
+--- @field [string] string
+
+local names = setmetatable({}, { __index = function() return 5 end }) --- @type demo.Names -- expect: assign-type-mismatch
+print(names.first:upper())
+"#,
+    );
+}
+
+#[test]
+fn a_write_fits_each_field_that_its_key_can_name() {
+    expects(
+        r#"
+--- @param list (string|integer)[]
+local function fill(list) list[1] = 5 end
+--- @param list (string|integer)[]
+local function show(list) print(list[1]) end
+local pair = { 'a', 1 } --- @type [string, integer]
+show(pair)
+fill(pair) -- expect: param-type-mismatch
+
+--- @param i integer
+--- @param name string
+--- @param size { width: string, height: integer }
+local function set(i, name, size)
+  pair[i] = 5 -- expect: assign-type-mismatch
+  size[name] = 5
+  local numbers = { 1, 2 } --- @type [integer, integer]
+  numbers[i] = 5
+end
+set(1, 'width', { width = 'a', height = 1 })
+"#,
+    );
+}

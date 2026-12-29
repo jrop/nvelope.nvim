@@ -60,6 +60,9 @@ pub struct Usage {
     pub escapes: HashSet<BindingId>,
     /// The calls whose first argument is the variable.
     pub given_to: HashMap<BindingId, Vec<NodeId>>,
+    /// The variables of a new table that the code only sets fields of, and then uses once. Such
+    /// a variable says no more than its table in that place would.
+    pub used_once: HashSet<BindingId>,
 }
 
 impl Usage {
@@ -72,6 +75,8 @@ impl Usage {
         let mut callees: HashSet<NodeId> = HashSet::new();
         let mut call_of: HashMap<NodeId, NodeId> = HashMap::new();
         let mut writes: Vec<(BindingId, Option<NodeId>)> = Vec::new();
+        let (mut holds_new, mut filled) = (HashSet::new(), HashSet::new());
+        let mut uses: HashMap<BindingId, usize> = HashMap::new();
         tree.visit(tree.root, |visit, node, _| {
             let kind = tree.kind(node);
             let is_function = matches!(kind, Kind::FunctionBody { .. } | Kind::Arrow { .. });
@@ -95,7 +100,21 @@ impl Usage {
                     call_of.insert(*first, node);
                 }
             }
+            if let Kind::Local { names: declared, values, .. } = kind {
+                let tables = declared.items.iter().zip(&values.items);
+                let tables = tables.filter(|(_, value)| matches!(tree.kind(**value), Kind::Table { .. }));
+                holds_new.extend(tables.filter_map(|(name, _)| names.binding_of(*name)));
+            }
+            if let Kind::Assign { targets, .. } = kind {
+                filled.extend(targets.items.iter().filter_map(|target| match tree.kind(*target) {
+                    Kind::Index { left, .. } => Some(*left),
+                    _ => None,
+                }));
+            }
             let Some(binding) = names.binding_of(node) else { return Next::Go };
+            if names.variable(binding).declaration != Some(node) && !filled.contains(&node) {
+                *uses.entry(binding).or_default() += 1;
+            }
             let owner = open.iter().rev().find(|(_, is_function)| *is_function).map(|(node, _)| *node);
             if written.contains(&node) {
                 writes.push((binding, owner));
@@ -111,6 +130,7 @@ impl Usage {
             }
             Next::Go
         });
+        out.used_once = holds_new.into_iter().filter(|binding| uses.get(binding) == Some(&1)).collect();
         for (binding, owner) in writes {
             if declared_in.get(&binding).copied().flatten() != owner {
                 out.closure_writes.insert(binding);

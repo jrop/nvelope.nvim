@@ -1,4 +1,5 @@
 //! The types of expressions.
+use super::calls::is_function;
 use crate::check::Checker;
 use crate::check::place::Place;
 use crate::check::program::constant;
@@ -42,10 +43,10 @@ impl Checker {
         if from.is_var() {
             return from.bound().is_none_or(|bound| self.may_cast(&bound, to));
         }
-        self.is_sub(from, to)
-            || self.is_sub(to, from)
-            || self.is_sub(&self.non_nil(from), to)
-            || self.is_sub(&self.non_nil(to), from)
+        self.reads_fit(from, to)
+            || self.reads_fit(to, from)
+            || self.reads_fit(&self.non_nil(from), to)
+            || self.reads_fit(&self.non_nil(to), from)
             // Later code may still fill in a table whose type nothing states.
             || from.open_shape().is_some() && self.overlap(from, to)
     }
@@ -105,8 +106,11 @@ impl Checker {
         let is_operator = matches!(kind, Kind::Binary { .. } | Kind::Unary { .. } | Kind::Conditional { .. });
         let cast = if is_operator { None } else { self.cast_after(node) };
         let cast = cast.map(|(to, comment)| (self.resolve(&to, &self.frame().vars), comment));
-        let want = if cast.is_some() { None } else { want };
-        let (result, branches) = self.evaluate(node, want, is_test);
+        let want = want.filter(|_| cast.is_none()).and_then(|want| self.wanted_at(node, want));
+        let (result, branches) = self.evaluate(node, want.as_ref(), is_test);
+        if want.is_some_and(|want| is_function(file.tree(), node) && self.is_open(&want)) {
+            self.learn_from_body(&result);
+        }
         let result = self.force(&result);
         let names_value = match kind {
             Kind::Name { .. } => true,
@@ -152,7 +156,7 @@ impl Checker {
                 if out.is_empty() { vec![Pack::of(vec![to])] } else { out }
             }
             Kind::Vararg { .. } if cast.is_none() => {
-                vec![Pack::open(self.frame().vararg.clone().unwrap_or_else(|| self.any()))]
+                self.frame().rest.clone()
             }
             _ => vec![Pack::of(vec![self.expr(node, want)])],
         }
@@ -206,9 +210,7 @@ impl Checker {
             Kind::String { .. } | Kind::Number { .. } | Kind::Boolean { .. } => {
                 constant(tree, node).map_or_else(|| self.any(), |value| self.literal(value))
             }
-            Kind::Vararg { .. } => {
-                self.frame().vararg.as_ref().map_or_else(|| self.any(), |vararg| self.optional(vararg))
-            }
+            Kind::Vararg { .. } => self.at(&self.frame().rest, 0),
             Kind::Name { .. } => {
                 self.check_has_value(node);
                 self.variable(node)
@@ -251,12 +253,12 @@ impl Checker {
 
     /// `declared` when the place may not have a value yet. A declared type without nil says that
     /// each read gives a value, so nil only means that nothing assigned one.
-    fn if_unset(&self, declared: Type, place: Place) -> Option<Type> {
+    pub(super) fn if_unset(&self, declared: Type, place: Place) -> Option<Type> {
         let may_lack = self.fact(place).is_some_and(|t| self.has_nil(&t));
         (may_lack && !self.is_sub(&self.nil(), &declared)).then_some(declared)
     }
 
-    fn unset(&self, binding: BindingId) -> Option<Type> {
+    pub(super) fn unset(&self, binding: BindingId) -> Option<Type> {
         self.if_unset(self.info(binding).declared?, self.root(binding))
     }
 

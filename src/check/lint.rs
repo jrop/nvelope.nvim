@@ -2,14 +2,17 @@
 use super::finding::Finding;
 use super::globals::Standard;
 use super::libraries::offered;
-use super::program::{File, constant, key_of};
-use super::types::key_text;
+use super::program::{Declaration, File, constant, key_of};
+use super::signals::Fact;
+use super::types::{ClassDecl, Type, key_text};
 use super::Checker;
 use crate::literal::Key;
 use crate::parser::lint::Problem;
 use crate::parser::{Kind, Span, Tree, lint, scope};
-use crate::types::syntax::{FieldKey, TypeKind};
+use crate::types::docs::{DocAlias, DocClass, DocField};
+use crate::types::syntax::{Field, FieldKey, TypeKind};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 const NESTING_LIMIT: usize = 4;
 
@@ -92,6 +95,9 @@ impl Checker {
         let docs = (0..file.docs.blocks.len()).map(|block| file.docs.doc(block));
         for class in docs.flat_map(|doc| &doc.classes) {
             let Some(decl) = self.declarations(&class.name).class.borrow().clone() else { continue };
+            if let Some((start, message)) = self.other_field_type(file, class, &decl) {
+                report(start, "duplicate-type", message);
+            }
             for declared in &class.fields {
                 if let FieldKey::Literal(key) = &declared.field.key
                     && let Some(field) = self.class_field(&decl, &key_of(key))
@@ -100,6 +106,12 @@ impl Checker {
                 {
                     report(declared.start, "override-type-mismatch", message);
                 }
+            }
+        }
+        let docs = (0..file.docs.blocks.len()).map(|block| file.docs.doc(block));
+        for alias in docs.flat_map(|doc| &doc.aliases) {
+            if let Some(message) = self.other_alias(file, alias) {
+                report(alias.start, "duplicate-type", message);
             }
         }
         for written in types {
@@ -128,6 +140,54 @@ impl Checker {
             });
         }
         out
+    }
+
+    /// The other sources that declare a type. Of two own files, only the later one names the
+    /// other, so that a pair gives one finding.
+    fn other_declarations(&self, file: &File, name: &str) -> Vec<(String, Rc<Declaration>)> {
+        let own = self.own();
+        let paths = self.listed(Fact::Names, name);
+        let others = paths.iter().filter(|path| **path != file.path && (**path < file.path || !own.has(path)));
+        others.map(|path| (path.clone(), self.declaration(path, name))).collect()
+    }
+
+    /// The first field of `class` whose type in another source is not the one here, and where
+    /// it is. Several sources can add fields to one class, but the check uses only one type of
+    /// a field.
+    fn other_field_type(&self, file: &File, class: &DocClass, decl: &ClassDecl) -> Option<(usize, String)> {
+        let type_of = |field: &Field| self.optional_if(self.resolve(&field.value, &decl.vars), field.optional);
+        self.other_declarations(file, &class.name).iter().find_map(|(path, other)| {
+            let classes = other.blocks.iter().flat_map(|block| &other.docs.doc(*block).classes);
+            let theirs: Vec<&DocField> =
+                classes.filter(|other| other.name == class.name).flat_map(|other| &other.fields).collect();
+            class.fields.iter().find_map(|field| {
+                let FieldKey::Literal(key) = &field.field.key else { return None };
+                let same = theirs.iter().find(|other| other.field.key == field.field.key)?;
+                let name = format!("{}.{}", class.name, key_text(&key_of(key)));
+                Some((field.start, self.contradiction(&name, &type_of(&field.field), &type_of(&same.field), path)?))
+            })
+        })
+    }
+
+    /// What to say about an alias that stands for another type in another source.
+    fn other_alias(&self, file: &File, alias: &DocAlias) -> Option<String> {
+        let (_, vars) = self.type_vars(&alias.params, None);
+        let type_of = |alias: &DocAlias| self.union(alias.types.iter().map(|read| self.resolve(read, &vars)).collect());
+        self.other_declarations(file, &alias.name).iter().find_map(|(path, other)| {
+            let mut aliases = other.blocks.iter().flat_map(|block| &other.docs.doc(*block).aliases);
+            let same = aliases.find(|other| other.name == alias.name)?;
+            self.contradiction(&alias.name, &type_of(alias), &type_of(same), path)
+        })
+    }
+
+    /// What to say when `name` has the type `here` in one source, and one that does not mean the
+    /// same in the source `path`.
+    fn contradiction(&self, name: &str, here: &Type, there: &Type, path: &str) -> Option<String> {
+        let is_same = self.is_sub(here, there) && self.is_sub(there, here);
+        (!is_same).then(|| {
+            let (here, there, path) = (self.show(here), self.show(there), self.below_root(path));
+            format!("`{name}` is `{here}` here, and `{there}` in {path}")
+        })
     }
 }
 

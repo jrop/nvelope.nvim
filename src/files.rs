@@ -71,12 +71,17 @@ pub fn is_vendor(folder: &str) -> bool {
     matches!(folder.split('/').collect::<Vec<_>>()[..], ["lua", _, "vendor"])
 }
 
+/// Whether a folder of the project at `root`, by its path below it, can hold sources of the
+/// project or of its dependencies. Tools fill some of the others, and the rest are git
+/// submodules, which stay behind when git switches to a branch without them.
+pub fn can_hold_sources(root: &Path, folder: &str) -> bool {
+    !is_filled_by_tool(folder) && !root.join(folder).join(".git").exists()
+}
+
 /// The project's own Lua files: every file except `lua/<name>/vendor/`, the folders that
 /// tools fill, hidden folders, and git submodules.
 pub fn own_lua(root: &Path) -> Result<Vec<String>> {
-    lua_files(root, |folder| {
-        !is_filled_by_tool(folder) && !is_vendor(folder) && !root.join(folder).join(".git").exists()
-    })
+    lua_files(root, |folder| can_hold_sources(root, folder) && !is_vendor(folder))
 }
 
 /// The project's own Lua files, except the outputs of its build scripts, which

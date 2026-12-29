@@ -52,16 +52,22 @@ pub(super) fn name_at(tree: &Tree, at: usize) -> Option<NodeId> {
     found
 }
 
-/// The call whose first argument is the string at the byte `at`, and that string.
-fn call_at(tree: &Tree, at: usize) -> Option<(NodeId, Vec<u8>)> {
+/// The name of the module that a `require` or a `pcall(require, name)` loads, when the byte
+/// `at` is in that name.
+pub(super) fn required_at(file: &File, at: usize) -> Option<Vec<u8>> {
+    let tree = file.tree();
+    let (operations, names) = (file.learned.operations.borrow(), file.learned.names.borrow());
+    let is_require = |node: &NodeId| names.get(node).and_then(Type::operation).as_deref() == Some("require");
     let mut found = None;
     each_node(tree, |node, _| {
         let Kind::Call { arguments, .. } = tree.kind(node) else { return };
-        let Some(first) = arguments.items.first().filter(|first| tree.span(**first).range().contains(&at)) else {
-            return;
+        let name = match (operations.get(&node).map(String::as_str), &arguments.items[..]) {
+            (Some("require"), [name, ..]) => name,
+            (Some("pcall"), [function, name, ..]) if is_require(function) => name,
+            _ => return,
         };
-        if let Some(text) = tree.string_value(*first) {
-            found = Some((node, text));
+        if tree.span(*name).range().contains(&at) {
+            found = tree.string_value(*name);
         }
     });
     found
@@ -94,9 +100,8 @@ impl Checker {
         let file = self.read(path);
         let tree = file.tree();
         let known = |node: NodeId| file.learned.names.borrow().get(&node).cloned();
-        if let Some((call, module)) = call_at(tree, at) {
-            let is_require = file.learned.operations.borrow().get(&call).is_some_and(|name| name == "require");
-            let found = self.find_module(&String::from_utf8_lossy(&module)).filter(|_| is_require);
+        if let Some(module) = required_at(&file, at) {
+            let found = self.find_module(&String::from_utf8_lossy(&module));
             return found.into_iter().map(|path| Origin { path, line: 1, column: 1 }).collect();
         }
         let Some(name) = name_at(tree, at) else { return Vec::new() };

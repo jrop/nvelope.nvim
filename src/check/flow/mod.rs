@@ -54,6 +54,9 @@ pub struct Calls {
     list: RefCell<Vec<Call>>,
     /// The parameters that it calls itself.
     params: RefCell<BTreeSet<isize>>,
+    /// The parameters that hold a function which loses the variables around it, each with the
+    /// file and the line of the `string.dump`.
+    dumped: RefCell<BTreeMap<Place, (String, u32)>>,
     /// What it gives `coroutine.yield`.
     yields: RefCell<Vec<Pack>>,
 }
@@ -80,27 +83,11 @@ struct Handoff {
     callee: Option<(Type, usize)>,
 }
 
-/// What a function puts in a table that a parameter holds.
+/// What code may put in a table.
 #[derive(Clone)]
 pub struct Given {
-    key: Type,
-    val: Type,
-}
-
-/// What a function puts in the tables of its parameters, by parameter, then by field.
-type GivenTo = Rc<RefCell<BTreeMap<isize, BTreeMap<Step, Given>>>>;
-
-/// Which parameter of which function each place is.
-struct Params {
-    own: RefCell<HashMap<Place, (GivenTo, isize)>>,
-    outer: Option<Rc<Params>>,
-}
-
-impl Params {
-    fn get(&self, place: Place) -> Option<(GivenTo, isize)> {
-        let own = self.own.borrow().get(&place).cloned();
-        own.or_else(|| self.outer.as_ref()?.get(place))
-    }
+    pub key: Type,
+    pub val: Type,
 }
 
 /// The variables of a block, by name.
@@ -129,7 +116,6 @@ pub struct Env {
     /// What still holds when the function runs later.
     state: State,
     names: Rc<Block>,
-    params: Rc<Params>,
     visible: Visible,
 }
 
@@ -146,7 +132,8 @@ struct Frame {
     visible: Visible,
     want: Option<Rc<Vec<Pack>>>,
     found: RefCell<Vec<Pack>>,
-    vararg: Option<Type>,
+    /// The values that `...` can be.
+    rest: Vec<Pack>,
     effects: Rc<RefCell<Effects>>,
     calls: Rc<Calls>,
     handoffs: RefCell<Vec<Handoff>>,
@@ -160,15 +147,15 @@ struct Frame {
     /// The states that go on at a label, by its name.
     gotos: RefCell<HashMap<String, Vec<State>>>,
     loops: RefCell<Vec<NodeId>>,
-    params: Rc<Params>,
-    given: GivenTo,
+    /// The position of each variable that holds a parameter.
+    params: RefCell<HashMap<Place, isize>>,
     /// The calls that make the object of a new variable, and the fields that code after them
     /// has to set.
     unset: RefCell<HashMap<NodeId, Vec<Key>>>,
 }
 
-/// One run of a body that shows whether it can take a read-only argument. It leaves nothing
-/// behind that a normal run would read.
+/// One run of a body with other types for its parameters, which shows whether it takes them. It
+/// leaves nothing behind that a normal run would read.
 struct Trial {
     file: Rc<File>,
     body: NodeId,
@@ -180,8 +167,12 @@ struct Trial {
     errors: RefCell<Errors>,
 }
 
-/// Each error of a trial, by where it starts.
-type Errors = BTreeSet<(u32, &'static str)>;
+/// The body, the parameter, and its type in the trial. Without a parameter, it is what the type
+/// parameters stand for. Without a type, the parameter only reads.
+type TrialKey = (NodeId, Option<usize>, Option<u32>);
+
+/// Each error of a trial, by where it starts and its code.
+type Errors = BTreeMap<(u32, &'static str), (Span, String)>;
 
 /// What the check knows about a variable.
 #[derive(Clone, Default)]
@@ -200,7 +191,6 @@ pub struct Info {
 struct Runs {
     effects: Rc<Layer<NodeId, Rc<RefCell<Effects>>>>,
     calls: Rc<Layer<NodeId, Rc<Calls>>>,
-    given: Rc<Layer<NodeId, GivenTo>>,
     /// What the last pass of each loop changed.
     passes: Rc<Layer<NodeId, Rc<[Change]>>>,
 }
@@ -210,7 +200,6 @@ impl Runs {
         Runs {
             effects: Rc::new(Layer::over(&below.effects)),
             calls: Rc::new(Layer::over(&below.calls)),
-            given: Rc::new(Layer::over(&below.given)),
             passes: Rc::new(Layer::over(&below.passes)),
         }
     }
@@ -247,12 +236,17 @@ pub struct Learned {
     pub members: RefCell<HashMap<u32, Fields>>,
     /// The declared fields that its code assigns.
     pub provided: RefCell<HashMap<u32, BTreeSet<Key>>>,
+    /// The classes whose table its code makes, each with where Lua looks for what that table does
+    /// not have itself.
+    pub tables: RefCell<HashMap<u32, Vec<Type>>>,
     /// What calling a class calls, from the `__call` of its metatable.
     pub called: RefCell<HashMap<u32, Type>>,
     /// The fields that its code gives a table of another file.
     pub(super) added: RefCell<HashMap<u32, Fields>>,
     /// What calls give an untyped parameter.
     passed: RefCell<HashMap<NodeId, BTreeMap<usize, Type>>>,
+    /// What each call gives an untyped `...`.
+    passed_rest: RefCell<HashMap<NodeId, Vec<Pack>>>,
     runs: RefCell<Rc<Runs>>,
     /// What each call does, when `@intrinsic` says it.
     pub operations: RefCell<HashMap<NodeId, String>>,
@@ -260,8 +254,10 @@ pub struct Learned {
     coroutines: RefCell<HashMap<NodeId, Rc<Coroutine>>>,
     /// The functions in a call that uses a variable that is `any`.
     covered: RefCell<HashSet<NodeId>>,
-    /// What each trial of a function's body gave.
-    trials: RefCell<HashMap<(NodeId, usize, u32), bool>>,
+    /// Whether the body of a function passed with another type for one of its parameters.
+    trials: RefCell<HashMap<TrialKey, bool>>,
+    /// The bodies whose trial goes on, each with the parameter that has another type.
+    trying: RefCell<HashSet<(NodeId, Option<usize>)>>,
     /// What each field that the code reads can give.
     pub reads: RefCell<HashMap<NodeId, FieldRead>>,
     /// The assignments to a field of a class or a shape.
@@ -289,6 +285,8 @@ impl Learned {
 pub struct Flow {
     /// Above 0 while nothing may be reported.
     quiet: Cell<u32>,
+    /// Whether a body runs for what it says about the type parameters of a call.
+    is_learning: Cell<bool>,
     /// How many function bodies are being run inside each other.
     nesting: Cell<u32>,
     /// Whether the bodies of new functions are to be checked.
@@ -299,6 +297,17 @@ pub struct Flow {
     /// The variables that the current statement assigns.
     assigning: RefCell<Rc<HashSet<BindingId>>>,
     trial: RefCell<Option<Rc<Trial>>>,
+    /// The tables in the arguments of the current calls whose places have an unsolved type. The
+    /// solution can make a place wider than its table, but what a function takes limits it.
+    unsolved_fits: RefCell<Vec<Fit>>,
+}
+
+/// A value and the type that its place wants.
+struct Fit {
+    node: NodeId,
+    got: Type,
+    want: Type,
+    code: &'static str,
 }
 
 /// Files
@@ -318,7 +327,7 @@ impl Checker {
             visible: Visible::default(),
             want: None,
             found: RefCell::default(),
-            vararg: Some(self.any()),
+            rest: vec![Pack::open(self.any())],
             effects: Rc::default(),
             calls: Rc::default(),
             handoffs: RefCell::default(),
@@ -329,8 +338,7 @@ impl Checker {
             gotos: RefCell::default(),
             loops: RefCell::default(),
             unset: RefCell::default(),
-            params: Rc::new(Params { own: RefCell::default(), outer: None }),
-            given: GivenTo::default(),
+            params: RefCell::default(),
         });
         let outer_file = flow.file.replace(Some(file.clone()));
         let outer_frame = flow.frame.replace(Some(frame.clone()));
@@ -359,6 +367,8 @@ impl Checker {
         let (trial, assigning) = (flow.trial.take(), flow.assigning.take());
         let recording = flow.recording.take();
         let (quiet, nesting) = (flow.quiet.take(), flow.nesting.take());
+        let is_learning = flow.is_learning.take();
+        let (unsolved, learned) = (self.unsolved.take(), self.learned.take());
         let out = run();
         *flow.file.borrow_mut() = file;
         *flow.frame.borrow_mut() = frame;
@@ -367,6 +377,9 @@ impl Checker {
         flow.recording.set(recording);
         flow.quiet.set(quiet);
         flow.nesting.set(nesting);
+        flow.is_learning.set(is_learning);
+        *self.unsolved.borrow_mut() = unsolved;
+        *self.learned.borrow_mut() = learned;
         out
     }
 
@@ -381,20 +394,20 @@ impl Checker {
     /// Finds out what a source gives others: what it returns, and the fields that it adds to
     /// classes.
     pub(super) fn learn(&self, file: &Rc<File>) {
-        if file.learned.stage.get() == Stage::New {
-            self.within(&file.signal, || self.alone(|| self.run_file(file, true, file.is_own)));
+        if file.learned.stage.get() == Stage::New && self.given_up(file).is_none() {
+            self.within(&file.signal, || self.alone(|| self.work_on(file, || self.run_file(file, true, file.is_own))));
         }
     }
 
     /// Finds what to report in a file of the project.
     pub(super) fn check_file(&self, file: &Rc<File>) {
         self.learn(file);
-        if file.learned.is_checked.replace(true) {
+        if file.learned.is_checked.replace(true) || self.given_up(file).is_some() {
             return;
         }
         // What the first run read may have had less exact types.
         file.learned.reads.borrow_mut().clear();
-        self.within(&file.signal, || self.alone(|| self.run_file(file, false, true)));
+        self.within(&file.signal, || self.alone(|| self.work_on(file, || self.run_file(file, false, true))));
     }
 
     /// The field that the current file gives a table of another file.
@@ -500,7 +513,7 @@ impl Checker {
         }
         if self.is_quiet() {
             if disable::find(&file.disables, span.line, code).is_none() {
-                self.note(span, code);
+                self.note(span, code, message);
             }
             return;
         }
@@ -508,7 +521,6 @@ impl Checker {
         if disable::hides(&file.disables, span.line, code, &mut file.uses.borrow_mut()) {
             return;
         }
-        self.note(span, code);
         if file.learned.seen.borrow_mut().insert((span.start, code)) {
             let finding = Finding { path: file.path.clone(), span, code, message: message(), fix: fix() };
             file.findings.borrow_mut().push(finding);
@@ -517,14 +529,16 @@ impl Checker {
 
     /// Notes an error in the body that a trial runs. The bodies that it calls count in trials
     /// of their own.
-    fn note(&self, span: Span, code: &'static str) {
-        let Some(trial) = self.trial() else { return };
-        if self.flow.quiet.get() != trial.quiet || !Rc::ptr_eq(&self.current(), &trial.file) {
+    fn note(&self, span: Span, code: &'static str, message: impl FnOnce() -> String) {
+        /// A test that says nothing about one argument can say something about another.
+        const REDUNDANT: [&str; 4] = ["never-equal", "never-true", "redundant-cast", "unreachable-code"];
+        let Some(trial) = self.trial_here().filter(|_| !REDUNDANT.contains(&code)) else { return };
+        if !Rc::ptr_eq(&self.current(), &trial.file) {
             return;
         }
         let body = trial.file.tree().span(trial.body);
         if span.start >= body.start && span.end <= body.end {
-            trial.errors.borrow_mut().insert((span.start, code));
+            trial.errors.borrow_mut().entry((span.start, code)).or_insert_with(|| (span, message()));
         }
     }
 }

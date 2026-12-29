@@ -136,3 +136,149 @@ end
 "#,
     );
 }
+
+#[test]
+fn checks_what_a_short_function_returns() {
+    expects(
+        r#"
+--- @param label fun(name: string): string
+--- @param done? fun(name: string)
+--- @param point? fun(): { x: integer, next?: fun(count: integer) }
+local function each(label, done, point) print(label 'a', done, point) end
+each(_ -> 5) -- expect: return-type-mismatch
+each(name -> print(name)) -- expect: return-type-mismatch
+each(name -> name:upper(), name -> #name)
+each(name -> name, name -> print(name))
+each(name -> name, nil, || -> { x = 1, next = count -> print(count + 1) })
+each(name -> name, nil, || -> { x = 'a' }) -- expect: assign-type-mismatch
+"#,
+    );
+}
+
+#[test]
+fn a_body_has_to_take_the_arguments_of_each_overload() {
+    expects(
+        r#"
+--- @param text string
+--- @overload fun()
+local function shout(text) print(text:upper()) end -- expect: need-check-nil
+shout()
+"#,
+    );
+    expects(
+        r#"
+--- @param text string
+--- @overload fun(text: integer)
+local function shout(text) print(text:upper()) end -- expect: undefined-field
+shout(5)
+"#,
+    );
+}
+
+#[test]
+fn a_return_has_to_give_all_the_values_of_one_return_overload() {
+    expects(
+        r#"
+--- @return_overload integer
+--- @return_overload nil, string
+local function read() return nil end -- expect: return-type-mismatch
+local size, problem = read()
+if size == nil then print(#problem) end
+"#,
+    );
+}
+
+#[test]
+fn a_body_runs_with_the_arguments_of_each_overload() {
+    expects(
+        r#"
+--- @class demo.Box
+--- @field items string[]
+local Box = {}
+Box.__index = Box
+--- @param key string
+--- @param value string
+--- @overload fun(self: demo.Box, all: string[])
+function Box:set(key, value)
+  if type(key) == 'table' then
+    self.items = key
+    return
+  end
+  table.insert(self.items, key .. value)
+end
+--- @param key string
+--- @overload fun(self: demo.Box, all: string[])
+function Box:show(key) print(key:upper(), self.items[1]) end -- expect: undefined-field
+
+--- @param list string[]
+--- @param at integer|string
+--- @param value? string
+--- @overload fun(list: string[], value: string)
+local function put(list, at, value)
+  if value == nil then
+    at, value = #list + 1, at --[[@as string]]
+  end
+  table.insert(list, at --[[@as integer]], value)
+end
+
+--- @param x string|integer
+--- @return string|integer
+--- @overload fun(x: string): string
+--- @overload fun(x: integer): integer
+local function same(x)
+  if type(x) == 'string' then return x:upper() end
+  return x + 1
+end
+--- @param x string|integer
+--- @return string|integer
+--- @overload fun(x: string): string
+--- @overload fun(x: integer): string
+local function text(x)
+  if type(x) == 'string' then return x:upper() end
+  return x + 1 -- expect: return-type-mismatch
+end
+return { Box, put, same, text }
+"#,
+    );
+}
+
+#[test]
+fn a_return_may_hold_values_that_can_fit_a_return_overload() {
+    expects(
+        r#"
+--- @param text string
+--- @return_overload integer
+--- @return_overload nil, string
+return function(text)
+  local size = tonumber(text) and 1
+  local problem = nil --- @type string?
+  if not size then problem = 'no number' end
+  return size, problem
+end
+"#,
+    );
+}
+
+#[test]
+fn a_test_of_the_metatable_leaves_the_other_types() {
+    expects(
+        r#"
+--- @class demo.Task
+--- @field name string
+local Task = {}
+Task.__index = Task
+function Task:run() print(self.name) end
+--- @class demo.Base
+local Base = {}
+Base.__index = Base
+function Base:run() print(self) end
+--- @class demo.Child: demo.Base
+--- @param x demo.Task|fun()
+--- @param y demo.Base|fun()
+return function(x, y)
+  if getmetatable(x) == Task then print(x.name) else x() end
+  if getmetatable(y) ~= Base then y() end -- expect: call-non-callable
+end
+"#,
+    );
+}

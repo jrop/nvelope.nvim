@@ -79,7 +79,7 @@ arg = {}
 --- @type string
 _VERSION = ''
 --- @class _G
---- @field [string] any
+--- @field [string] unknown
 _G = {}
 --- @intrinsic assert
 --- @generic T
@@ -244,6 +244,7 @@ function string.byte(s, from, to) end
 --- @param ... integer
 --- @return string
 function string.char(...) end
+--- @intrinsic string.dump
 --- @param fn function
 --- @param strip? boolean|string
 --- @return string
@@ -326,12 +327,13 @@ function table.foreachi(list, fn) end
 function table.getn(list) end
 --- @writes target or list
 --- @generic T
---- @param list T[]
+--- @param list Readonly<T[]>
 --- @param from integer
 --- @param to integer
 --- @param at integer
---- @param target? T[]
+--- @param target T[]
 --- @return T[]
+--- @overload fun<T>(list: T[], from: integer, to: integer, at: integer): T[]
 function table.move(list, from, to, at, target) end
 --- @param list (string|number)[]
 --- @param separator? string|number

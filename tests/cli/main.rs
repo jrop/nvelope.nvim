@@ -105,6 +105,11 @@ struct Project {
     root: PathBuf,
 }
 
+/// The path beside the project where the Neovim with the name `app` keeps its data.
+fn data_of(app: &str) -> String {
+    format!("data/{app}{}", if cfg!(windows) { "-data" } else { "" })
+}
+
 /// The way `nvl` writes a path.
 fn slashed(path: &Path) -> String {
     path.to_str().unwrap().replace('\\', "/")
@@ -147,6 +152,12 @@ impl Project {
         let path = self.beside(name);
         write(Path::new(&path), text.as_bytes()).unwrap();
         path
+    }
+
+    /// Runs `command` for a user whose configuration and data are beside the project.
+    fn set_user(&self, command: &mut Command) {
+        command.env("XDG_DATA_HOME", self.beside("data")).env("XDG_CONFIG_HOME", self.beside("config"));
+        command.env_remove("NVIM_APPNAME");
     }
 
     fn path(&self, path: &str) -> String {

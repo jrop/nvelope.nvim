@@ -1,7 +1,9 @@
 //! `nvl lsp`: a language server on stdin and stdout. It keeps the text of the open files, and
 //! one checker that answers every question about them. A check of the whole project goes file
 //! by file, and the server reads its messages in between.
-use crate::check::{Checker, Completion, CompletionKind, Finding, Origin, SignatureHelp, Symbol, SymbolKind, TypedToken};
+use crate::check::{
+    Checker, Completion, CompletionKind, Finding, Keeper, Origin, SignatureHelp, Symbol, SymbolKind, TypedToken,
+};
 use crate::types::syntax::TokenType;
 use crate::parser::pretty;
 use crate::{Error, Result, deps, files, nvim};
@@ -11,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::ops::Range;
 use std::path::Path;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -241,7 +242,7 @@ fn diagnostic(finding: &Finding, lines: &[&[u8]]) -> Value {
     })
 }
 
-fn completion_item(found: &Completion, place: usize) -> Value {
+fn completion_item(found: &Completion, place: usize, range: Option<&Value>) -> Value {
     // The numbers of `CompletionItemKind`.
     let kind = match found.kind {
         CompletionKind::Method => 2,
@@ -259,6 +260,9 @@ fn completion_item(found: &Completion, place: usize) -> Value {
     });
     if let Some(text) = markdown(&found.text) {
         item["documentation"] = text;
+    }
+    if let Some(range) = range {
+        item["textEdit"] = json!({ "range": range, "newText": found.name });
     }
     item
 }
@@ -355,13 +359,6 @@ fn file_of(checker: &Checker, path: &str) -> Result<String> {
     files::absolute(&file)
 }
 
-/// How a question ends when the checker fails.
-fn message_of(panic: &(dyn std::any::Any + Send)) -> Error {
-    let text = panic.downcast_ref::<String>().cloned();
-    let text = text.or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()));
-    Error(text.unwrap_or_else(|| "the check failed".into()))
-}
-
 /// What a request asks about: a file that is open, and the byte at the cursor.
 struct Cursor {
     path: String,
@@ -369,13 +366,8 @@ struct Cursor {
 }
 
 struct Server {
-    root: String,
-    /// The text of each open file, by its path below the root.
-    buffers: BTreeMap<String, String>,
-    /// What the server knows about the project.
-    checker: Option<Checker>,
-    /// Whether the project may have changed since `checker` last looked.
-    is_stale: bool,
+    /// What the server knows about the project, with the text of each open file.
+    keeper: Keeper,
     /// A file to read before something asks about it, once nobody typed until then.
     to_read: Option<(String, Instant)>,
     /// Whether a check of the whole project goes on.
@@ -387,56 +379,35 @@ struct Server {
 
 /// The work that no request waits for
 impl Server {
-    /// Asks the checker about the project as it is now.
-    fn ask<T>(&mut self, question: impl FnOnce(&Checker) -> Result<T>) -> Result<T> {
-        let asked = catch_unwind(AssertUnwindSafe(|| {
-            let checker = match self.checker.take() {
-                Some(checker) if !self.is_stale || !checker.is_outdated()? => checker,
-                _ => Checker::open(std::path::Path::new(&self.root))?,
-            };
-            if self.is_stale {
-                let texts = self.buffers.iter().map(|(path, text)| (path.clone(), text.clone().into_bytes()));
-                checker.hold(&texts.collect());
-            }
-            let answer = question(&checker)?;
-            Ok((checker, answer))
-        }));
-        // An error leaves values that are half computed, so the checker is gone then.
-        self.is_stale = true;
-        let (checker, answer) = asked.unwrap_or_else(|panic| Err(message_of(&*panic)))?;
-        (self.checker, self.is_stale) = (Some(checker), false);
-        Ok(answer)
-    }
-
     /// Does one piece of the work: it reads the file that someone types in, or it checks one
     /// file of the project.
     fn work(&mut self) -> Result<()> {
         if let Some((path, _)) = self.to_read.take_if(|(_, due)| *due <= Instant::now()) {
-            if self.buffers.contains_key(&path) {
-                self.ask(|checker| {
+            if self.keeper.buffers.contains_key(&path) {
+                self.keeper.ask(|checker| {
                     checker.prepare(&path);
                     Ok(())
                 })?;
             }
-        } else if self.is_checking && !self.ask(|checker| Ok(checker.check_next()))? {
+        } else if self.is_checking && !self.keeper.ask(|checker| Ok(checker.check_next()))? {
             self.is_checking = false;
-            let findings = self.ask(|checker| Ok(checker.check()?.findings))?;
+            let findings = self.keeper.ask(|checker| Ok(checker.check()?.findings))?;
             self.show(&findings)?;
         }
         Ok(())
     }
 
     fn check_project(&mut self) {
-        (self.is_stale, self.is_checking) = (true, true);
+        (self.keeper.is_stale, self.is_checking) = (true, true);
     }
 
     fn full_path(&self, path: &str) -> String {
-        format!("{}/{path}", self.root)
+        format!("{}/{path}", self.keeper.root)
     }
 
     /// The text of a file, as the client has it.
     fn text(&self, path: &str) -> Result<Vec<u8>> {
-        match self.buffers.get(path) {
+        match self.keeper.buffers.get(path) {
             Some(text) => Ok(text.clone().into_bytes()),
             None => Ok(files::read(std::path::Path::new(&self.full_path(path)))?.unwrap_or_default()),
         }
@@ -463,8 +434,8 @@ impl Server {
     /// Takes the new text of a file, and reads it once nobody types, so that hover does not
     /// have to wait for a large one.
     fn take_text(&mut self, path: String, text: String) {
-        self.buffers.insert(path.clone(), text);
-        self.is_stale = true;
+        self.keeper.buffers.insert(path.clone(), text);
+        self.keeper.is_stale = true;
         self.to_read = Some((path, Instant::now() + PAUSE));
     }
 }
@@ -474,14 +445,14 @@ impl Server {
     /// The path of a document below the root, or None for one outside it.
     fn path_of(&self, document: &Document) -> Option<String> {
         let path = path_from_uri(&document.uri);
-        path.strip_prefix(&self.root)?.strip_prefix('/').map(str::to_string)
+        path.strip_prefix(&self.keeper.root)?.strip_prefix('/').map(str::to_string)
     }
 
     fn cursor(&self, params: Value) -> Result<Option<Cursor>> {
         let params: DocumentParams = read_params(params)?;
         let place = self.path_of(&params.text_document).zip(params.position);
         Ok(place.and_then(|(path, position)| {
-            let at = byte_at(self.buffers.get(&path)?, position);
+            let at = byte_at(self.keeper.buffers.get(&path)?, position);
             Some(Cursor { path, at })
         }))
     }
@@ -490,7 +461,7 @@ impl Server {
         match method {
             "initialized" => {
                 // A check of the project reports a manifest or a lock that it cannot read.
-                if let Ok(Some(problem)) = deps::install_problem(Some(Path::new(&self.root))) {
+                if let Ok(Some(problem)) = deps::install_problem(Some(Path::new(&self.keeper.root))) {
                     const WARNING: u8 = 2;
                     notify("window/showMessage", json!({ "type": WARNING, "message": format!("nvl: {problem}") }));
                 }
@@ -512,8 +483,8 @@ impl Server {
             "textDocument/didClose" => {
                 let params: DocumentParams = read_params(params)?;
                 if let Some(path) = self.path_of(&params.text_document) {
-                    self.buffers.remove(&path);
-                    self.is_stale = true;
+                    self.keeper.buffers.remove(&path);
+                    self.keeper.is_stale = true;
                 }
             }
             _ => {}
@@ -529,16 +500,13 @@ impl Server {
                 self.is_shut_down = true;
                 Ok(Value::Null)
             }
-            "textDocument/hover" => self.ask_at(params, |checker, Cursor { path, at }| {
-                let text = checker.hover(&path, at);
+            "textDocument/hover" => self.ask_at(params, |checker, &Cursor { ref path, at }| {
+                let text = checker.hover(path, at);
                 Ok(text.map_or(Value::Null, |text| json!({ "contents": markdown(&text) })))
             }),
-            "textDocument/completion" => self.ask_at(params, |checker, Cursor { path, at }| {
-                let found = checker.completions(&path, at);
-                Ok(found.iter().enumerate().map(|(i, one)| completion_item(one, i + 1)).collect())
-            }),
-            "textDocument/definition" => self.ask_at(params, |checker, Cursor { path, at }| {
-                checker.definition(&path, at).iter().map(|origin| location(checker, origin)).collect()
+            "textDocument/completion" => self.complete(params),
+            "textDocument/definition" => self.ask_at(params, |checker, &Cursor { ref path, at }| {
+                checker.definition(path, at).iter().map(|origin| location(checker, origin)).collect()
             }),
             "textDocument/documentHighlight" => self.highlight(params),
             "textDocument/documentSymbol" => self.document_symbols(params),
@@ -546,8 +514,8 @@ impl Server {
             "textDocument/formatting" => self.format(params),
             "textDocument/prepareRename" => self.prepare_rename(params),
             "textDocument/rename" => self.rename(params),
-            "textDocument/signatureHelp" => self.ask_at(params, |checker, Cursor { path, at }| {
-                Ok(checker.signature_help(&path, at).map_or(Value::Null, |found| signature_help(&found)))
+            "textDocument/signatureHelp" => self.ask_at(params, |checker, &Cursor { ref path, at }| {
+                Ok(checker.signature_help(path, at).map_or(Value::Null, |found| signature_help(&found)))
             }),
             _ => return None,
         })
@@ -557,7 +525,7 @@ impl Server {
         let params: InitializeParams = read_params(params)?;
         let folder = params.workspace_folders.unwrap_or_default().into_iter().next();
         if let Some(uri) = folder.map(|folder| folder.uri).or(params.root_uri) {
-            self.root = path_from_uri(&uri);
+            self.keeper.root = path_from_uri(&uri);
         }
         Ok(json!({
             "serverInfo": { "name": "nvl" },
@@ -569,7 +537,7 @@ impl Server {
                 "documentFormattingProvider": true,
                 "documentSymbolProvider": true,
                 "renameProvider": { "prepareProvider": true },
-                "completionProvider": { "triggerCharacters": [".", ":"] },
+                "completionProvider": { "triggerCharacters": [".", ":", "'", "\""] },
                 "semanticTokensProvider": {
                     "legend": { "tokenTypes": TOKEN_TYPES.map(|(_, name)| name), "tokenModifiers": [] },
                     "full": true,
@@ -583,10 +551,19 @@ impl Server {
     fn ask_at(
         &mut self,
         params: Value,
-        question: impl FnOnce(&Checker, Cursor) -> Result<Value>,
+        question: impl Fn(&Checker, &Cursor) -> Result<Value>,
     ) -> Result<Value> {
         let Some(cursor) = self.cursor(params)? else { return Ok(Value::Null) };
-        self.ask(|checker| question(checker, cursor))
+        self.keeper.ask(|checker| question(checker, &cursor))
+    }
+
+    fn complete(&mut self, params: Value) -> Result<Value> {
+        let Some(Cursor { path, at }) = self.cursor(params)? else { return Ok(Value::Null) };
+        let found = self.keeper.ask(|checker| Ok(checker.completions(&path, at)))?;
+        let lines = lines_of(self.keeper.buffers[&path].as_bytes());
+        let range = found.replaces.map(|bytes| range_of(&lines, bytes));
+        let item = |(i, one)| completion_item(one, i + 1, range.as_ref());
+        Ok(found.items.iter().enumerate().map(item).collect())
     }
 
     fn highlight(&mut self, params: Value) -> Result<Value> {
@@ -594,8 +571,8 @@ impl Server {
         const READ: u32 = 2;
         const WRITE: u32 = 3;
         let Some(Cursor { path, at }) = self.cursor(params)? else { return Ok(Value::Null) };
-        let found = self.ask(|checker| Ok(checker.highlights(&path, at)))?;
-        let lines = lines_of(self.buffers[&path].as_bytes());
+        let found = self.keeper.ask(|checker| Ok(checker.highlights(&path, at)))?;
+        let lines = lines_of(self.keeper.buffers[&path].as_bytes());
         let highlights = found.iter().map(|one| {
             let start = position(&lines, one.span.line, one.span.column as usize - 1);
             let end = position(&lines, one.span.line, one.span.end_column as usize - 1);
@@ -609,7 +586,7 @@ impl Server {
         let Some(path) = self.path_of(&params.text_document) else {
             return Ok(Value::Null);
         };
-        let symbols = self.ask(|checker| Ok(checker.symbols(&path)))?;
+        let symbols = self.keeper.ask(|checker| Ok(checker.symbols(&path)))?;
         let text = self.text(&path)?;
         let lines = lines_of(&text);
         Ok(symbols.iter().map(|symbol| document_symbol(&lines, symbol)).collect())
@@ -620,7 +597,7 @@ impl Server {
         let Some(path) = self.path_of(&params.text_document) else {
             return Ok(Value::Null);
         };
-        let tokens = self.ask(|checker| Ok(checker.typed_tokens(&path)))?;
+        let tokens = self.keeper.ask(|checker| Ok(checker.typed_tokens(&path)))?;
         let text = self.text(&path)?;
         Ok(json!({ "data": token_numbers(&lines_of(&text), &tokens) }))
     }
@@ -631,10 +608,10 @@ impl Server {
         let Some(path) = self.path_of(&params.text_document) else {
             return Ok(Value::Null);
         };
-        let Some(old) = self.buffers.get(&path).cloned() else {
+        let Some(old) = self.keeper.buffers.get(&path).cloned() else {
             return Ok(Value::Null);
         };
-        if !self.ask(|checker| Ok(checker.is_hand_written(&path)))? {
+        if !self.keeper.ask(|checker| Ok(checker.is_hand_written(&path)))? {
             return Ok(json!([]));
         }
         let new =
@@ -650,14 +627,14 @@ impl Server {
 
     fn prepare_rename(&mut self, params: Value) -> Result<Value> {
         let Some(Cursor { path, at }) = self.cursor(params)? else { return Ok(Value::Null) };
-        let name = self.ask(|checker| Ok(checker.renamed_name(&path, at)))??;
-        Ok(json!(range_of(&lines_of(self.buffers[&path].as_bytes()), name)))
+        let name = self.keeper.ask(|checker| Ok(checker.renamed_name(&path, at)))??;
+        Ok(json!(range_of(&lines_of(self.keeper.buffers[&path].as_bytes()), name)))
     }
 
     fn rename(&mut self, params: Value) -> Result<Value> {
         let RenameParams { new_name } = read_params(params.clone())?;
         let Some(Cursor { path, at }) = self.cursor(params)? else { return Ok(Value::Null) };
-        let places = self.ask(|checker| Ok(checker.rename(&path, at, &new_name)))??;
+        let places = self.keeper.ask(|checker| Ok(checker.rename(&path, at, &new_name)))??;
         let mut changes = serde_json::Map::new();
         for (path, places) in places {
             let text = self.text(&path)?;
@@ -728,22 +705,18 @@ fn location(checker: &Checker, origin: &Origin) -> Result<Value> {
 /// Serves one client until it leaves. Returns the exit status, which says whether the client
 /// ended the server as the protocol wants.
 pub fn run() -> Result<u8> {
-    let root = files::absolute(std::path::Path::new("."))?;
     let (sender, messages) = channel();
     std::thread::spawn(move || listen(&sender));
-    let is_shut_down = crate::check::with_deep_stack(move || {
+    crate::check::with_deep_stack(move || {
+        let keeper = Keeper::new(Path::new("."))?;
         let mut server = Server {
-            root,
-            buffers: BTreeMap::new(),
-            checker: None,
-            is_stale: true,
+            keeper,
             to_read: None,
             is_checking: false,
             shown: BTreeSet::new(),
             is_shut_down: false,
         };
         server.serve(&messages);
-        server.is_shut_down
-    });
-    Ok(u8::from(!is_shut_down))
+        Ok(u8::from(!server.is_shut_down))
+    })
 }

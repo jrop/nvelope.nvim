@@ -101,7 +101,7 @@ fn reads_what_a_variable_of_the_environment_names() {
 fn names_a_library_that_does_not_exist() {
     let folder = project(&[("nvelope.json", r#"{ "name": "demo", "libs": ["neovin"] }"#)]);
     let error = with_deep_stack(|| Checker::open(&folder.0).err().expect("no such library").0);
-    assert_eq!(error, "nvelope.json: .libs[1]: no library \"neovin\": expected \"neovim\", a dependency, or a folder such as \"./types\"");
+    assert_eq!(error, "nvelope.json: .libs[1]: no library \"neovin\": expected \"neovim\", \"neovim-plugins\", a dependency, or a folder such as \"./types\"");
 }
 
 #[test]

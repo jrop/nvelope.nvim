@@ -2,6 +2,7 @@
 //! files. The checker itself knows only Lua, and what the libraries of a project tell it.
 use super::globals::{Described, Standard};
 use crate::manifest::{self, Lib, Manifest};
+use crate::plugins::{self, Plugins};
 use crate::{Error, Result, bail, builtin, deps, files, nvim, registry};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -63,6 +64,10 @@ pub struct Libraries {
     pub folders: Vec<String>,
     /// The folders with more Lua sources of the hosts, which `require` finds too.
     pub sources: Vec<String>,
+    /// The folders with the modules of installed plugins, which say nothing about the host.
+    pub plugins: Vec<String>,
+    /// Where those are, for a project that uses them.
+    installed: Option<Plugins>,
     /// The fields that a host calls, by the end of the path of their file.
     called: BTreeMap<String, Vec<String>>,
     /// The folders that only an application has.
@@ -98,19 +103,28 @@ impl Libraries {
             Some(text) => manifest::decode(&text, WHAT)?,
             None => Value::Object(Default::default()),
         };
-        let mut out = Libraries::named(root, &manifest::libs(&manifest, WHAT)?, &Manifest::read(&manifest, WHAT)?)?;
+        let names = manifest::libs(&manifest, WHAT)?;
+        let mut out = Libraries::named(root, &names, &Manifest::read(&manifest, WHAT)?)?;
+        if names.iter().any(|name| name == plugins::LIBRARY) {
+            let installed = Plugins::of(Path::new(root))?;
+            out.plugins = installed.folders()?;
+            out.installed = Some(installed);
+        }
         out.inputs.extend(inputs);
         Ok(out)
     }
 
     /// The libraries with these names. Some can be folders below `root`, or dependencies of the
-    /// project there.
+    /// project there. What a user installed is not among them, because a build must give the
+    /// same on every machine.
     pub fn named(root: &str, names: &[String], project: &Manifest) -> Result<Libraries> {
         let mut out = Libraries {
             inputs: Inputs::new(),
             standard: Standard::new(vec![Described::carried("<std>", include_str!("std.lua"))]),
             folders: Vec::new(),
             sources: Vec::new(),
+            plugins: Vec::new(),
+            installed: None,
             called: BTreeMap::new(),
             applications: Vec::new(),
         };
@@ -122,7 +136,7 @@ impl Libraries {
                 out.standard.add(Described::carried(builtin.path, builtin.source));
             }
         }
-        for (name, i) in names.iter().zip(1..) {
+        for (name, i) in names.iter().zip(1..).filter(|(name, _)| *name != plugins::LIBRARY) {
             if let Some(shipped) = SHIPPED.iter().find(|shipped| shipped.name == name) {
                 out.standard.add(Described::carried(shipped.file.0, shipped.file.1));
                 let manifest = manifest::decode(shipped.manifest.as_bytes(), name)?;
@@ -140,8 +154,9 @@ impl Libraries {
             if !name.contains('/') || !Path::new(&folder).is_dir() {
                 let shipped = SHIPPED.map(|shipped| format!("{:?}", shipped.name)).join(", ");
                 bail!(
-                    "nvelope.json: .libs[{i}]: no library {name:?}: expected {shipped}, a dependency, or a \
-                     folder such as \"./types\""
+                    "nvelope.json: .libs[{i}]: no library {name:?}: expected {shipped}, {:?}, a dependency, or a \
+                     folder such as \"./types\"",
+                    plugins::LIBRARY
                 );
             }
             out.add_folder(name, folder)?;
@@ -188,6 +203,11 @@ impl Libraries {
                 return Ok(true);
             }
         }
+        if let Some(installed) = &self.installed
+            && installed.folders()? != self.plugins
+        {
+            return Ok(true);
+        }
         for folder in &self.folders {
             let paths = files::lua_files(Path::new(folder), |_| true)?;
             if paths.iter().any(|path| !self.inputs.contains_key(&format!("{folder}/{path}"))) {
@@ -200,6 +220,11 @@ impl Libraries {
     /// Whether a file belongs to a library of the project, and not to its own code.
     pub fn has_file(&self, path: &str) -> bool {
         is_below(&self.folders, path)
+    }
+
+    /// Whether a file is a module of an installed plugin.
+    pub fn has_plugin_file(&self, path: &str) -> bool {
+        is_below(&self.plugins, path)
     }
 
     /// Whether a file is one of the sources that a host brings.
