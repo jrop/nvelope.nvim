@@ -97,20 +97,48 @@ fn checks_a_value_against_the_annotations_in_the_source() {
 }
 
 #[test]
+fn checks_a_table_that_has_both_boolean_keys() {
+    both(
+        "local types = require 'myplug.types'\nreturn { check = function(v) return types.check(v, '{ [true]: string, [false]: string }') end }\n",
+        &[
+            ("require('myplug').check { [true] = 'yes', [false] = 'no' }[true]", "yes"),
+            (
+                "require('myplug').check { [true] = 'yes', [false] = 0 }",
+                "{ [true]: string, [false]: string }: [false]: expected string, got 0",
+            ),
+        ],
+    );
+}
+
+/// The names that the runtime inside a types module defines, in order.
+fn runtime_names(module: &str) -> Vec<&str> {
+    let (_, rest) = module.split_once("local t = (function()\n").unwrap();
+    let (runtime, _) = rest.split_once("\nend)()").unwrap();
+    runtime
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| ["local ", "function ", "M.", "M["].iter().any(|start| line.starts_with(start)))
+        .map(|line| line.trim_start_matches("local ").trim_start_matches("function "))
+        .map(|line| line.split([' ', '(']).next().unwrap())
+        .collect()
+}
+
+#[test]
 fn holds_only_the_validators_and_the_functions_that_the_project_uses() {
     let types =
         |code: &str| built(&format!("--- @alias myplug.Name string\n{code}")).read(TYPES);
     let small = types("local types = require 'myplug.types'\nreturn types.check(arg, 'myplug.Name')\n");
-    contains(&small, "M.string = basic 'string'");
-    contains(&small, "function M.check(");
-    for unused in ["M.number", "M.record", "M.union", "M.refine", "check_list", "json"] {
-        assert!(!small.contains(unused), "{unused}");
-    }
-    assert!(small.len() < 5000, "{} bytes", small.len());
+    let used = [
+        "M", "describe", "mismatch", "leaf", "basic", "M.string", "M.entries", "report", "resolve", "verify", "M.check",
+    ];
+    assert_eq!(runtime_names(&small), used);
 
     let direct = types("return require('myplug.types').check_json(arg, 'myplug.Name')\n");
-    contains(&direct, "function M.check_json(");
-    assert!(!direct.contains("check_list"));
+    let used = [
+        "M", "describe", "mismatch", "leaf", "basic", "M.string", "M.entries", "report", "resolve", "verify", "parse",
+        "M.check_json",
+    ];
+    assert_eq!(runtime_names(&direct), used);
 
     let whole = types("local types = require 'myplug.types'\nreturn types\n");
     contains(&whole, "function M.check_list(");

@@ -111,15 +111,13 @@ describe('Nvim', function()
     end)
 
     it('runs several jobs concurrently', function()
-      local a = nv:run_async(function(done)
-        vim.defer_fn(function() done 'a' end, 50)
-      end)
+      -- The first job settles only when the second one runs.
+      local a = nv:run_async(function(done) _G.settle_a = done end)
       local b = nv:run_async(function(done)
-        vim.defer_fn(function() done 'b' end, 50)
+        _G.settle_a 'a'
+        done 'b'
       end)
-      local started = vim.uv.now()
       assert.deep_equal({ a:wait(), b:wait() }, { 'a', 'b' })
-      assert.equal(vim.uv.now() - started < 95, true, 'the jobs ran one after another')
     end)
 
     it('reports a job error from wait', function()
@@ -158,7 +156,7 @@ describe('Nvim', function()
       nv:run_async(function() error 'job broke' end)
         :on_settled(function(ok, value) seen = { ok, tostring(value) } end)
       assert.equal(vim.wait(1000, function() return seen ~= nil end), true)
-      --- @cast seen [boolean, string]
+      if not seen then error 'no job settled' end
       assert.equal(seen[1], false)
       assert.contains(seen[2], 'job broke')
     end)
@@ -257,6 +255,7 @@ describe('Nvim.start', function()
 
   it('rejects an option of the wrong type', function()
     local rows = '12' --[[@as unknown]]
+    --- @diagnostic disable-next-line: unchecked-cast The case needs a wrong option.
     local opts = { rows = rows } --[[@as nvl.test.NvimStartOpts]]
     assert.raises(
       function() Nvim.start(opts) end,

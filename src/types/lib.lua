@@ -37,18 +37,18 @@ end
 
 local KEY_ORDER = { boolean = 1, number = 2, string = 3 }
 
---- @param value table
+--- @param value table<unknown, unknown>
 --- @return unknown[]
 local function sorted_keys(value)
   local keys = {}
-  for key in pairs(value --[[@as table<unknown, unknown>]]) do
+  for key in pairs(value) do
     keys[#keys + 1] = key
   end
   table.sort(keys, function(a, b)
     local ta, tb = KEY_ORDER[type(a)] or 4, KEY_ORDER[type(b)] or 4
     if ta ~= tb then return ta < tb end
-    if ta == 4 then return tostring(a) < tostring(b) end
-    return a --[[@as number]] < b --[[@as number]]
+    if type(a) == 'number' and type(b) == 'number' then return a < b end
+    return tostring(a) < tostring(b)
   end)
   return keys
 end
@@ -139,7 +139,8 @@ function M.record(text, fields, opts)
         local problem = problems[#problems]
         if field.literal and problem and #problems > before then problem.literal_at = path end
       end
-      for key in pairs(value --[[@as table<unknown, unknown>]]) do
+      local entries = value --- @type table<unknown, unknown>
+      for key in pairs(entries) do
         if fields[key] == nil then
           local at = path .. key_path(key)
           if key_type and value_type then
@@ -349,6 +350,7 @@ end
 --- @return_cast value T
 function M.check(value, name, what)
   verify(resolve(name, 4), value, what or name, 4)
+  --- @diagnostic disable-next-line: unchecked-cast `verify` raises unless the value is a `T`.
   return true
 end
 
@@ -361,6 +363,7 @@ end
 --- @return_cast value T[]
 function M.check_list(value, name, what)
   verify(M.array(resolve(name, 4)), value, what or name .. '[]', 4)
+  --- @diagnostic disable-next-line: unchecked-cast `verify` raises unless the value is a `T[]`.
   return true
 end
 
@@ -387,6 +390,7 @@ function M.check_json_list(decode, text, name, what)
   local checker, label = M.array(resolve(name, 3)), what or name .. '[]'
   local value = parse(decode, text, label)
   verify(checker, value, label, 3)
+  --- @diagnostic disable-next-line: unchecked-cast `verify` raises unless the value is a list.
   return value --[[@as unknown[] ]]
 end
 

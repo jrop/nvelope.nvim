@@ -457,11 +457,13 @@ the function returns true, the argument for `value` is a `T`, which can be a typ
 --- @param class T
 --- @return boolean
 --- @return_cast value T
+--- @diagnostic disable-next-line: unchecked-cast
 return |value, class| -> getmetatable(value) == class
 ```
 
 The tag replaces what the body proves. When the body shows another type, the tag is an error
-(`cast-type-mismatch`). When the body shows less, [`unchecked-cast`](#unchecked-casts) finds it.
+(`cast-type-mismatch`). When the body shows less, [`unchecked-cast`](#unchecked-casts) finds it,
+and the comment of the example turns that rule off.
 
 #### Functions that suspend
 

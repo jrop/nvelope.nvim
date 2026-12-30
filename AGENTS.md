@@ -55,7 +55,7 @@ mise exec -- cargo run --release -- run ci  # what CI runs
 The scripts are in `nvelope.json`, and `nvl run` runs them:
 
 - `fmt`, `fmt:check` - format the Lua files, or check that
-- `lint` - `nvl check` for these Lua files, and clippy for the Rust code. A warning
+- `lint` - `nvl check` of this source for these Lua files, and clippy for the Rust code. A warning
   fails both
 - `test` - `cargo test`
 - `test:all` - the same on 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly, one after
@@ -69,9 +69,9 @@ status` shows which are missing, and only the user installs them. The tests need
 lowered code pass without a check. `cargo test` optimizes lightly, because the tests
 start `nvl` hundreds of times.
 
-Nothing here may rely on a released `nvl`, because it does not have your changes. So run the
-scripts with `mise exec -- cargo run --release -- run <script>`. `nvl run` starts the same
-`nvl` for each command of a script.
+Nothing here may rely on a released `nvl`, because it does not have your changes. So `fmt`,
+`fmt:check`, and `lint` build and run the `nvl` of this source with `cargo run`, whichever `nvl`
+starts the script.
 
 Two tests make random input. Give them more work after a change to the parser or to the
 checker's signals:

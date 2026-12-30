@@ -15,6 +15,7 @@ mod levels;
 mod libs;
 mod lsp;
 mod lower;
+mod markdown;
 mod project_files;
 mod publish;
 mod require;
@@ -23,7 +24,6 @@ mod types;
 mod vendored;
 mod virtual_module;
 #[cfg(unix)]
-mod markdown;
 mod nvim;
 #[cfg(unix)]
 mod releases;

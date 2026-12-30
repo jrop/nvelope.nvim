@@ -1,14 +1,17 @@
 {
   "$schema": "https://github.com/jrop/nvelope.nvim/releases/latest/download/nvelope.schema.json",
+  "diagnostics": {
+    "unchecked-cast": "warning"
+  },
   "libs": [
     "neovim"
   ],
   "name": "nvelope",
   "scripts": {
     "ci": "nvl run fmt:check && nvl run lint && nvl run test:all",
-    "fmt": "nvl fmt",
-    "fmt:check": "nvl fmt --check",
-    "lint": "nvl check --fail-on-warnings && cargo clippy --all-targets --locked -- -D warnings",
+    "fmt": "cargo run --quiet --locked -- fmt",
+    "fmt:check": "cargo run --quiet --locked -- fmt --check",
+    "lint": "cargo run --quiet --locked -- check --fail-on-warnings && cargo clippy --all-targets --locked -- -D warnings",
     "test": "cargo test --locked",
     "test:all": "nvl run --neovim 0.10.4,0.11.7,0.12.6,0.13.0,nightly test"
   }

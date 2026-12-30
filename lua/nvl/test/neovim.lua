@@ -125,13 +125,11 @@ return { result = result, errmsg = errmsg }
 --- @param ... unknown  arguments forwarded to `f`
 --- @return T
 function Nvim:run(f, ...)
-  local reply = self:request(
-    'nvim_exec_lua',
-    RUN,
-    { string.dump(f), ... }
-  ) --[[@as { result: T, errmsg: string }]]
+  --- @type { result: T, errmsg: string }
+  local reply = self:request('nvim_exec_lua', RUN, { string.dump(f), ... })
   if reply.errmsg ~= '' then error('the child reported an error: ' .. reply.errmsg, 2) end
   if reply.result == vim.NIL then
+    --- @diagnostic disable-next-line: unchecked-cast `f` returned nil, so its `T` holds nil.
     return nil --[[@as T]]
   end
   return reply.result
@@ -195,9 +193,7 @@ function Pending:on_settled(cb)
   -- A job that already settled still calls back on a later tick, so `cb`
   -- never runs before the line after `on_settled`, whichever finished first.
   if self.settled then
-    vim.schedule(function()
-      cb(self.ok --[[@as boolean]], self.value)
-    end)
+    vim.schedule(function() cb(self.ok == true, self.value) end)
     return
   end
   table.insert(self.listeners, cb)
@@ -329,8 +325,8 @@ function Nvim:stop()
   end
 
   -- Raise only once the child is gone, so a failing stop does not leak it.
-  local errmsg = answered and reply.ok and reply.value --[[@as string]] or ''
-  if errmsg ~= '' then error('the child reported an error: ' .. errmsg, 2) end
+  local errmsg = answered and reply.ok and reply.value or ''
+  if errmsg ~= '' then error('the child reported an error: ' .. tostring(errmsg), 2) end
 end
 
 --- What a spec can do when it runs in Neovim.

@@ -63,5 +63,7 @@ fn a_spec_says_where_the_child_loses_a_variable() {
     let found = check(&folder.0);
     let [only] = &found[..] else { panic!("{found:#?}") };
     assert!(only.message.starts_with("`buf` is nil when the function runs, because `string.dump` at "), "{only:?}");
-    assert!(only.message.contains("<nvl.test.neovim>:131"), "{only:?}");
+    let host = include_str!("../../lua/nvl/test/neovim.lua");
+    let line = host.lines().position(|line| line.contains("{ string.dump(f), ... }")).unwrap() + 1;
+    assert!(only.message.contains(&format!("<nvl.test.neovim>:{line} ")), "{only:?}");
 }

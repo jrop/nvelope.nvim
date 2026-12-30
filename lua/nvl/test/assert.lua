@@ -53,18 +53,22 @@ local function inspect_each(values)
   return out
 end
 
---- An empty table is not a string list here, because it would print no lines
---- and leave a failure with an empty diff; `inspect` prints it as `{}`.
+--- The strings of a list that holds nothing else, or nil. An empty table is
+--- not a string list here, because it would print no lines and leave a failure
+--- with an empty diff; `inspect` prints it as `{}`.
 --- @param value unknown
---- @return boolean
-local function is_string_list(value)
-  if type(value) ~= 'table' then return false end
-  local items, count = value, 0 --- @type table<unknown, unknown>, integer
-  for _, item in pairs(items) do
-    count = count + 1
-    if type(item) ~= 'string' or items[count] == nil then return false end
+--- @return string[]?
+local function string_list(value)
+  if type(value) ~= 'table' then return nil end
+  local items = value --- @type table<unknown, unknown>
+  local strings = {} --- @type string[]
+  for _ in pairs(items) do
+    local item = items[#strings + 1]
+    if type(item) ~= 'string' then return nil end
+    strings[#strings + 1] = item
   end
-  return count > 0
+  if #strings == 0 then return nil end
+  return strings
 end
 
 --- Turn a value into the lines a failure prints. A string and a list of
@@ -75,9 +79,8 @@ end
 --- @return string[]
 local function lines_of(value)
   if type(value) == 'string' then return inspect_each(split_lines(value)) end
-  if is_string_list(value) then
-    return inspect_each(value --[[@as string[] ]])
-  end
+  local strings = string_list(value)
+  if strings then return inspect_each(strings) end
   return split_lines(inspect(value))
 end
 
@@ -235,11 +238,14 @@ function M.contains(haystack, needle, msg)
   if type(haystack) ~= 'string' and type(haystack) ~= 'table' then
     error('contains: haystack must be a string or a list, got ' .. type(haystack), 2)
   end
-  if type(haystack) == 'string' and type(needle) ~= 'string' then
-    error('contains: a string haystack needs a string needle, got ' .. type(needle), 2)
+  if type(haystack) == 'string' then
+    if type(needle) ~= 'string' then
+      error('contains: a string haystack needs a string needle, got ' .. type(needle), 2)
+    end
+    if haystack:find(needle, 1, true) then return end
+  elseif list_has(haystack, needle) then
+    return
   end
-  if type(haystack) == 'string' and haystack:find(needle --[[@as string]], 1, true) then return end
-  if type(haystack) == 'table' and list_has(haystack, needle) then return end
   fail(
     'contains',
     msg,
