@@ -18,7 +18,7 @@
 > I haven't written a single line of code. Honestly, I'm not sure how to feel
 > about that. I've hand written a LOT of code in my day, and loved every second
 > of it. I'm not a bad programmer. I'm not the best, but I know what I'm doing,
-> and being in this place feels eery.
+> and being in this place feels eerie.
 >
 > I'm honestly of two minds about the times we are all finding ourselves living
 > in. I'm mourning the loss of an era I came to love, and also more excited
