@@ -1364,6 +1364,15 @@ A spec can require the project's modules, and `nvl.test`:
 `test` sets no global: a spec requires what it uses, so `assert` stays Lua's own until a
 spec replaces it.
 
+The specs do not see the terminal, the SSH connection, or the editor that you start `nvl test`
+from, so they give the same result in each of them. `test` removes these variables from their
+environment: `SSH_CLIENT`, `SSH_CONNECTION`, `SSH_TTY`, `TERM`, `COLORTERM`, `TERM_PROGRAM`,
+`TERM_PROGRAM_VERSION`, `TMUX`, `TMUX_PANE`, `WEZTERM_EXECUTABLE`, `NVIM`, `NVIM_APPNAME`, and
+`NVIM_LISTEN_ADDRESS`. An example is `SSH_CONNECTION`: with it, Neovim 0.13 shows the name of the
+host in the status line, and a spec that compares the screen fails only over SSH. A spec that
+needs one of them sets it, for example `vim.env.TMUX = '/tmp/tmux,1,0'`. Every other variable
+stays.
+
 A process that ends early, such as by a crash, `os.exit`, or the time limit, fails the case
 that it ran, and each case that it did not reach. A failed case shows what it printed.
 Whatever a process started ends with it.
@@ -1377,7 +1386,9 @@ such as one in an autocommand or a scheduled callback. A case that expects one s
   `columns`, `rows`, `rtp`, and `env`. The driver has `run(fn, ...)`, `run_async(fn)`,
   `input(keys)`, `screen()`, `drain()`, `wait_until(fn)`, `request(method, ...)`,
   `notify(method, ...)`, and `stop()`. `run` sends the function without its upvalues, so
-  pass it what it needs. `nvl check` reports a variable that the function would lose.
+  pass it what it needs. `nvl check` reports a variable that the function would lose. The second
+  Neovim starts with `--clean`, so it loads none of your settings and plugins. It inherits the
+  environment of the spec, and `env` adds to it.
 - `Nvim.script(path, args, opts)`, which runs a Lua file in the same Neovim, and returns
   its output and its status.
 

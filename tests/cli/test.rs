@@ -658,6 +658,56 @@ fn runs_a_project_with_the_neovim_library_in_neovim_and_another_one_in_plain_lua
 }
 
 #[test]
+fn hides_the_session_of_the_person_from_the_specs_and_from_a_neovim_that_they_start() {
+    let session = [
+        ("SSH_CLIENT", "10.0.0.1 1 22"),
+        ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22"),
+        ("SSH_TTY", "/dev/pts/0"),
+        ("TMUX", "/tmp/tmux-1/default,1,0"),
+        ("TMUX_PANE", "%1"),
+        ("TERM", "tmux-256color"),
+        ("COLORTERM", "truecolor"),
+        ("TERM_PROGRAM", "tmux"),
+        ("TERM_PROGRAM_VERSION", "3.8"),
+        ("NVIM", "/run/nvim.1.0"),
+        ("NVIM_APPNAME", "mine"),
+        ("NVIM_LISTEN_ADDRESS", "/run/nvim.2.0"),
+        ("WEZTERM_EXECUTABLE", "/usr/bin/wezterm"),
+    ];
+    let names = session.map(|(name, _)| format!("'{name}'")).join(", ");
+    let spec = format!(
+        "local Nvim = require('nvl.test.neovim').Nvim
+        local function seen(names)
+          return vim.tbl_filter(function(name) return vim.env[name] ~= nil end, names)
+        end
+        it('has only what the project set', function()
+          assert.deep_equal(seen {{ 'OF_THE_PROJECT', {names} }}, {{ 'OF_THE_PROJECT' }})
+        end)
+        it('starts a Neovim that has only that', function()
+          local nv = Nvim.start {{ columns = 40, rows = 5 }}
+          -- Neovim itself sets NVIM for what it starts.
+          local set = nv:run(function(names)
+            return vim.tbl_filter(function(name) return vim.env[name] ~= nil and name ~= 'NVIM' end, names)
+          end, {{ 'OF_THE_PROJECT', {names} }})
+          local status = nv:screen()[4]
+          nv:stop()
+          assert.deep_equal(set, {{ 'OF_THE_PROJECT' }})
+          assert.matches(status, '^%[No Name%]')
+        end)
+        it('can set one itself', function()
+          vim.env.TMUX = 'mine'
+          local nv = Nvim.start()
+          local tmux = nv:run(function() return vim.env.TMUX end)
+          nv:stop()
+          assert.equal(tmux, 'mine')
+        end)"
+    );
+    let project = neovim_project(&[("spec/a_spec.lua", &spec)]);
+    let output = finish(project.nvl_command(&["test"]).envs(session).env("OF_THE_PROJECT", "yes"));
+    assert_eq!(output.code, Some(0), "{output:#?}");
+}
+
+#[test]
 fn stops_with_a_hint_to_install_when_a_vendored_dependency_is_missing() {
     let project = two_files();
     let dep = r#"{ "name": "a", "dev_dependencies": { "dep": { "repo": "a/dep", "ref": "v1", "entry": "dep" } } }"#;

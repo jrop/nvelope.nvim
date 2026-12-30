@@ -35,6 +35,25 @@ pub type Place = (usize, usize);
 // Start
 // ----------------------------------------------------------------------------
 
+/// The variables that describe the terminal, the connection, and the editor of the person who
+/// runs the specs. An example is SSH_CONNECTION, with which Neovim 0.13 shows the name of the
+/// host in its status line. What a project sets for its specs is not here, so it reaches them.
+const SESSION: [&str; 13] = [
+    "COLORTERM",
+    "NVIM",
+    "NVIM_APPNAME",
+    "NVIM_LISTEN_ADDRESS",
+    "SSH_CLIENT",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "TERM",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "TMUX",
+    "TMUX_PANE",
+    "WEZTERM_EXECUTABLE",
+];
+
 /// How to start a worker.
 pub struct Start<'a> {
     folder: &'a Path,
@@ -80,6 +99,9 @@ impl<'a> Start<'a> {
         let mut command = self.interpreter.command(script);
         if let Some(neovim) = self.neovim {
             neovim.set_environment(&mut command, None)?;
+        }
+        for name in SESSION {
+            command.env_remove(name);
         }
         command.stdin(Stdio::null());
         Ok(command)

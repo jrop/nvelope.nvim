@@ -95,6 +95,23 @@ describe('Nvim', function()
     assert.equal(ok, true)
   end)
 
+  it("loads nothing from the user's own folders", function()
+    local home = vim.fn.tempname()
+    for _, path in ipairs { 'config/nvim/plugin', 'data/nvim/site/pack/mine/start/it/plugin' } do
+      vim.fn.mkdir(home .. '/' .. path, 'p')
+      vim.fn.writefile({ 'vim.g.of_the_user = true' }, home .. '/' .. path .. '/a.lua')
+    end
+    local child = Nvim.start {
+      env = { XDG_CONFIG_HOME = home .. '/config', XDG_DATA_HOME = home .. '/data' },
+    }
+    local loaded = child:run(function() return vim.g.of_the_user end)
+    local path = child:run(function() return vim.o.runtimepath end)
+    child:stop()
+    vim.fn.delete(home, 'rf')
+    assert.is_nil(loaded)
+    assert.equal(path:find(home, 1, true) ~= nil, false)
+  end)
+
   it('adds env to the child environment', function()
     local child = Nvim.start { env = { TEST_NVIM_SPEC = 'set' } }
     local value = child:run(function() return vim.env.TEST_NVIM_SPEC end)

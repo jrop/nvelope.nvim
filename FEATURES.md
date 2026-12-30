@@ -220,6 +220,9 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   output of a script that had changed, and nothing said so).
 - A case fails when Neovim reports an error that the case did not see, such as one in a
   callback (without this, Neovim prints a message and the case passes).
+- The specs give the same result in each terminal, over SSH, and beside any configuration of
+  Neovim (on 2026-12-29, 31 specs of tuis.nvim and 10 of morph.nvim failed only over SSH or in
+  tmux, because Neovim 0.13 shows the name of the host there).
 - What a spec starts ends with the spec, also when a person stops the run (a child in
   an endless loop otherwise runs until the machine restarts).
 

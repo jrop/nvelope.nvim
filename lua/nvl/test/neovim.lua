@@ -53,7 +53,7 @@ function Nvim.start(opts)
   check_options(opts --[[@as table<string, unknown>]])
 
   --- @type string[]
-  local argv = { vim.v.progpath, '--headless', '--embed', '-n', '-u', 'NORC', '-i', 'NONE' }
+  local argv = { vim.v.progpath, '--clean', '--headless', '--embed', '-n' }
   vim.list_extend(argv, recording())
   -- Output that runs past the screen would stop at a "-- More --" prompt that
   -- nothing answers, and the request that printed it would never return.
