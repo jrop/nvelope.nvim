@@ -667,6 +667,15 @@ impl Comment {
     }
 }
 
+/// Where the code after `start` begins, past blank space and every comment in `all`.
+fn code_after(source: &[u8], start: u32, all: &[Trivia]) -> usize {
+    let mut place = skip(source, start as usize, is_space);
+    while let Ok(comment) = all.binary_search_by_key(&place, |comment| comment.span.start as usize) {
+        place = skip(source, all[comment].span.end as usize, is_space);
+    }
+    place
+}
+
 impl SourceDocs {
     pub fn new(source: Arc<[u8]>) -> SourceDocs {
         let Outline { comments, definable, lines } = outline(&source);
@@ -689,7 +698,7 @@ impl SourceDocs {
             let id = out.comments.len();
             out.comments.push(comment);
             if owns_line {
-                if let Some(above) = above.filter(|above| out.continues(*above, id)) {
+                if let Some(above) = above.filter(|above| out.continues(*above, id, &comments)) {
                     out.blocks[above].comments.end = id + 1;
                     continue;
                 }
@@ -710,7 +719,7 @@ impl SourceDocs {
                 out.casts.insert(trim_end(&source, start, is_space), InlineCast { value, comment: id });
             }
         }
-        out.find_code_below(&source);
+        out.find_code_below(&source, &comments);
         out
     }
 
@@ -720,14 +729,17 @@ impl SourceDocs {
 
     /// Whether the comment line `id` belongs to the block above it. A cast is about the code
     /// that follows, also after a blank line.
-    fn continues(&self, above: usize, id: usize) -> bool {
+    fn continues(&self, above: usize, id: usize, all: &[Trivia]) -> bool {
         let last = &self.comments[self.blocks[above].comments.end - 1].span;
         let span = &self.comments[id].span;
+        if self.casts_variable(above) {
+            return code_after(&self.source, last.end, all) >= span.end as usize;
+        }
         let between = &self.source[last.end as usize..span.start as usize];
-        between.iter().all(|byte| is_space(*byte)) && (span.line == last.line + 1 || self.casts_variable(above))
+        between.iter().all(|byte| is_space(*byte)) && span.line == last.line + 1
     }
 
-    fn find_code_below(&mut self, source: &[u8]) {
+    fn find_code_below(&mut self, source: &[u8], all: &[Trivia]) {
         for block in 0..self.blocks.len() {
             let last = &self.comments[self.blocks[block].comments.end - 1].span;
             let line_start = last.start as usize + 1 - last.column as usize;
@@ -735,12 +747,9 @@ impl SourceDocs {
             if is_beside || !source[last.start as usize..].starts_with(b"---") {
                 continue;
             }
-            let code = skip(source, last.end as usize, is_space);
-            let below = if code < source.len() && self.casts_variable(block) {
-                self.lines.position(code).0
-            } else {
-                last.line + 1
-            };
+            let code = self.casts_variable(block).then(|| code_after(source, last.end, all));
+            let below = code.filter(|code| *code < source.len());
+            let below = below.map_or(last.line + 1, |code| self.lines.position(code).0);
             self.before.insert(below, block);
         }
     }

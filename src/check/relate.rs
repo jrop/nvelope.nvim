@@ -1,7 +1,7 @@
 //! How types relate: which values fit where, what a class holds, and what a call's arguments
 //! say about its type parameters.
 use super::Checker;
-use super::types::{ClassDecl, Entry, Limits, Field, Fields, Function, Kind, Pack, Param, Type};
+use super::types::{ClassDecl, Entry, Limits, Field, Fields, Function, Kind, Pack, Param, Shape, Type};
 use crate::literal::Key;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -968,6 +968,68 @@ impl Checker {
                 }
                 self.fields_fit(a, b, constrains)
                     && if is_plain { self.every(constrains, self.index_of(b), fits) } else { self.others_fit(a, b) }
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether both say the same in each detail. Each comment that writes a table type makes a new
+    /// type, so two equal ones can have different numbers.
+    pub(super) fn is_same(&self, a: &Type, b: &Type) -> bool {
+        /// A generic type that names itself can grow at each step.
+        const MOST_LEVELS: u32 = 20;
+        self.is_same_to(a, b, MOST_LEVELS)
+    }
+
+    fn is_same_to(&self, a: &Type, b: &Type, levels: u32) -> bool {
+        if a == b {
+            return true;
+        }
+        if levels == 0 {
+            return false;
+        }
+        let same = |a: &Type, b: &Type| self.is_same_to(a, b, levels - 1);
+        let all_same = |a: &[Type], b: &[Type]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b));
+        if let (Kind::Ref(a, a_args), Kind::Ref(b, b_args)) = (&a.kind, &b.kind)
+            && Rc::ptr_eq(a, b)
+            && all_same(a_args, b_args)
+        {
+            return true;
+        }
+        let (a, b) = (self.force(a), self.force(b));
+        match (&a.writable, &b.writable) {
+            (None, None) => {}
+            (Some(a), Some(b)) => return same(a, b),
+            _ => return false,
+        }
+        match (&a.kind, &b.kind) {
+            (Kind::Array(a), Kind::Array(b)) => same(a, b),
+            (Kind::Map(a_key, a_val), Kind::Map(b_key, b_val)) => same(a_key, b_key) && same(a_val, b_val),
+            (Kind::Class(a, a_args), Kind::Class(b, b_args)) => Rc::ptr_eq(a, b) && all_same(a_args, b_args),
+            (Kind::Union(a), Kind::Union(b)) => {
+                let is_in = |t: &Type, others: &[Type]| others.iter().any(|other| same(t, other));
+                a.len() == b.len() && a.iter().all(|t| is_in(t, b)) && b.iter().all(|t| is_in(t, a))
+            }
+            (Kind::Shape(a), Kind::Shape(b)) => {
+                // Only a comment writes a type that later code does not change.
+                let is_written = |shape: &Shape| {
+                    !shape.open
+                        && shape.meta.borrow().is_none()
+                        && shape.call.borrow().is_none()
+                        && shape.instance.borrow().is_none()
+                };
+                let (a_fields, b_fields) = (a.fields.borrow(), b.fields.borrow());
+                let (a_index, b_index) = (a.index.borrow(), b.index.borrow());
+                is_written(a)
+                    && is_written(b)
+                    && a_fields.len() == b_fields.len()
+                    && a_index.len() == b_index.len()
+                    && a_fields.iter().zip(b_fields.iter()).all(|((a_key, a), (b_key, b))| {
+                        a_key == b_key && a.optional == b.optional && same(&a.ty, &b.ty)
+                    })
+                    && a_index.iter().zip(b_index.iter()).all(|(a, b)| {
+                        a.optional == b.optional && same(&a.key, &b.key) && same(&a.val, &b.val)
+                    })
             }
             _ => false,
         }

@@ -55,7 +55,7 @@ impl Checker {
                     _ => t,
                 };
             }
-            if result == current {
+            if self.is_same(&result, &current) {
                 self.report_cast(cast, &current);
             }
             let is_replaced = cast.steps.iter().all(|step| step.sign.is_none());

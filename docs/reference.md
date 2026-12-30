@@ -234,8 +234,10 @@ The type rules are stricter than those of `emmylua_check`:
 - A cast has to say more or less about the same value. `--[[@as string]]` on a
   `string|integer` is fine, and `--[[@as string|boolean]]` is an error
   (`cast-type-mismatch`). The same is true for `--- @cast name string`. A cast to the type that the value already has is a
-  warning (`redundant-cast`). A cast to `any` always fits,
-  but `explicit-any` warns about it. Nothing tests a cast when the code runs, and
+  warning (`redundant-cast`). Two table types are the same when all their fields are, whichever
+  comment wrote them. A cast to a wider type, such as from `string` to `string|integer`, is not
+  redundant, because later code then sees the wider type. A `--- @cast` is about the next code, also
+  when other comments stand between them. A cast to `any` always fits, but `explicit-any` warns about it. Nothing tests a cast when the code runs, and
   [`unchecked-cast`](#unchecked-casts) finds those that the code does not prove.
 - The values of a constant `string.format` format have to fit its conversions,
   such as a number for `%d`. A conversion that Lua does not know is

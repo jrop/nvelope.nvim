@@ -56,7 +56,7 @@ impl Checker {
 
     fn check_cast(&self, node: NodeId, from: &Type, to: &Type, cast: &InlineCast, is_only: bool) {
         let file = self.current();
-        if from == to {
+        if self.is_same(from, to) {
             let span = file.docs.comments[cast.comment].span;
             let fix = || Some(vec![Edit { start: span.start, end: span.end, text: b" ".to_vec() }]);
             let message = || format!("the value already has the type `{}`", self.show(to));

@@ -32,6 +32,53 @@ end
 }
 
 #[test]
+fn reports_a_cast_to_a_table_type_that_another_comment_wrote() {
+    expects(
+        r#"
+--- @alias Add<T> { kind: 'add', item: T, tags: { name: T }[] }
+--- @alias Change<T> Add<T>|{ kind: 'delete', index: integer }
+--- @alias Plain { kind: 'add', item: string, tags: { name: string }[] }
+
+--- @param change Change<string>
+--- @param state { query: string }?
+--- @param by_name table<string, { count: integer }>
+return function(change, state, by_name)
+  if change.kind == 'add' then
+    --- @cast change Add<string> -- expect: redundant-cast
+    print(change.item, change --[[@as Plain]]) -- expect: redundant-cast
+  end
+  local sure = assert(state) --[[@as { query: string }]] -- expect: redundant-cast
+  print(sure, by_name --[[@as table<string, { count: integer }>]]) -- expect: redundant-cast
+end
+"#,
+    );
+}
+
+#[test]
+fn allows_a_cast_to_a_table_type_that_differs_in_one_detail() {
+    expects(
+        r#"
+--- @class demo.Named
+--- @field name string
+
+--- @param value { name: string }
+--- @param maybe { name?: string }
+--- @param list { name: string }[]
+return function(value, maybe, list)
+  local optional = value --[[@as { name?: string }]]
+  local sure = maybe --[[@as { name: string }]]
+  local wide = value --[[@as { name: string|integer }]]
+  local class = value --[[@as demo.Named]]
+  local frozen = value --[[@as Readonly<{ name: string }>]]
+  local lists = list --[[@as { name: string|integer }[] ]]
+  local literal = { name = 'a' } --[[@as { name: string }]]
+  return optional, sure, wide, class, frozen, lists, literal
+end
+"#,
+    );
+}
+
+#[test]
 fn a_cast_tag_may_say_which_type_a_type_parameter_stands_for() {
     expects(
         r#"
@@ -40,6 +87,31 @@ fn a_cast_tag_may_say_which_type_a_type_parameter_stands_for() {
 return function(file)
   --- @cast file string
   print(file:upper())
+end
+"#,
+    );
+}
+
+#[test]
+fn a_cast_tag_is_about_the_next_code_also_with_other_comments_between() {
+    expects(
+        r#"
+--- @param first string|integer
+--- @param second string|integer
+--- @param third string|integer
+return function(first, second, third)
+  --- @cast first string
+  -- An ordinary comment.
+  print(first:len())
+  --- @cast second string
+
+  --[[ A long
+       comment. ]]
+  --- @cast third string
+  -- An ordinary comment.
+
+  -- Another one.
+  print(second:len(), third:len())
 end
 "#,
     );
