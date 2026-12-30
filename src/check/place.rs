@@ -10,14 +10,27 @@ pub struct Place(u32);
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Step {
     Field(Vec<u8>),
+    /// A field of `_G`. A field of another table can have the same name.
+    Global(Vec<u8>),
     /// An item of a list, or a value of a map.
     Item,
 }
 
+impl Step {
+    /// The step that a key makes. It is None for one that the code computes.
+    pub fn of(key: Option<&Key>) -> Step {
+        match key {
+            Some(Key::String(name)) => Step::Field(name.clone()),
+            _ => Step::Item,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
-enum Origin {
+enum PlaceKey {
     Variable(u32),
-    Global(Vec<u8>),
+    /// `_G`
+    Globals,
     /// What the base holds under a key that the code writes out, such as `base['a b']`.
     Field(Place, KeyBits),
     /// What the base holds under the key that another place holds, as in `base[i]`.
@@ -36,7 +49,7 @@ enum KeyBits {
     Boolean(bool),
 }
 
-struct Data {
+struct PlaceData {
     base: Option<Place>,
     step: Option<Step>,
     /// Each place that this one is made of, with itself: `rows[i]` has `rows` and `i`.
@@ -45,12 +58,12 @@ struct Data {
 
 #[derive(Default)]
 pub struct Places {
-    known: HashMap<Origin, Place>,
-    data: Vec<Data>,
+    known: HashMap<PlaceKey, Place>,
+    data: Vec<PlaceData>,
 }
 
 impl Places {
-    fn get(&mut self, origin: Origin, base: Option<Place>, step: Option<Step>, key: Option<Place>) -> Place {
+    fn get(&mut self, origin: PlaceKey, base: Option<Place>, step: Option<Step>, key: Option<Place>) -> Place {
         if let Some(place) = self.known.get(&origin) {
             return *place;
         }
@@ -59,41 +72,47 @@ impl Places {
         for part in base.iter().chain(&key) {
             parts.extend(&self.data[part.0 as usize].parts);
         }
-        self.data.push(Data { base, step, parts });
+        self.data.push(PlaceData { base, step, parts });
         self.known.insert(origin, place);
         place
     }
 
     pub fn variable(&mut self, id: u32) -> Place {
-        self.get(Origin::Variable(id), None, None, None)
+        self.get(PlaceKey::Variable(id), None, None, None)
     }
 
-    pub fn global(&mut self, name: &[u8]) -> Place {
-        self.get(Origin::Global(name.to_vec()), None, None, None)
+    /// A global is a field of `_G`, so `conf` and `_G.conf` are one place.
+    pub fn global(&mut self, name: &Key) -> Place {
+        let globals = self.get(PlaceKey::Globals, None, None, None);
+        if *name == Key::String(b"_G".to_vec()) { globals } else { self.field(globals, name) }
     }
 
     pub fn field(&mut self, base: Place, key: &Key) -> Place {
-        let (bits, step) = match key {
-            Key::String(name) => (KeyBits::String(name.clone()), Step::Field(name.clone())),
-            Key::Number(number) => (KeyBits::Number(number.to_bits()), Step::Item),
-            Key::Boolean(value) => (KeyBits::Boolean(*value), Step::Item),
+        let bits = match key {
+            Key::String(name) => KeyBits::String(name.clone()),
+            Key::Number(number) => KeyBits::Number(number.to_bits()),
+            Key::Boolean(value) => KeyBits::Boolean(*value),
         };
-        self.get(Origin::Field(base, bits), Some(base), Some(step), None)
+        let step = match key {
+            Key::String(name) if self.known.get(&PlaceKey::Globals) == Some(&base) => Step::Global(name.clone()),
+            _ => Step::of(Some(key)),
+        };
+        self.get(PlaceKey::Field(base, bits), Some(base), Some(step), None)
     }
 
     pub fn item(&mut self, base: Place, key: Place) -> Place {
-        self.get(Origin::Item(base, key), Some(base), Some(Step::Item), Some(key))
+        self.get(PlaceKey::Item(base, key), Some(base), Some(Step::Item), Some(key))
     }
 
     pub fn last(&mut self, base: Place) -> Place {
-        self.get(Origin::Last(base), Some(base), Some(Step::Item), None)
+        self.get(PlaceKey::Last(base), Some(base), Some(Step::Item), None)
     }
 
     pub fn offset(&mut self, place: Place, delta: f64) -> Place {
-        self.get(Origin::Offset(place, delta.to_bits()), None, None, Some(place))
+        self.get(PlaceKey::Offset(place, delta.to_bits()), None, None, Some(place))
     }
 
-    /// Nothing for a variable.
+    /// Nothing for a variable or `_G`.
     pub fn step(&self, place: Place) -> Option<&Step> {
         self.data[place.0 as usize].step.as_ref()
     }

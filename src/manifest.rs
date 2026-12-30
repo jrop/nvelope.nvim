@@ -2,6 +2,7 @@
 //! problem names the file and the place in it, in the words of the types that the
 //! reference documents, e.g. `nvelope.json: .dependencies.dep.repo: expected string, got nil`.
 use crate::bundle::Settings;
+use crate::check::{Code, Level, Levels};
 use crate::git::RefKind;
 use crate::{Error, Result, bail, files, literal, virtual_module};
 use serde::Serialize;
@@ -356,6 +357,37 @@ pub fn libs(manifest: &Value, what: &str) -> Result<Vec<String>> {
     checked(what, |checker| {
         let object = checker.object(Some(manifest), "", "nvelope.deps.Manifest");
         checker.strings(&object, "", "libs").unwrap_or_default()
+    })
+}
+
+/// The levels under `diagnostics`, by code.
+pub fn diagnostics(manifest: &Value, what: &str) -> Result<Levels> {
+    let empty = json!({});
+    let value = manifest.get("diagnostics").unwrap_or(&empty);
+    checked(what, |checker| {
+        const PATH: &str = ".diagnostics";
+        let object = checker.object(Some(value), PATH, "table<string, string>");
+        checker.exact(&object, PATH, &Code::ALL.iter().map(|code| code.name()).collect::<Vec<_>>());
+        let mut levels = Levels::default();
+        for code in Code::ALL {
+            let Some(value) = object.get(code.name()) else { continue };
+            let path = field(PATH, code.name());
+            if code.is_fixed() {
+                let message = "this level is fixed, because nothing else in the file was checked";
+                checker.problems.push((path, message.to_string()));
+                continue;
+            }
+            match Level::ALL.into_iter().find(|level| value == level.name()) {
+                Some(level) => {
+                    levels.0.insert(*code, level);
+                }
+                None => {
+                    let expected = Level::ALL.map(|level| format!("{:?}", level.name())).join(" or ");
+                    checker.mismatch(&path, &expected, Some(value));
+                }
+            }
+        }
+        levels
     })
 }
 

@@ -1,15 +1,15 @@
 //! Everything that a check can look up. Sources are parsed when something in them is asked for,
 //! because the sources of a host are far larger than what one project uses of them.
-use super::disable::{self, Disable, Uses};
+use super::disable::{self, Disable};
 use super::finding::Finding;
-use super::flow::Learned;
-use super::globals::{self, Definition, Standard};
+use super::flow::{ClassCode, Env, Learned};
+use super::globals::{self, GlobalWrite, Standard};
 use super::names::{Names, Usage};
-use super::relate::{Lookup, Subst};
-use super::signals::{Fact, Signal, Stamp, Value};
+use super::relate::Subst;
+use super::signals::{Query, Signal, Stamp, Value};
 use super::types::{
-    AliasDecl, Body, ClassDecl, Entry, Expansion, Facts, Field, Fields, Function, Kind as TypeKind, Pack, Param,
-    Type, Vars, ids,
+    AliasDecl, Behavior, Body, ClassDecl, Closure, Entry, Expansion, Field, Fields, Function, Intrinsic,
+    Kind as TypeKind, Pack, Param, Type, Vars, ids,
 };
 use super::{Checker, lint};
 use crate::literal::Key;
@@ -25,7 +25,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub use super::globals::Definitions;
+pub use super::globals::GlobalWrites;
 
 /// A source as the parser reads it. Nothing in it changes.
 pub struct Source {
@@ -73,9 +73,6 @@ pub struct File {
     /// Whether other plugins can vendor the file.
     pub is_vendorable: bool,
     pub learned: Learned,
-    pub findings: RefCell<Vec<Finding>>,
-    /// What the findings in the code use `disables` for.
-    pub uses: RefCell<Uses>,
 }
 
 impl File {
@@ -174,7 +171,7 @@ pub struct Declared {
 pub struct Global {
     ty: RefCell<Option<Type>>,
     /// What the tags of a definition without a type say.
-    facts: RefCell<Option<Rc<Facts>>>,
+    behavior: RefCell<Option<Rc<Behavior>>>,
     /// The source whose definition gives the type, and who that definition says may use it.
     typed_by: RefCell<Option<(String, Option<Access>)>>,
 }
@@ -226,69 +223,69 @@ impl Checker {
             Value::List(of(&self.catalog()).get(key).cloned().unwrap_or_default())
         };
         let parts = || key.split_once('\n').expect("the key is a path and a name");
-        match signal.fact {
-            Fact::Text => Value::Text(self.held(key).or_else(|| {
+        match signal.query {
+            Query::Text => Value::Text(self.held(key).or_else(|| {
                 self.or_fail(files::read(Path::new(key))).map(Arc::from)
             })),
-            Fact::Exists => {
+            Query::Exists => {
                 Value::Truth(self.buffers.borrow().contains_key(key) || Path::new(key).exists())
             }
-            Fact::Listing => Value::List(Rc::new(self.list_sources(key))),
-            Fact::Own => {
+            Query::Listing => Value::List(Rc::new(self.list_sources(key))),
+            Query::Own => {
                 let paths = self.find_own();
                 Value::Own(Rc::new(Own { is_own: paths.iter().cloned().collect(), paths }))
             }
-            Fact::IsVendorable => Value::Truth(self.libraries.is_vendorable(&self.root)),
-            Fact::Docs => Value::Docs(self.read_docs(key)),
-            Fact::Index => Value::Index(Rc::new(self.index(key))),
-            Fact::Catalog => Value::Catalog(Rc::new(self.make_catalog())),
-            Fact::Names => entry(|catalog| &catalog.names),
-            Fact::Paths => entry(|catalog| &catalog.paths),
-            Fact::Children => entry(|catalog| &catalog.children),
-            Fact::Extended => entry(|catalog| &catalog.extended),
-            Fact::IsOwn => Value::Truth(self.own().has(key)),
-            Fact::Source => Value::Source(self.read_source(key)),
-            Fact::Definitions => {
+            Query::IsVendorable => Value::Truth(self.libraries.is_vendorable(&self.root)),
+            Query::Docs => Value::Docs(self.read_docs(key)),
+            Query::Index => Value::Index(Rc::new(self.index(key))),
+            Query::Catalog => Value::Catalog(Rc::new(self.make_catalog())),
+            Query::Names => entry(|catalog| &catalog.names),
+            Query::Paths => entry(|catalog| &catalog.paths),
+            Query::Children => entry(|catalog| &catalog.children),
+            Query::Extended => entry(|catalog| &catalog.extended),
+            Query::IsOwn => Value::Truth(self.own().has(key)),
+            Query::Source => Value::Source(self.read_source(key)),
+            Query::GlobalWrites => {
                 let source = self.source(key);
-                Value::Definitions(Rc::new(globals::definitions(&source.tree, &source.names)))
+                Value::GlobalWrites(Rc::new(globals::global_writes(&source.tree, &source.names)))
             }
-            Fact::HasMembers => Value::Truth(self.find_members(key)),
-            Fact::Declaration => {
+            Query::HasMembers => Value::Truth(self.find_members(key)),
+            Query::Declaration => {
                 let (path, name) = parts();
                 Value::Declaration(Rc::new(self.find_declaration(path, name)))
             }
-            Fact::Enumeration => {
+            Query::Enumeration => {
                 let (path, name) = parts();
                 Value::Type(Some(self.enumeration(path, name)))
             }
-            Fact::Declared => Value::Declared(self.read_declared(key, signal)),
-            Fact::Global => Value::Global(self.find_global(key, signal)),
-            Fact::Module => Value::Type(self.load_module(key)),
-            Fact::File => Value::File(Rc::new(self.make_file(key, signal))),
+            Query::Declared => Value::Declared(self.read_declared(key, signal)),
+            Query::Global => Value::Global(self.find_global(key, signal)),
+            Query::Module => Value::Type(self.load_module(key)),
+            Query::File => Value::File(Rc::new(self.make_file(key, signal))),
         }
     }
 
-    fn get_truth(&self, fact: Fact, key: &str) -> bool {
-        matches!(self.get(fact, key), Value::Truth(true))
+    fn get_truth(&self, query: Query, key: &str) -> bool {
+        matches!(self.get(query, key), Value::Truth(true))
     }
 
     /// The entry of a list in the catalog.
-    pub(super) fn listed(&self, fact: Fact, key: &str) -> Rc<Vec<String>> {
-        match self.get(fact, key) {
+    pub(super) fn listed(&self, query: Query, key: &str) -> Rc<Vec<String>> {
+        match self.get(query, key) {
             Value::List(list) => list,
-            _ => unreachable!("{fact:?} is a list"),
+            _ => unreachable!("{query:?} is a list"),
         }
     }
 
     fn catalog(&self) -> Rc<Catalog> {
-        match self.get(Fact::Catalog, "") {
+        match self.get(Query::Catalog, "") {
             Value::Catalog(catalog) => catalog,
             _ => unreachable!("the catalog is one"),
         }
     }
 
     pub(super) fn own(&self) -> Rc<Own> {
-        match self.get(Fact::Own, "") {
+        match self.get(Query::Own, "") {
             Value::Own(own) => own,
             _ => unreachable!("own files are a list"),
         }
@@ -296,43 +293,43 @@ impl Checker {
 
     /// The text of a source, which is empty when it has just gone away.
     pub(super) fn text(&self, path: &str) -> Arc<[u8]> {
-        match self.get(Fact::Text, path) {
+        match self.get(Query::Text, path) {
             Value::Text(text) => text.unwrap_or_default(),
             _ => unreachable!("a text is one"),
         }
     }
 
     pub(super) fn docs(&self, path: &str) -> Arc<SourceDocs> {
-        match self.get(Fact::Docs, path) {
+        match self.get(Query::Docs, path) {
             Value::Docs(docs) => docs,
             _ => unreachable!("docs are docs"),
         }
     }
 
     pub(super) fn source(&self, path: &str) -> Rc<Source> {
-        match self.get(Fact::Source, path) {
+        match self.get(Query::Source, path) {
             Value::Source(source) => source,
             _ => unreachable!("a source is one"),
         }
     }
 
     pub(super) fn file(&self, path: &str) -> Rc<File> {
-        match self.get(Fact::File, path) {
+        match self.get(Query::File, path) {
             Value::File(file) => file,
             _ => unreachable!("a file is one"),
         }
     }
 
-    pub(super) fn definitions(&self, path: &str) -> Rc<Definitions> {
-        match self.get(Fact::Definitions, path) {
-            Value::Definitions(definitions) => definitions,
-            _ => unreachable!("definitions are definitions"),
+    pub(super) fn global_writes(&self, path: &str) -> Rc<GlobalWrites> {
+        match self.get(Query::GlobalWrites, path) {
+            Value::GlobalWrites(writes) => writes,
+            _ => unreachable!("global writes are global writes"),
         }
     }
 
     /// What `name` stands for.
     pub(super) fn declarations(&self, name: &str) -> Rc<Declared> {
-        match self.get(Fact::Declared, name) {
+        match self.get(Query::Declared, name) {
             Value::Declared(declared) => declared,
             _ => unreachable!("a declared type is one"),
         }
@@ -340,14 +337,14 @@ impl Checker {
 
     /// The comments of a source that declare `name`.
     pub(super) fn declaration(&self, path: &str, name: &str) -> Rc<Declaration> {
-        match self.get(Fact::Declaration, &format!("{path}\n{name}")) {
+        match self.get(Query::Declaration, &format!("{path}\n{name}")) {
             Value::Declaration(declaration) => declaration,
             _ => unreachable!("a declaration is one"),
         }
     }
 
     fn global_entry(&self, path: &str) -> Rc<Global> {
-        match self.get(Fact::Global, path) {
+        match self.get(Query::Global, path) {
             Value::Global(global) => global,
             _ => unreachable!("a global is one"),
         }
@@ -369,9 +366,17 @@ impl Checker {
         if self.is_sealed {
             return self.buffers.borrow().keys().cloned().collect::<BTreeSet<_>>().into_iter().collect();
         }
-        let own = self.or_fail(files::own_lua(Path::new(&self.root)));
-        let own = own.into_iter().map(|path| format!("{}/{path}", self.root));
-        own.filter(|path| !self.libraries.has_file(path)).collect()
+        let root = Path::new(&self.root);
+        let own = self.or_fail(files::own_lua(root));
+        let buffers = self.buffers.borrow();
+        let unsaved = buffers.keys().filter(|path| {
+            files::is_own_lua(root, self.below_root(path)) && !Path::new(path).exists()
+        });
+        let own = own.into_iter().map(|path| format!("{}/{path}", self.root)).chain(unsaved.cloned());
+        let own = own.filter(|path| !self.libraries.has_file(path));
+        // The checker holds a Markdown file only as the block of it that it checks.
+        let examples = buffers.keys().filter(|path| path.ends_with(".md")).cloned();
+        own.chain(examples).collect()
     }
 
     fn index(&self, path: &str) -> Declares {
@@ -401,11 +406,11 @@ impl Checker {
         let mut out = Catalog::default();
         let mut paths: Vec<String> = self.libraries.standard.sources.iter().map(|source| source.path.clone()).collect();
         for dir in self.source_folders() {
-            let listed = self.listed(Fact::Listing, dir);
+            let listed = self.listed(Query::Listing, dir);
             paths.extend(listed.iter().filter(|path| self.libraries.standard.source(path).is_none()).cloned());
         }
         for path in &paths {
-            let Value::Index(index) = self.get(Fact::Index, path) else { unreachable!("an index is one") };
+            let Value::Index(index) = self.get(Query::Index, path) else { unreachable!("an index is one") };
             index.types.iter().for_each(|name| add(&mut out.names, name, path));
             index.extended.iter().for_each(|(parent, child)| add(&mut out.extended, parent, child));
             for name in &index.paths {
@@ -428,7 +433,7 @@ impl Checker {
     /// Reads every source that the check is going to need, on all cores.
     pub(super) fn read_ahead(&self) -> Result<()> {
         let own = self.own();
-        let listed: Vec<_> = self.source_folders().map(|dir| self.listed(Fact::Listing, dir)).collect();
+        let listed: Vec<_> = self.source_folders().map(|dir| self.listed(Query::Listing, dir)).collect();
         let standard = &self.libraries.standard;
         let paths: BTreeSet<&String> = listed.iter().flat_map(|paths| paths.iter()).chain(&own.paths).collect();
         let texts: Vec<_> = paths.iter().map(|path| (*path, self.text(path), own.has(path))).collect();
@@ -456,7 +461,7 @@ impl Checker {
     }
 
     fn read_source(&self, path: &str) -> Rc<Source> {
-        let has_rules = self.get_truth(Fact::IsOwn, path);
+        let has_rules = self.get_truth(Query::IsOwn, path);
         let ahead = self.ahead(path, |ahead| ahead.source.clone()).filter(|_| has_rules);
         ahead.unwrap_or_else(|| {
             let rules = has_rules.then_some(&self.libraries.standard);
@@ -465,7 +470,7 @@ impl Checker {
     }
 
     fn make_file(&self, path: &str, signal: &Rc<Signal>) -> File {
-        let is_own = self.get_truth(Fact::IsOwn, path);
+        let is_own = self.get_truth(Query::IsOwn, path);
         let (docs, source) = (self.docs(path), self.source(path));
         let is_shipped = is_own && path.starts_with(&format!("{}/lua/", self.root));
         File {
@@ -475,12 +480,10 @@ impl Checker {
             is_own,
             disables: if is_own { disable::read(&docs.source, &docs.comments) } else { Vec::new() },
             is_shipped,
-            is_vendorable: is_shipped && self.get_truth(Fact::IsVendorable, ""),
+            is_vendorable: is_shipped && self.get_truth(Query::IsVendorable, ""),
             source,
             docs,
             learned: Learned::default(),
-            findings: RefCell::default(),
-            uses: RefCell::default(),
         }
     }
 }
@@ -526,7 +529,7 @@ impl Checker {
 
     /// Whether a comment in any source declares a type with this name.
     fn is_declared(&self, name: &str) -> bool {
-        !self.listed(Fact::Names, name).is_empty()
+        !self.listed(Query::Names, name).is_empty()
     }
 
     /// Whether a type name means something in any source.
@@ -538,7 +541,7 @@ impl Checker {
     pub(super) fn child_classes(&self, name: &str) -> Vec<Type> {
         let (mut names, mut next) = (vec![name.to_string()], 0);
         while let Some(name) = names.get(next) {
-            let found = self.listed(Fact::Extended, name);
+            let found = self.listed(Query::Extended, name);
             let new: Vec<String> = found.iter().filter(|child| !names.contains(child)).cloned().collect();
             names.extend(new);
             next += 1;
@@ -563,16 +566,33 @@ impl Checker {
         if self.has_members(name) { self.namespace(name) } else { self.any() }
     }
 
+    /// The type that a string of the code names, such as `'string[]'`, or why it names none.
+    pub(super) fn type_in_string(&self, text: &[u8]) -> std::result::Result<Type, String> {
+        let written = syntax::parse_whole(text)?;
+        let mut missing = None;
+        written.each(&mut |node| {
+            if let Written::Name { name, .. } = &node.kind
+                && !self.is_type(name)
+            {
+                missing.get_or_insert_with(|| format!("nothing declares the type '{name}'"));
+            }
+        });
+        match missing {
+            Some(message) => Err(message),
+            None => Ok(self.resolve(&written, &Vars::default())),
+        }
+    }
+
     /// The type that `name` declares, given its type arguments.
     pub(super) fn declared(&self, name: &str, mut args: Vec<Type>) -> Option<Type> {
         let found = self.declarations(name);
         let class = found.class.borrow().clone();
         if let Some(class) = class {
-            let is_open = class.params.last().is_some_and(Type::is_variadic);
-            if !is_open {
+            let takes_more = class.params.last().is_some_and(Type::is_variadic);
+            if !takes_more {
                 args.resize(class.params.len(), self.any());
             }
-            while args.len() + usize::from(is_open) < class.params.len() {
+            while args.len() + usize::from(takes_more) < class.params.len() {
                 args.push(self.any());
             }
             return Some(self.class(&class, args));
@@ -606,7 +626,7 @@ impl Checker {
     fn read_declared(&self, name: &str, signal: &Rc<Signal>) -> Rc<Declared> {
         let found = Rc::new(Declared::default());
         signal.start_with(Value::Declared(found.clone()));
-        for path in self.listed(Fact::Names, name).iter() {
+        for path in self.listed(Query::Names, name).iter() {
             let read = self.declaration(path, name);
             for block in &read.blocks {
                 self.declare_name(path, read.docs.doc(*block), name, &found, signal);
@@ -637,7 +657,7 @@ impl Checker {
             self.expand(&decl, &[]);
         }
         if doc.enumeration.as_ref().is_some_and(|read| read.name == name) && found.alias.borrow().is_none() {
-            let Value::Type(Some(body)) = self.get(Fact::Enumeration, &format!("{path}\n{name}")) else {
+            let Value::Type(Some(body)) = self.get(Query::Enumeration, &format!("{path}\n{name}")) else {
                 unreachable!("an enumeration is a type");
             };
             *found.alias.borrow_mut() = Some(self.new_alias(name, Expansion::Known(body)));
@@ -775,11 +795,11 @@ impl Checker {
 /// Classes
 impl Checker {
     /// Adds what the tags of a method such as `vim.SystemObj.wait` say.
-    fn add_facts(&self, class: &ClassDecl, field: &Field, name: &Key) {
-        let lacks_facts = field.ty.function().is_some_and(|function| function.facts.is_none());
-        if lacks_facts {
-            let facts = self.facts(&format!("{}.{}", class.name, super::types::key_text(name)));
-            field.ty.function_mut().expect("the field is a function").facts = facts;
+    fn add_behavior(&self, class: &ClassDecl, field: &Field, name: &Key) {
+        let lacks_behavior = field.ty.function().is_some_and(|function| function.behavior.is_none());
+        if lacks_behavior {
+            let behavior = self.behavior(&format!("{}.{}", class.name, super::types::key_text(name)));
+            field.ty.function_mut().expect("the field is a function").behavior = behavior;
         }
     }
 
@@ -792,35 +812,34 @@ impl Checker {
         };
         Some(self.within(&class.signal, || {
             let field = Field::new(self.resolve(&declared.field.value, &class.vars), declared.field.optional);
-            self.add_facts(class, &field, name);
+            self.add_behavior(class, &field, name);
             class.cache.borrow_mut().insert(name.clone(), field.clone());
             field
         }))
     }
 
-    /// The first value that `see` gives for a source whose code can say something about the
+    /// The first value that `see` gives for the code of a source that does something for the
     /// class.
-    fn first_source<T>(&self, class: &ClassDecl, mut see: impl FnMut(&File) -> Option<T>) -> Option<T> {
+    fn first_code<T>(&self, class: &ClassDecl, mut see: impl FnMut(&ClassCode) -> Option<T>) -> Option<T> {
         let sources = class.sources.borrow().clone();
         sources.iter().find_map(|path| {
             let file = self.file(path);
             self.learn(&file);
-            see(&file)
+            see(file.learned.classes.borrow().get(&class.id)?)
         })
     }
 
     /// The field that code, not a comment, gives the class.
     pub(super) fn class_member(&self, class: &ClassDecl, name: &Key) -> Option<Field> {
-        let given = |file: &File| file.learned.members.borrow().get(&class.id)?.get(name).cloned();
-        let member = self.first_source(class, given)?;
-        self.add_facts(class, &member, name);
+        let member = self.first_code(class, |code| code.members.get(name).cloned())?;
+        self.add_behavior(class, &member, name);
         Some(member)
     }
 
     pub(super) fn class_members(&self, class: &ClassDecl) -> Fields {
         let mut out = Fields::new();
-        self.first_source(class, |file| {
-            for (name, field) in file.learned.members.borrow().get(&class.id).into_iter().flatten() {
+        self.first_code(class, |code| {
+            for (name, field) in &code.members {
                 out.entry(name.clone()).or_insert_with(|| field.clone());
             }
             None::<()>
@@ -830,11 +849,7 @@ impl Checker {
 
     /// Whether the code of the class assigns the field.
     pub(super) fn is_given(&self, class: &ClassDecl, name: &Key) -> bool {
-        let provides = |file: &File| {
-            let provided = file.learned.provided.borrow();
-            provided.get(&class.id).is_some_and(|names| names.contains(name)).then_some(())
-        };
-        self.class_member(class, name).is_some() || self.first_source(class, provides).is_some()
+        self.first_code(class, |code| code.given.contains(name).then_some(())).is_some()
     }
 
     /// The methods that code gives a class and its parents. Those that Lua calls itself, such as
@@ -855,7 +870,7 @@ impl Checker {
 
     /// Whether the code of the project makes the table of a class.
     pub(super) fn has_table(&self, class: &ClassDecl) -> bool {
-        self.first_source(class, |file| file.learned.tables.borrow().get(&class.id).map(|_| ())).is_some()
+        self.first_code(class, |code| code.next.as_ref().map(|_| ())).is_some()
     }
 
     /// Whether Lua finds a field in the table of the type `t`, or where that table sends it.
@@ -865,7 +880,7 @@ impl Checker {
 
     fn finds_after(&self, t: &Type, name: &Key, seen: &mut Vec<u32>) -> bool {
         let Some(class) = t.class() else {
-            return t.shape().is_none() || self.member(t, &Lookup::Name(name.clone())).is_some();
+            return t.shape().is_none() || self.member(t, &self.literal(name.clone())).is_some();
         };
         if seen.contains(&class.id) {
             return false;
@@ -874,13 +889,13 @@ impl Checker {
         if !self.has_table(class) || self.is_given(class, name) {
             return true;
         }
-        let next = self.first_source(class, |file| file.learned.tables.borrow().get(&class.id).cloned());
+        let next = self.first_code(class, |code| code.next.clone());
         next.into_iter().flatten().any(|next| self.finds_after(&next, name, seen))
     }
 
     /// What calling the class calls, from the `__call` of its metatable.
     pub(super) fn class_called(&self, class: &ClassDecl) -> Option<Type> {
-        self.first_source(class, |file| file.learned.called.borrow().get(&class.id).cloned())
+        self.first_code(class, |code| code.called.clone())
     }
 
     pub(super) fn class_parents(&self, class: &ClassDecl) -> Vec<Type> {
@@ -950,9 +965,9 @@ impl Checker {
         }
         let call = self.call_of(&self.intersection(found))?;
         if class.is_library.get() {
-            let facts = self.facts(&class.name);
+            let behavior = self.behavior(&class.name);
             let mut function = call.function_mut().expect("a call is a function");
-            (function.is_library, function.facts) = (true, facts);
+            (function.is_library, function.behavior) = (true, behavior);
         }
         Some(call)
     }
@@ -1043,9 +1058,9 @@ impl Checker {
             }
             Written::Index { object, key } => {
                 let (object, key) = (self.resolve(object, vars), self.resolve(key, vars));
-                let is_open = self.has_vars(&object) || self.has_vars(&key);
+                let waits = self.has_vars(&object) || self.has_vars(&key);
                 let access = self.access(object, key);
-                if is_open { access } else { self.subst(&access, &itself()) }
+                if waits { access } else { self.subst(&access, &itself()) }
             }
             Written::Mapped { name, keys, value } => {
                 let key = self.new_var(name, false);
@@ -1087,7 +1102,6 @@ impl Checker {
         }
         let returns = written.returns.iter().map(|item| (item.name.as_deref(), &item.value));
         out.rets = Some(Rc::new(vec![self.pack_of(returns, &inner)]));
-        out.unstated = written.returns.is_empty();
         self.new_fn(out)
     }
 
@@ -1118,7 +1132,6 @@ impl Checker {
             Kind::FunctionBody { params, .. } | Kind::Arrow { params, .. } => params,
             _ => unreachable!("a function has a body"),
         };
-        let is_method = this.is_some();
         let mut params: Vec<Param> = Vec::new();
         params.extend(this.map(|this| Param { name: "self".into(), ty: Some(this), optional: false, contextual: false }));
         for name in &written.names.items {
@@ -1136,13 +1149,24 @@ impl Checker {
             rest.map_or_else(|| self.any(), |rest| self.resolve(&rest.value, &inner))
         });
         let has_untyped_rest = vararg.is_some() && doc.is_none_or(|doc| !doc.params.contains_key("..."));
-        let vars = inner.clone();
-        let mut out = Function { tparams, vararg, has_untyped_rest, is_method, vars, ..Function::default() };
-        out.body = Some(Body { file: file.clone(), node: body });
+        let mut out = Function { tparams, vararg, ..Function::default() };
         if let Some(doc) = doc {
             self.add_doc(&mut out, doc, &inner);
-            out.facts = facts_of(doc, &params);
+            out.behavior = behavior_of(doc, &params);
         }
+        out.closure = Some(Closure {
+            body: Body { file: file.clone(), node: body },
+            env: Env::default(),
+            vars: inner,
+            has_untyped_rest,
+            stated: out.rets.is_some(),
+            contextual: None,
+            name_of: None,
+            receiver: None,
+            lacks: Vec::new(),
+            is_running: Rc::default(),
+            ran: None,
+        });
         out.params = params;
         self.new_fn(out)
     }
@@ -1155,7 +1179,6 @@ impl Checker {
         } else if !doc.returns.is_empty() {
             out.rets = Some(Rc::new(vec![self.returned_pack(&doc.returns, vars)]));
         }
-        out.stated = out.rets.is_some();
         out.is_async = doc.is_async;
         out.is_nodiscard = doc.is_nodiscard;
         for overload in &doc.overloads {
@@ -1177,15 +1200,15 @@ impl Checker {
     }
 }
 
-fn has_facts(doc: &Doc) -> bool {
+fn has_behavior(doc: &Doc) -> bool {
     doc.intrinsic.is_some() || doc.shares_name.is_some() || doc.runs_code || !doc.writes.is_empty()
 }
 
-fn facts_of(doc: &Doc, params: &[Param]) -> Option<Rc<Facts>> {
+fn behavior_of(doc: &Doc, params: &[Param]) -> Option<Rc<Behavior>> {
     let position = |name: &String| params.iter().position(|param| param.name == *name);
-    has_facts(doc).then(|| {
-        Rc::new(Facts {
-            operation: doc.intrinsic.as_ref().map(|tag| tag.name.clone()),
+    has_behavior(doc).then(|| {
+        Rc::new(Behavior {
+            intrinsic: doc.intrinsic.as_ref().and_then(|tag| Intrinsic::named(&tag.name)),
             shares_name: doc.shares_name.as_ref().and_then(position),
             runs_code: doc.runs_code,
             writes: doc.writes.iter().filter_map(position).collect(),
@@ -1195,41 +1218,41 @@ fn facts_of(doc: &Doc, params: &[Param]) -> Option<Rc<Facts>> {
 
 /// Whether a definition only has tags about what the function does, such as `@runs_code`.
 /// Another source then defines the function.
-pub(super) fn only_adds_facts(doc: Option<&Doc>) -> bool {
-    doc.is_some_and(|doc| has_facts(doc) && !doc.has_signature && doc.types.is_empty())
+pub(super) fn only_adds_behavior(doc: Option<&Doc>) -> bool {
+    doc.is_some_and(|doc| has_behavior(doc) && !doc.has_signature && doc.types.is_empty())
 }
 
 /// Globals and modules
 impl Checker {
     /// Whether a source defines something below a global path.
     pub(super) fn has_members(&self, path: &str) -> bool {
-        self.get_truth(Fact::HasMembers, path)
+        self.get_truth(Query::HasMembers, path)
     }
 
     fn find_members(&self, path: &str) -> bool {
-        self.listed(Fact::Children, path).iter().any(|child| {
-            self.listed(Fact::Paths, child).iter().any(|path| {
-                let (definitions, docs, source) = (self.definitions(path), self.docs(path), self.source(path));
-                definitions.get(child).into_iter().flatten().any(|definition| {
-                    let block = docs.before(source.tree.span(definition.statement).line);
-                    !only_adds_facts(block.map(|block| docs.doc(block)))
+        self.listed(Query::Children, path).iter().any(|child| {
+            self.listed(Query::Paths, child).iter().any(|path| {
+                let (writes, docs, source) = (self.global_writes(path), self.docs(path), self.source(path));
+                writes.get(child).into_iter().flatten().any(|write| {
+                    let block = docs.before(source.tree.span(write.statement).line);
+                    !only_adds_behavior(block.map(|block| docs.doc(block)))
                 })
             }) || self.has_members(child)
         })
     }
 
-    /// The type that one definition gives a global path.
-    fn defined(&self, file: &Rc<File>, path: &str, definition: Definition) -> Option<Type> {
+    /// The type that one write gives a global path.
+    fn defined(&self, file: &Rc<File>, path: &str, write: GlobalWrite) -> Option<Type> {
         let tree = file.tree();
-        let doc = file.doc_at(tree.span(definition.statement).line);
+        let doc = file.doc_at(tree.span(write.statement).line);
         let vars = Vars::default();
-        if let Kind::FunctionStatement { body, .. } = tree.kind(definition.statement) {
+        if let Kind::FunctionStatement { body, .. } = tree.kind(write.statement) {
             return Some(self.signature(file, *body, doc, &vars, None));
         }
         if let Some(written) = doc.and_then(|doc| doc.types.first()) {
             return Some(self.resolve(written, &vars));
         }
-        let mut value = definition.value?;
+        let mut value = write.value?;
         // The comment above `M.get = memoize(function(…) … end)` is about `M.get`.
         if doc.is_some_and(|doc| doc.has_signature)
             && let Kind::Call { arguments, .. } = tree.kind(value)
@@ -1249,7 +1272,7 @@ impl Checker {
         }
         let Kind::Call { left, arguments, .. } = tree.kind(value) else { return None };
         let module = tree.string_value(*arguments.items.first()?)?;
-        let loads = self.global(&dotted(*left))?.operation().as_deref() == Some("require");
+        let loads = self.global(&dotted(*left))?.intrinsic() == Some(Intrinsic::Require);
         if loads { self.module(&String::from_utf8_lossy(&module)) } else { None }
     }
 
@@ -1267,14 +1290,14 @@ impl Checker {
         signal.start_with(Value::Global(out.clone()));
         let mut found: Option<Type> = None;
         let (mut is_defined, mut is_annotated) = (false, false);
-        for source in self.listed(Fact::Paths, path).iter() {
+        for source in self.listed(Query::Paths, path).iter() {
             let file = self.file(source);
-            for definition in self.definitions(source).get(path).into_iter().flatten() {
-                let doc = file.doc_at(file.tree().span(definition.statement).line);
+            for write in self.global_writes(source).get(path).into_iter().flatten() {
+                let doc = file.doc_at(file.tree().span(write.statement).line);
                 let annotates = doc.is_some_and(|doc| !doc.types.is_empty() || doc.has_signature);
-                if only_adds_facts(doc) {
-                    let facts = self.defined(&file, path, *definition).and_then(|t| t.facts());
-                    *out.facts.borrow_mut() = facts;
+                if only_adds_behavior(doc) {
+                    let behavior = self.defined(&file, path, *write).and_then(|t| t.behavior());
+                    *out.behavior.borrow_mut() = behavior;
                     continue;
                 }
                 is_defined = true;
@@ -1283,7 +1306,7 @@ impl Checker {
                     *out.typed_by.borrow_mut() = typed_by();
                 }
                 if (found.is_none() || annotates && !is_annotated)
-                    && let Some(t) = self.defined(&file, path, *definition)
+                    && let Some(t) = self.defined(&file, path, *write)
                 {
                     (found, is_annotated) = (Some(t), annotates);
                     *out.typed_by.borrow_mut() = typed_by();
@@ -1297,16 +1320,16 @@ impl Checker {
             // nvl describes more than one version of a host. A class that only nvl declares gives
             // a type to what the host defines, and does not say that the host has it.
             let says_so = |source: &String| is_defined || !source.starts_with('<');
-            let is_table = self.listed(Fact::Names, path).iter().any(says_so) || self.has_members(path);
+            let is_table = self.listed(Query::Names, path).iter().any(says_so) || self.has_members(path);
             found = if is_table { Some(self.namespace(path)) } else { is_defined.then(|| self.any()) };
         }
         if let Some(found) = &found {
             if let Some(mut function) = found.function_mut() {
                 function.is_library = true;
-                function.facts = function.facts.take().or_else(|| out.facts.borrow().clone());
+                function.behavior = function.behavior.take().or_else(|| out.behavior.borrow().clone());
             }
             *out.ty.borrow_mut() = Some(found.clone());
-            self.add_member_facts(path, found);
+            self.add_member_behavior(path, found);
         } else {
             *out.ty.borrow_mut() = None;
         }
@@ -1315,20 +1338,20 @@ impl Checker {
 
     /// Adds what the tags of `vim.uv.run` say to the field `run` of the module that `vim.uv`
     /// holds.
-    fn add_member_facts(&self, path: &str, t: &Type) {
+    fn add_member_behavior(&self, path: &str, t: &Type) {
         if t.is_namespace() {
             return;
         }
-        for child in self.listed(Fact::Children, path).iter() {
+        for child in self.listed(Query::Children, path).iter() {
             if self.global(child).is_some() {
                 continue;
             }
-            let Some(facts) = self.facts(child) else { continue };
-            let name = child[path.len() + 1..].into();
+            let Some(behavior) = self.behavior(child) else { continue };
+            let name = self.text_literal(&child[path.len() + 1..]);
             if let Some((member, _)) = self.member(t, &name)
                 && let Some(mut function) = member.function_mut()
             {
-                function.facts.get_or_insert(facts);
+                function.behavior.get_or_insert(behavior);
             }
         }
     }
@@ -1339,20 +1362,20 @@ impl Checker {
     }
 
     /// What the tags of a global path say that its function does.
-    fn facts(&self, path: &str) -> Option<Rc<Facts>> {
-        self.global_entry(path).facts.borrow().clone()
+    fn behavior(&self, path: &str) -> Option<Rc<Behavior>> {
+        self.global_entry(path).behavior.borrow().clone()
     }
 
     /// The names one level below a global path, and what each one holds.
     pub(super) fn namespace_fields(&self, path: &str) -> Vec<(Key, Type)> {
-        let children = self.listed(Fact::Children, path);
+        let children = self.listed(Query::Children, path);
         let name_of = |child: &str| Key::String(child.as_bytes()[path.len() + 1..].to_vec());
         children.iter().filter_map(|child| Some((name_of(child), self.global(child)?))).collect()
     }
 
     /// What a field of a global path holds.
-    pub(super) fn namespace_member(&self, path: &str, key: &Lookup) -> Option<super::relate::Found> {
-        if let Lookup::Name(only @ Key::String(name)) = key {
+    pub(super) fn namespace_member(&self, path: &str, key: &Type) -> Option<super::relate::Found> {
+        if let Some(only @ Key::String(name)) = key.literal() {
             let name = String::from_utf8_lossy(name);
             // A field of `_G` is the global itself.
             let global = if path == "_G" { name.into_owned() } else { format!("{path}.{name}") };
@@ -1386,7 +1409,7 @@ impl Checker {
     /// The file of the module `name` in one folder that `require` searches.
     fn module_in(&self, base: &str, name: &str) -> Option<String> {
         let path = format!("{base}/{}", name.replace('.', "/"));
-        [format!("{path}.lua"), format!("{path}/init.lua")].into_iter().find(|path| self.get_truth(Fact::Exists, path))
+        [format!("{path}.lua"), format!("{path}/init.lua")].into_iter().find(|path| self.get_truth(Query::Exists, path))
     }
 
     /// The files of a module that comes from an installed plugin. With more than one, the
@@ -1417,7 +1440,7 @@ impl Checker {
                 }
             }
         };
-        let own = self.listed(Fact::Listing, &self.root);
+        let own = self.listed(Query::Listing, &self.root);
         add_folder(&lua, &own, false);
         // The root is on the path of a spec or a script, but not where a user runs the project.
         if !file.is_shipped {
@@ -1425,10 +1448,10 @@ impl Checker {
             add_folder(&self.root, &others, false);
         }
         for folder in &self.libraries.folders {
-            add_folder(folder, &self.listed(Fact::Listing, folder), false);
+            add_folder(folder, &self.listed(Query::Listing, folder), false);
         }
         for folder in self.libraries.sources.iter().chain(&self.libraries.plugins) {
-            add_folder(folder, &self.listed(Fact::Listing, folder), true);
+            add_folder(folder, &self.listed(Query::Listing, folder), true);
         }
         let catalog = self.catalog();
         let loaded = catalog.paths.keys().filter_map(|path| path.strip_prefix("package.loaded."));
@@ -1450,12 +1473,12 @@ impl Checker {
     /// What `dofile(name)` returns, or None when the project has no such file.
     pub(super) fn script(&self, name: &str) -> Option<Type> {
         let path = self.or_fail(files::absolute(&Path::new(&self.root).join(name)));
-        self.get_truth(Fact::Exists, &path).then(|| self.returned(path, &format!("dofile '{name}'")))
+        self.get_truth(Query::Exists, &path).then(|| self.returned(path, &format!("dofile '{name}'")))
     }
 
     /// What `require(name)` returns, or None when there is no such module.
     pub(super) fn module(&self, name: &str) -> Option<Type> {
-        match self.get(Fact::Module, name) {
+        match self.get(Query::Module, name) {
             Value::Type(module) => module,
             _ => unreachable!("a module gives a type"),
         }
@@ -1470,7 +1493,7 @@ impl Checker {
         let file = self.file(path);
         self.learn(&file);
         // What this says depends on another file, so no cache may keep an answer.
-        self.opened.set(self.opened.get() + 1);
+        self.unsettled.set(self.unsettled.get() + 1);
         let exports = file.learned.exports.borrow().clone();
         let is_unknown = || file.learned.is_running() || self.given_up(&file).is_some();
         exports.unwrap_or_else(|| if is_unknown() { self.any() } else { self.nil() })

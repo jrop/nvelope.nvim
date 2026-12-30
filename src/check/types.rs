@@ -1,7 +1,7 @@
 //! The checker's types. Equal types are the same value, apart from functions and shapes,
 //! which are told apart by where they were written.
 use super::Checker;
-use super::flow::Env;
+use super::flow::{Env, Mode};
 use super::place::Place;
 use crate::literal::Key;
 use crate::parser::NodeId;
@@ -24,7 +24,7 @@ impl Pack {
         Pack { items, rest: None }
     }
 
-    pub fn open(rest: Type) -> Pack {
+    pub fn repeating(rest: Type) -> Pack {
         Pack { items: Vec::new(), rest: Some(rest) }
     }
 }
@@ -121,11 +121,93 @@ pub struct AliasDecl {
     pub(super) signal: Option<Rc<super::signals::Signal>>,
 }
 
+/// What the checker computes for a call, which `@intrinsic` names. An example is `append`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Intrinsic {
+    Append,
+    AppendAll,
+    Assert,
+    CoroutineCreate,
+    CoroutineResume,
+    CoroutineRunning,
+    CoroutineStatus,
+    CoroutineWrap,
+    CoroutineYield,
+    DeepCopy,
+    DeepMerge,
+    Dofile,
+    Getmetatable,
+    Ipairs,
+    IsEmpty,
+    Merge,
+    Next,
+    Pairs,
+    Pcall,
+    Rawset,
+    Require,
+    Select,
+    Setmetatable,
+    ShallowCopy,
+    Sort,
+    StringByte,
+    StringDump,
+    StringFind,
+    StringFormat,
+    StringGmatch,
+    StringMatch,
+    Type,
+    Unpack,
+    Validate,
+    Xpcall,
+}
+
+impl Intrinsic {
+    pub fn named(name: &str) -> Option<Intrinsic> {
+        Some(match name {
+            "append" => Intrinsic::Append,
+            "append_all" => Intrinsic::AppendAll,
+            "assert" => Intrinsic::Assert,
+            "coroutine.create" => Intrinsic::CoroutineCreate,
+            "coroutine.resume" => Intrinsic::CoroutineResume,
+            "coroutine.running" => Intrinsic::CoroutineRunning,
+            "coroutine.status" => Intrinsic::CoroutineStatus,
+            "coroutine.wrap" => Intrinsic::CoroutineWrap,
+            "coroutine.yield" => Intrinsic::CoroutineYield,
+            "deep_copy" => Intrinsic::DeepCopy,
+            "deep_merge" => Intrinsic::DeepMerge,
+            "dofile" => Intrinsic::Dofile,
+            "getmetatable" => Intrinsic::Getmetatable,
+            "ipairs" => Intrinsic::Ipairs,
+            "is_empty" => Intrinsic::IsEmpty,
+            "merge" => Intrinsic::Merge,
+            "next" => Intrinsic::Next,
+            "pairs" => Intrinsic::Pairs,
+            "pcall" => Intrinsic::Pcall,
+            "rawset" => Intrinsic::Rawset,
+            "require" => Intrinsic::Require,
+            "select" => Intrinsic::Select,
+            "setmetatable" => Intrinsic::Setmetatable,
+            "shallow_copy" => Intrinsic::ShallowCopy,
+            "sort" => Intrinsic::Sort,
+            "string.byte" => Intrinsic::StringByte,
+            "string.dump" => Intrinsic::StringDump,
+            "string.find" => Intrinsic::StringFind,
+            "string.format" => Intrinsic::StringFormat,
+            "string.gmatch" => Intrinsic::StringGmatch,
+            "string.match" => Intrinsic::StringMatch,
+            "type" => Intrinsic::Type,
+            "unpack" => Intrinsic::Unpack,
+            "validate" => Intrinsic::Validate,
+            "xpcall" => Intrinsic::Xpcall,
+            _ => return None,
+        })
+    }
+}
+
 /// What a function does, which its type does not say.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Facts {
-    /// What the checker computes for a call, such as `append`.
-    pub operation: Option<String>,
+pub struct Behavior {
+    pub intrinsic: Option<Intrinsic>,
     /// The position of the argument that names something for the whole session.
     pub shares_name: Option<usize>,
     /// Whether it runs other code, which it does not name, before it returns.
@@ -158,19 +240,10 @@ impl Body {
 /// Tells one function body of the project from every other.
 pub type BodyKey = (u32, NodeId);
 
-/// How the body of a function was last run.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Ran {
-    Aloud,
-    Quietly,
-}
-
 #[derive(Clone, Default)]
 pub struct Function {
     pub params: Vec<Param>,
     pub vararg: Option<Type>,
-    /// Whether no comment says what its `...` holds.
-    pub has_untyped_rest: bool,
     /// How many of the last parameters come after `...`, as in `fun(...: T..., done: fun())`.
     /// It is None when the function has no `...`, or when its own source defines it.
     pub after_vararg: Option<usize>,
@@ -178,49 +251,69 @@ pub struct Function {
     pub rets: Option<Rc<Vec<Pack>>>,
     pub tparams: Vec<Type>,
     pub overloads: Vec<Type>,
-    pub facts: Option<Rc<Facts>>,
+    pub behavior: Option<Rc<Behavior>>,
     pub is_library: bool,
-    pub body: Option<Body>,
-    pub env: Option<Env>,
-    pub is_method: bool,
     /// Whether an annotation says that it may suspend the coroutine that calls it.
     pub is_async: bool,
     /// Whether calling it is only useful for what it returns.
     pub is_nodiscard: bool,
-    /// Whether its body is being read now. A read of a method of a generic class makes a new
-    /// copy of the method, so the copies share this, and a method that calls itself stops.
-    pub is_running: Rc<Cell<bool>>,
-    /// Whether a comment gives what the function returns.
-    pub stated: bool,
-    /// The type that the place it is passed to gives it.
-    pub contextual: Option<Type>,
-    /// The arguments that each call from that place gives.
-    pub given_packs: Vec<Pack>,
-    /// Whether a function that is passed there may return anything.
-    pub unstated: bool,
-    /// Whether nothing says what its parameters are.
-    pub loose: bool,
-    pub wanted_rets: Option<Rc<Vec<Pack>>>,
-    /// The type parameters that its body can use.
-    pub vars: Vars,
-    pub ran: Option<Ran>,
-    /// Whether the body is still to be checked.
-    pub waits: bool,
-    /// The variable that always holds the function.
-    pub name_of: Option<crate::parser::BindingId>,
-    /// What has no value yet when a trial runs the body.
-    pub lacks: Vec<Place>,
-    /// The `self` of a table's `__call`.
-    pub receiver: Option<Param>,
     /// What a true result says about an argument.
     pub cast: Option<(String, Type)>,
     /// The body that a function from `coroutine.wrap` runs.
     pub coroutine: Option<Type>,
+    /// What runs its body, or None for a function that only a type describes.
+    pub closure: Option<Closure>,
+}
+
+/// A body with what it needs to run, and what its runs found out.
+#[derive(Clone)]
+pub struct Closure {
+    pub body: Body,
+    pub env: Env,
+    /// The type parameters that the body can use.
+    pub vars: Vars,
+    /// Whether no comment says what its `...` holds.
+    pub has_untyped_rest: bool,
+    /// Whether a comment gives what the function returns.
+    pub stated: bool,
+    /// What the place that the function is passed to takes: a function, or `any`.
+    pub contextual: Option<Type>,
+    /// The variable that always holds the function.
+    pub name_of: Option<crate::parser::BindingId>,
+    /// The `self` of a table's `__call`.
+    pub receiver: Option<Param>,
+    /// What has no value yet when a trial runs the body.
+    pub lacks: Vec<Place>,
+    /// Whether the body is being read now. A read of a method of a generic class makes a new
+    /// copy of the method, so the copies share this, and a method that calls itself stops.
+    pub is_running: Rc<Cell<bool>>,
+    /// What the body ran for, if it did. It is `Report` when what is wrong is in the findings.
+    pub ran: Option<Mode>,
+}
+
+impl Closure {
+    /// Whether a source defines the function with a `:`, so that its body has a `self`.
+    pub fn is_method(&self) -> bool {
+        self.body.file.source.names.self_of.contains_key(&self.body.node)
+    }
 }
 
 impl Function {
     pub fn has_self(&self) -> bool {
         self.params.first().is_some_and(|param| param.name == "self")
+    }
+
+    pub fn body(&self) -> Option<&Body> {
+        self.closure.as_ref().map(|closure| &closure.body)
+    }
+
+    pub fn is_method(&self) -> bool {
+        self.closure.as_ref().is_some_and(Closure::is_method)
+    }
+
+    /// The closure of a function whose body is about to run.
+    pub fn closure_mut(&mut self) -> &mut Closure {
+        self.closure.as_mut().expect("only a function with a body runs")
     }
 }
 
@@ -236,7 +329,7 @@ pub struct Shape {
     /// What calling the table calls.
     pub call: RefCell<Option<Type>>,
     /// What a prototype table makes. A table does not keep what it makes alive.
-    pub instance: RefCell<Option<Weak<Data>>>,
+    pub instance: RefCell<Option<Weak<TypeData>>>,
     /// The file and the run of a function that made it, and how deep in branches.
     pub made: Cell<Option<Made>>,
 }
@@ -261,7 +354,8 @@ pub enum Kind {
     String,
     Table,
     Function,
-    Thread,
+    /// With the body that it runs, when that is known.
+    Thread(Option<Type>),
     Userdata,
     Lightuserdata,
     Literal(Key),
@@ -300,22 +394,20 @@ pub struct Limits {
     pub upper: Vec<Type>,
 }
 
-pub struct Data {
+pub struct TypeData {
     /// Types are numbered in the order in which they are made.
     pub id: u32,
     pub kind: Kind,
     /// What `Readonly` is around, on a type with that mark.
     pub writable: Option<Type>,
-    /// The body that a thread runs.
-    pub thread_body: Option<Type>,
 }
 
 #[derive(Clone)]
-pub struct Type(pub(super) Rc<Data>);
+pub struct Type(pub(super) Rc<TypeData>);
 
 impl Deref for Type {
-    type Target = Data;
-    fn deref(&self) -> &Data {
+    type Target = TypeData;
+    fn deref(&self) -> &TypeData {
         &self.0
     }
 }
@@ -381,7 +473,7 @@ impl Type {
     pub fn rejects_index(&self) -> bool {
         use Kind::*;
         match &self.kind {
-            Nil | Boolean | Number | Integer | Function | Fn(_) | Thread | Lightuserdata => true,
+            Nil | Boolean | Number | Integer | Function | Fn(_) | Thread(_) | Lightuserdata => true,
             Literal(value) => !matches!(value, Key::String(_)),
             _ => false,
         }
@@ -462,20 +554,54 @@ impl Type {
 
     /// The body of a function that a source defines.
     pub fn body(&self) -> Option<Body> {
-        self.function()?.body.clone()
+        self.function()?.body().cloned()
     }
 
-    pub fn facts(&self) -> Option<Rc<Facts>> {
-        self.function()?.facts.clone()
+    pub fn behavior(&self) -> Option<Rc<Behavior>> {
+        self.function()?.behavior.clone()
     }
 
-    pub fn operation(&self) -> Option<String> {
-        self.facts()?.operation.clone()
+    pub fn intrinsic(&self) -> Option<Intrinsic> {
+        self.behavior()?.intrinsic
     }
 
     /// The body that a thread, or a function from `coroutine.wrap`, runs.
     pub fn coroutine(&self) -> Option<Type> {
-        self.thread_body.clone().or_else(|| self.function()?.coroutine.clone())
+        match &self.kind {
+            Kind::Thread(body) => body.clone(),
+            _ => self.function()?.coroutine.clone(),
+        }
+    }
+
+    /// Whether `test` says yes to one of the types that this one is written with. A table without
+    /// a declared type has none.
+    pub(super) fn has_part(&self, test: &mut dyn FnMut(&Type) -> bool) -> bool {
+        let in_pack =
+            |pack: &Pack, test: &mut dyn FnMut(&Type) -> bool| pack.items.iter().chain(&pack.rest).any(test);
+        if self.writable.as_ref().is_some_and(&mut *test) {
+            return true;
+        }
+        match &self.kind {
+            Kind::Union(list) | Kind::Intersection(list) | Kind::Class(_, list) | Kind::Ref(_, list) => {
+                list.iter().any(test)
+            }
+            Kind::Array(item) | Kind::Template(item) | Kind::Keyof(item) => test(item),
+            Kind::Map(key, val) | Kind::Access(key, val) => test(key) || test(val),
+            Kind::Mapped { key, keys, val } => test(key) || test(keys) || test(val),
+            Kind::Tuple(pack) | Kind::Pack(pack) => in_pack(pack, test),
+            Kind::Fn(function) => {
+                let function = function.borrow().clone();
+                function.vararg.iter().any(&mut *test)
+                    || function.params.iter().filter_map(|param| param.ty.as_ref()).any(&mut *test)
+                    || function.rets.iter().flat_map(|rets| rets.iter()).any(|pack| in_pack(pack, test))
+                    || function.overloads.iter().any(test)
+            }
+            Kind::Shape(shape) if !shape.open => {
+                shape.fields.borrow().values().any(|field| test(&field.ty))
+                    || shape.index.borrow().iter().any(|entry| test(&entry.key) || test(&entry.val))
+            }
+            _ => false,
+        }
     }
 
     /// The alias that this stands for, also through `Readonly`.
@@ -548,7 +674,7 @@ pub struct Basic {
 pub struct Pool {
     next_id: Cell<u32>,
     /// A type that nothing uses any more leaves the pool, or each edit would add to it.
-    known: RefCell<HashMap<Identity, Weak<Data>>>,
+    known: RefCell<HashMap<Identity, Weak<TypeData>>>,
     /// How large the pool may grow before those types leave it.
     limit: Cell<usize>,
     /// These stay, because their order in a message is the order in which code first names
@@ -557,19 +683,19 @@ pub struct Pool {
     pub basic: Basic,
 }
 
-fn make(next_id: &Cell<u32>, kind: Kind, writable: Option<Type>, thread_body: Option<Type>) -> Type {
+fn make(next_id: &Cell<u32>, kind: Kind, writable: Option<Type>) -> Type {
     next_id.set(next_id.get() + 1);
-    Type(Rc::new(Data { id: next_id.get(), kind, writable, thread_body }))
+    Type(Rc::new(TypeData { id: next_id.get(), kind, writable }))
 }
 
 impl Pool {
     pub fn new() -> Pool {
         let next_id = Cell::new(0);
-        let new = |kind| make(&next_id, kind, None, None);
+        let new = |kind| make(&next_id, kind, None);
         let (any, unknown, never, nil) = (new(Kind::Any), new(Kind::Unknown), new(Kind::Never), new(Kind::Nil));
         let (boolean, number, integer) = (new(Kind::Boolean), new(Kind::Number), new(Kind::Integer));
         let (string, table, function) = (new(Kind::String), new(Kind::Table), new(Kind::Function));
-        let (thread, userdata) = (new(Kind::Thread), new(Kind::Userdata));
+        let (thread, userdata) = (new(Kind::Thread(None)), new(Kind::Userdata));
         let (lightuserdata, failure) = (new(Kind::Lightuserdata), new(Kind::Any));
         let (yes, no) = (new(Kind::Literal(Key::Boolean(true))), new(Kind::Literal(Key::Boolean(false))));
         let this = new(Kind::Var {
@@ -639,7 +765,7 @@ impl Checker {
     /// A type that no other one is the same as.
     pub fn new_type(&self, kind: Kind) -> Type {
         let can_hold_itself = matches!(kind, Kind::Fn(_) | Kind::Shape(_) | Kind::Var { .. });
-        let made = make(&self.pool.next_id, kind, None, None);
+        let made = make(&self.pool.next_id, kind, None);
         if can_hold_itself {
             self.signals.own(&made);
         }
@@ -664,16 +790,12 @@ impl Checker {
         })
     }
 
-    pub fn new_thread(&self, body: Type) -> Type {
-        make(&self.pool.next_id, Kind::Thread, None, Some(body))
-    }
-
     fn intern(&self, identity: Identity, kind: impl FnOnce() -> (Kind, Option<Type>)) -> Type {
         if let Some(known) = self.pool.known.borrow().get(&identity).and_then(Weak::upgrade) {
             return Type(known);
         }
         let (kind, writable) = kind();
-        let made = make(&self.pool.next_id, kind, writable, None);
+        let made = make(&self.pool.next_id, kind, writable);
         let mut known = self.pool.known.borrow_mut();
         known.insert(identity, Rc::downgrade(&made.0));
         if known.len() > self.pool.limit.get() {
@@ -1077,8 +1199,8 @@ impl Checker {
         }
         let wrapped = |inner: &Type| {
             let text = self.show_at(inner, depth);
-            let is_open = matches!(inner.kind, Kind::Union(_) | Kind::Intersection(_) | Kind::Fn(_));
-            if is_open { format!("({text})") } else { text }
+            let needs_parens = matches!(inner.kind, Kind::Union(_) | Kind::Intersection(_) | Kind::Fn(_));
+            if needs_parens { format!("({text})") } else { text }
         };
         match &t.kind {
             Kind::Any => "any".into(),
@@ -1091,7 +1213,7 @@ impl Checker {
             Kind::String => "string".into(),
             Kind::Table => "table".into(),
             Kind::Function => "function".into(),
-            Kind::Thread => "thread".into(),
+            Kind::Thread(_) => "thread".into(),
             Kind::Userdata => "userdata".into(),
             Kind::Lightuserdata => "lightuserdata".into(),
             Kind::Template(_) => "template".into(),
@@ -1115,7 +1237,7 @@ impl Checker {
             Kind::Fn(function) => {
                 let function = function.borrow();
                 let mut calls = vec![self.show_function(&function, depth)];
-                if function.body.is_none() {
+                if function.closure.is_none() {
                     calls.extend(function.overloads.iter().map(|overload| self.show_at(overload, depth - 1)));
                 }
                 calls.join("|")
@@ -1124,7 +1246,7 @@ impl Checker {
     }
 }
 
-impl Data {
+impl TypeData {
     /// Empties a type that nothing uses any more. A type can hold itself, as a function does
     /// that calls itself, and such a circle would keep its memory.
     pub(super) fn release(&self) {

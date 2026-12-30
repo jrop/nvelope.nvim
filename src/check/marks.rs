@@ -1,7 +1,7 @@
 //! What the comment above a field says about its use: who may use it, and whether anyone still
 //! should.
 use super::Checker;
-use super::signals::Fact;
+use super::signals::Query;
 use super::types::{Kind, Type};
 use crate::literal::Key;
 use crate::types::docs::Access;
@@ -19,7 +19,7 @@ impl Checker {
     /// The marks of a field that a type itself has, or None when it lacks the field.
     fn own_marks(&self, holder: &Type, name: &[u8]) -> Option<Marks> {
         let class = holder.class();
-        let mut files = class.map(|class| self.listed(Fact::Names, &class.name).to_vec()).unwrap_or_default();
+        let mut files = class.map(|class| self.listed(Query::Names, &class.name).to_vec()).unwrap_or_default();
         let declared = class.and_then(|class| class.declared.borrow().get(&Key::String(name.to_vec())).cloned());
         if let Some(declared) = declared {
             return Some(Marks { access: declared.access, deprecated: None, files });

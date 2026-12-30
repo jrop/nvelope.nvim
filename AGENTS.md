@@ -2,8 +2,9 @@
 
 ## Project
 
-nvelope is a package manager and bundler for Neovim plugin developers, not a
-plugin manager for end users. Its command, `nvl`, scaffolds a plugin (`init`),
+nvelope is the toolchain for Neovim plugin developers: a dependency manager, a flow-based
+type checker and linter, a language server, a formatter, a test runner, and a release tool
+in one program. It is not a plugin manager for end users. Its command, `nvl`, scaffolds a plugin (`init`),
 vendors its dependencies under the plugin's own module name with a lock
 (`install`, `update`, `remove`), runs its build scripts (`build`) and its specs
 (`test`), bundles it
@@ -36,15 +37,19 @@ nvelope supplies two kinds of modules:
 A build script `x.build.lua` returns Lua source (a string) or data (a table),
 and `nvl build` writes it to `x.lua`. Outputs are committed, so a
 plain `git clone` works without `nvl`, unless the project has a `publish` key: then git
-holds nothing that `nvl` makes, and a release does. `bundle` and `install` run `build` first.
+holds nothing that `nvl` makes, and a release does. `test`, `publish`, `bundle`, and `install` run `build` first.
 
 ## Commands
 
+`mise.toml` pins the development tools, and an agent's shell does not activate mise. So start
+every command with `mise exec --`. A bare `cargo` is the Rust of the system, which can be too
+old to build this project, and a bare `nvl` can be an older release.
+
 ```sh
-cargo build --release          # target/release/nvl
-cargo test
-cargo test --test cli deps::   # one module of the cases that run nvl
-cargo run --release -- run ci  # what CI runs
+mise exec -- cargo build --release          # target/release/nvl
+mise exec -- cargo test
+mise exec -- cargo test --test cli deps::   # one module of the cases that run nvl
+mise exec -- cargo run --release -- run ci  # what CI runs
 ```
 
 The scripts are in `nvelope.json`, and `nvl run` runs them:
@@ -57,22 +62,23 @@ The scripts are in `nvelope.json`, and `nvl run` runs them:
   another. `nvl` installs each version first
 - `ci` - `fmt:check`, `lint`, then `test:all`
 
-`mise.toml` pins Rust, and the Neovim whose definitions `lint` reads. The tests need `nvim`,
+`mise.toml` pins Rust, Lua 5.1, and the Neovim whose definitions `lint` reads. It also lists the
+system packages: a C compiler and `make` for the build, and `git`. `mise bootstrap packages
+status` shows which are missing, and only the user installs them. The tests need `nvim`,
 `git`, and PUC Lua 5.1 (`lua5.1`) on `PATH`. Without Lua 5.1, the tests that run
 lowered code pass without a check. `cargo test` optimizes lightly, because the tests
 start `nvl` hundreds of times.
 
-It also pins the last release of `nvl`, for an editor that starts `nvl lsp` and for a quick
-`nvl fmt`. That one does not have your changes, so run the scripts with `cargo run`.
-`nvl run` starts the same `nvl` for each command of a script. Move the pin after a
-release, when its files are on GitHub, because CI installs it too.
+Nothing here may rely on a released `nvl`, because it does not have your changes. So run the
+scripts with `mise exec -- cargo run --release -- run <script>`. `nvl run` starts the same
+`nvl` for each command of a script.
 
 Two tests make random input. Give them more work after a change to the parser or to the
 checker's signals:
 
 ```sh
-FUZZ_SEED=7 cargo test --test parser fuzz
-SEED=7 EDITS=200 cargo test --test check random_edits
+FUZZ_SEED=7 mise exec -- cargo test --test parser fuzz
+SEED=7 EDITS=200 mise exec -- cargo test --test check random_edits
 ```
 
 A push of a `v*` tag publishes a release, which only the user does. CI drafts the
@@ -166,9 +172,16 @@ Each module says at its top what it is for. This list says what is not in one fi
   solve keeps two lists: the types that go into it, and the types that it goes into.
   `relate` in `relate.rs` is the only walk over two types. `is_sub` asks whether one fits
   the other, and `constrain` also adds to these lists what the answer says. Do not write a
-  second walk that infers. `ask` tries something and forgets what it learned. `program.rs`
+  second walk that infers. `ask` tries something and removes what it added. `program.rs`
   reads a source only when something asks for it. Each own file runs twice: the first run
-  learns what later code fills in, and the second one reports.
+  learns what later code fills in, and the second one reports (`Mode`). A trial, which runs a
+  body with other types, keeps its errors to itself. What such a body knows about its parameters
+  where it returns is what the call proves (`flow/proofs.rs`). What runs now is one value, `Flow`, and
+  `alone` puts it aside whole while another file runs, so new state of a run belongs there.
+  Findings are kept as they are found, and only `disable::apply` leaves out those that a
+  comment turns off. `examples.rs` checks each
+  Lua block of a Markdown file as a text that stands in for the whole file, one at a time, so
+  that no block sees another.
 - **`src/check/std.lua`** and **`libs/`** - what the checker knows. `std.lua` holds the
   types of LuaJIT's library. A folder in `libs/` describes a host, such as Neovim, and the
   `libs` key of a project names the ones that it runs in. These files are plain Lua, which
@@ -177,13 +190,17 @@ Each module says at its top what it is for. This list says what is not in one fi
   `@intrinsic append` say what a function does. Never test for the name of a library
   function or of a host in the checker: add a tag, and read it from the type of the
   value, so that every alias counts.
+- **`src/check/finding.rs`** - each code of the check, with its default level and what it
+  reports. `assets/nvelope.schema.json`, a file of each release, repeats this for editors, and
+  `docs/reference.md` lists the warnings. `tests/schema.rs` compares them, and prints what the
+  schema has to say. A new key of `nvelope.json` goes into the schema by hand.
 - **`src/check/keeper.rs`** - keeps the checker between questions, and ends the check of a
   file that takes too much work. A file that gets the finding `gave-up` shows a mistake in the
   checker: find what makes the work grow, and add the file to `tests/check/limit.rs`.
-- **`src/check/signals.rs`** - every fact that an edit can change. A signal records which
+- **`src/check/signals.rs`** - everything that an edit can change. A signal records which
   signals it reads, and computes again only when something asks for it and one of them has
   another value. Only the text of a file, a list of files, and whether a path exists come
-  from outside. Do not keep such a fact anywhere else. A `File` is made anew
+  from outside. Do not keep any of it anywhere else. A `File` is made anew
   after a change, and it never changes what another file made.
 - **`src/lsp.rs`** - the server: one process, and one checker for every question. A check
   of the project goes file by file, and the server reads its messages in between. Only

@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 /// A statement that gives a global path its value.
 #[derive(Clone, Copy, Debug)]
-pub struct Definition {
+pub struct GlobalWrite {
     /// The function statement or the assignment.
     pub statement: NodeId,
     /// What an assignment gives the path.
     pub value: Option<NodeId>,
 }
 
-pub type Definitions = BTreeMap<String, Vec<Definition>>;
+pub type GlobalWrites = BTreeMap<String, Vec<GlobalWrite>>;
 
 /// The path of a target, and the name that it starts with. A module without a source has the
 /// path `package.loaded.` and its name, from `package.loaded['name'] = value`.
@@ -28,24 +28,24 @@ fn path_of(tree: &Tree, target: NodeId) -> Option<(Vec<u8>, NodeId)> {
 
 /// The global paths, such as `string.format`, that a source defines when it loads. A function
 /// body is left out, because it runs later or never.
-pub fn definitions(tree: &Tree, names: &Names) -> Definitions {
-    let mut out = Definitions::new();
-    let mut add = |target: NodeId, definition: Definition| {
+pub fn global_writes(tree: &Tree, names: &Names) -> GlobalWrites {
+    let mut out = GlobalWrites::new();
+    let mut add = |target: NodeId, write: GlobalWrite| {
         if let Some((path, root)) = path_of(tree, target)
             && names.binding_of(root).is_none()
         {
-            out.entry(String::from_utf8_lossy(&path).into_owned()).or_default().push(definition);
+            out.entry(String::from_utf8_lossy(&path).into_owned()).or_default().push(write);
         }
     };
     tree.visit(tree.root, |visit, node, _| {
         match tree.kind(node) {
             Kind::FunctionBody { .. } | Kind::Arrow { .. } => return Next::Skip,
             Kind::FunctionStatement { target, .. } if visit == Visit::Enter => {
-                add(*target, Definition { statement: node, value: None });
+                add(*target, GlobalWrite { statement: node, value: None });
             }
             Kind::Assign { targets, values, .. } if visit == Visit::Enter => {
                 for (i, target) in targets.items.iter().enumerate() {
-                    add(*target, Definition { statement: node, value: values.items.get(i).copied() });
+                    add(*target, GlobalWrite { statement: node, value: values.items.get(i).copied() });
                 }
             }
             _ => {}
@@ -71,7 +71,7 @@ fn root_of(path: &str) -> &str {
 impl Described {
     pub fn new(path: String, text: Arc<[u8]>) -> Described {
         let tree = parse(&text);
-        let globals = definitions(&tree, &Names::new(&tree)).into_keys().collect();
+        let globals = global_writes(&tree, &Names::new(&tree)).into_keys().collect();
         Described { path, text, globals }
     }
 
@@ -84,9 +84,6 @@ impl Described {
         self.globals.iter().any(|path| root_of(path) == global)
     }
 }
-
-/// The names that `@intrinsic` can have, each of which the checker implements.
-const INTRINSICS: &[&str] = &["append", "append_all", "assert", "coroutine.create", "coroutine.resume", "coroutine.running", "coroutine.status", "coroutine.wrap", "coroutine.yield", "deep_copy", "deep_merge", "dofile", "getmetatable", "ipairs", "is_empty", "merge", "next", "pairs", "pcall", "rawset", "require", "select", "setmetatable", "shallow_copy", "sort", "string.byte", "string.dump", "string.find", "string.format", "string.gmatch", "string.match", "type", "unpack", "validate", "xpcall"];
 
 /// What describes Lua and the hosts of a project.
 pub struct Standard {
@@ -123,10 +120,6 @@ impl Standard {
     }
 }
 
-pub fn is_intrinsic(name: &str) -> bool {
-    INTRINSICS.contains(&name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,7 +127,7 @@ mod tests {
 
     fn defined(source: &str) -> Vec<String> {
         let tree = parse(source.as_bytes());
-        definitions(&tree, &Names::new(&tree)).into_keys().collect()
+        global_writes(&tree, &Names::new(&tree)).into_keys().collect()
     }
 
     #[test]

@@ -1,12 +1,13 @@
 ---
 name: nvelope
-description: Use nvelope (the `nvl` command) in a Neovim plugin, library, or Lua app. It vendors Lua dependencies into lua/<name>/vendor/, bundles a source tree into one Lua file, runs build scripts, checks values against LuaCATS annotations at runtime, lints, and installs exact Neovim versions for tests. Use this skill when a project has nvelope.json, nvelope.lock.json, or lua/<name>/vendor/, or when you must add a Lua dependency to a Neovim project, ship a plugin as one file, or run specs on several Neovim versions.
+description: Use nvelope (the `nvl` command) in a Neovim plugin, library, or Lua app. It type-checks, lints, and formats Lua, runs specs on exact Neovim versions, vendors dependencies into lua/<name>/vendor/, runs build scripts, checks values against LuaCATS annotations at runtime, publishes releases to a branch of plain Lua, and bundles a source tree into one Lua file. Use this skill when a project has nvelope.json, nvelope.lock.json, or lua/<name>/vendor/, or when you must write, check, or format the Lua of a Neovim project, add a Lua dependency to it, test it on several Neovim versions, or release it.
 ---
 
 # nvelope
 
-nvelope is a package manager and bundler for the authors of Neovim plugins.
-Its command is `nvl`, one program that needs nothing else to start. Run
+nvelope is the toolchain for the authors of Neovim plugins: it type-checks, lints,
+formats, tests, and publishes a plugin, and manages its dependencies. Its command
+is `nvl`, one program that needs nothing else to start. Run
 `nvl <command> --help` for the exact options of a command. This skill tells
 you how the parts fit and which mistakes to avoid.
 
@@ -47,6 +48,8 @@ also the folder under `lua/`.
   fails when a tracked file differs from the lock.
 - Require a vendored dependency through the project's vendor path:
   `require 'myplugin.vendor.args'`. Never `require 'args'`.
+- Before you write or change Lua, read "Write code" below. Use the newest LuaJIT syntax,
+  and let the code prove its types instead of casting them.
 - Write each `require` with a literal name, such as `require 'myplugin.util'`.
   The bundler links only literal requires. `require(name)` stays a runtime
   `require` that does not reach the bundled copy.
@@ -78,8 +81,138 @@ Find the kind first, because the right commands differ.
 - **A new project.** Run `nvl init` in an empty folder. It writes
   `nvelope.json`, `lua/<name>.lua`, a spec, `mise.toml`, the scripts
   `fmt`, `fmt:check`, `lint`, `test`, `test:all`, `test:coverage`, and `ci`,
-  a GitHub workflow, and editor settings. It vendors jrop/test.nvim as the dev
-  dependency `test`.
+  a GitHub workflow, and editor settings. In a repository without commits, or without
+  one, it moves to the branch `src` and turns `publish` on. In one with commits, it changes no
+  branch, and prints the steps.
+
+## Write code
+
+### Use the newest LuaJIT syntax
+
+Write new code in the newest LuaJIT syntax. Neovim 0.13 and the LuaJIT inside `nvl` run it
+as it is, and `nvl publish`, `nvl bundle`, and `nvl install` lower it, i.e. they write it as
+Lua 5.1 for older versions. `check`, `fmt`, and `lsp` read it without a setting.
+
+There is one exception: a plugin without a `publish` key, whose users install the branch
+that you write on, and that supports Neovim 0.12 or older. Nothing lowers that code. There,
+use only the syntax that the project already has, and tell the user that `publish` lifts this
+limit.
+
+| Write | In place of |
+| --- | --- |
+| `const width = 80` | `local`, for each name that is never assigned again |
+| `opts?.window?.width`, `list?.[1]`, `item.on_close?.()`, `name?.:upper()` | `a and a.b and a.b.c` |
+| `opts.wrap ?? true` | `or` for a default. `??` replaces only nil, so it keeps `false`. |
+| `ok ? a : b` | `ok and a or b`, which gives `b` when `a` is nil or `false` |
+| `line -> #line`, `\|a, b\| -> a + b`, `\|\| -> do close() end` | `function`, for one expression or one statement |
+| `count += 1`, `text ..= line` | `count = count + 1` |
+| `if line == '' then continue end` | `goto continue`, or a deeper block |
+| `!done`, `a != b`, `a && b`, `a \|\| b` | the words. Follow what the project does. |
+| `flags & 0x0f`, `1 << 3`, `1_000` | `bit.band`, `bit.lshift`, `1000` |
+
+Keep `function` for a body of several statements. Know these traps:
+
+- A `const` name cannot be declared again below it in its scope, not even as a parameter.
+- `?.` skips only nil. When `node` can be `false`, `node?.name` raises an error. Write
+  `node and node.name`.
+- In a ternary, put a method call before the `:` in parentheses:
+  `loud ? (name:upper()) : name`.
+- Lowering turns some forms of `?.` and `??` into a function call, such as `t.x ?? 80`. In a
+  loop that runs very often, name the value first: `const x = t.x`, then `x ?? 80`.
+- `goto`, `1LL`, and `1i` have no form in Lua 5.1, so lowering stops at them.
+
+Run `nvl test --lower` before you finish, because users get the lowered code.
+
+### Write code that the checker can prove
+
+`nvl check` follows the code in the order that it runs, and keeps what each variable and field
+can be at each line. So a test is the proof of a type, and well-ordered code needs almost no
+casts. The aim is that the check covers every line. Each `any`, cast, and
+`@diagnostic` comment makes a hole in that.
+
+**Annotate the edges, and let the check infer the rest.** Give each function that a module
+exports a `@param` for each parameter, and a `@return`. Do not annotate a callback that goes
+to a typed call, a local function that is only called, or a variable whose value says its
+type. The check knows those.
+
+**Test first, and return early.** The test then holds for all the code below it. This also
+keeps the nesting low.
+
+**Copy a field to a `const` before you test it.** A call to a callback, or a function that
+suspends, can change a field, so the check forgets its test. Nothing can change a `const`, so
+its test also holds after the call and inside a closure:
+
+```lua check
+--- @param box { name?: string }
+--- @param done fun()
+local function show(box, done)
+  if box.name then
+    done()
+    print(#box.name) -- expect: need-check-nil
+  end
+
+  const name = box.name
+  if !name then return end
+  done()
+  vim.schedule(|| -> print(#name))
+end
+```
+
+**Keep the test where the value is used.** `if value then`, `type(value) == 'string'`, and a
+`const is_text = type(value) == 'string'` all prove something. A helper of the project
+proves the same to its caller, without a tag:
+
+```lua check
+--- @param value? string
+const is_filled = value -> value != nil && value != ''
+
+--- @param value? string
+return function(value)
+  if is_filled(value) then print(#value) end
+end
+```
+
+A helper that raises an error, such as one that calls `assert(value)`, proves that to the code
+after the call. A method, a function that calls itself, and a vendored function prove nothing.
+Write `--- @return_cast value string` only for a function that the check cannot read. A tag that
+the body disproves is an error.
+
+**Give an object all its fields at once.** Put them in the table constructor, as in
+`setmetatable({ buf = buf, title = title }, Window)`. Declare each field where the table is
+made, not in another file.
+
+**Never write `any`.** Values from outside, such as JSON, `vim.g`, and user options, are
+`unknown`. Turn one into a real type where it enters, with `types.check` or `types.check_json`
+(see "Types"). A test with `type(data) == 'table'` is not enough, because the fields stay
+unchecked. When a library function returns `any`, such as `vim.fn.readdir`, write its type
+above the variable:
+
+```lua check
+--- @type string[]
+const names = vim.fn.readdir '.'
+```
+
+**Tell the check what it cannot see.** Use these before a cast:
+
+| Annotation | When |
+| --- | --- |
+| `@generic T` | The result has the type of an argument. Do not return `unknown` for that. |
+| `Readonly<T>` | A callback or a class only reads a table. |
+| `@writes <param>` | A function changes a table that it gets, and the check cannot read its body. |
+| `@intrinsic append` | A function does the work of one that the check knows, such as `table.insert`. A wrapper of `assert` needs no tag. |
+| `--- @async`, `async fun()` | A function suspends its coroutine, or a parameter may. |
+
+**Fix the cause of a finding.** Try these in order:
+
+1. Correct the code. The finding is often a real bug.
+2. Correct an annotation that says too little, or more than the code gives.
+3. Move the test, or copy the value to a `const`.
+4. Use `assert` with a message, for what is always true but no type can say.
+5. Write `types.check(value, 'T')` where a library's type is too wide. Any type works, such as
+   `'integer'` or `'string[]?'`.
+6. Write a cast, `--[[@as T]]`, only for what no check can test, such as a function type. Nothing
+   tests a cast, so a wrong one hides a bug. Never cast a nil away.
+7. Turn the finding off on that one line, and write the reason after the code.
 
 ## Dependencies
 
@@ -203,8 +336,8 @@ which `nvl bundle` puts in the bundle. Bind each to a local, and pass literal
 arguments.
 
 ```lua
-local build = require 'myplugin.vendor.nvl.build'
-local embed = require 'myplugin.vendor.nvl.embed'
+const build = require 'myplugin.vendor.nvl.build'
+const embed = require 'myplugin.vendor.nvl.embed'
 ```
 
 - **`build`** has `build.mode` (`'development'` or `'production'`),
@@ -228,12 +361,12 @@ return require('nvl.types').generate()
 ```
 
 ```lua
-local types = require 'myplugin.types'
+const types = require 'myplugin.types'
 ```
 
 `types.check(value, 'myplugin.Opts', 'setup opts')` checks a
-value against a LuaCATS `@class` or `@alias`, and returns the
-value. On a mismatch it raises one error that lists every problem, such as
+value against a LuaCATS type, such as a class, `'string'`, or `'string[]?'`, and returns the
+value. After the call, the argument has that type for `nvl check` too. On a mismatch it raises one error that lists every problem, such as
 `setup opts: .name: expected string, got 1`. The third argument is optional
 and names the value in the error. Use `pcall(types.check, value, 'Name')`
 to get the error in place of a raise. `(exact)` classes reject unknown keys.
@@ -250,7 +383,8 @@ nil, then check the result the same way. They need `"libs": ["neovim"]` in
 --- @field mode? 'n'|'v'
 
 function M.setup(opts)
-  opts = types.check(opts or {}, 'myplugin.Opts', 'setup opts')
+  const checked = types.check(opts ?? {}, 'myplugin.Opts', 'setup opts')
+  M.mode = checked.mode ?? 'n'
 end
 ```
 
@@ -262,7 +396,7 @@ infers the predicate's parameter from `name`:
 
 ```lua
 --- @alias myplugin.Port integer
-types.refine('myplugin.Port', function(n) return n >= 1 and n <= 65535 end, 'a port in 1..65535')
+types.refine('myplugin.Port', n -> n >= 1 && n <= 65535, 'a port in 1..65535')
 
 --- @class myplugin.Path
 types.refine('myplugin.Path', Path.is, 'a path from myplugin.path()')
@@ -280,10 +414,11 @@ and merge the checked options over it:
 ```lua
 --- @class (exact) myplugin.Opts
 --- @field port? myplugin.Port
-local DEFAULTS = { port = 8080 }
+const DEFAULTS = { port = 8080 }
 
 function M.setup(opts)
-  opts = vim.tbl_extend('force', DEFAULTS, types.check(opts or {}, 'myplugin.Opts', 'setup opts'))
+  const checked = types.check(opts ?? {}, 'myplugin.Opts', 'setup opts')
+  M.port = vim.tbl_extend('force', DEFAULTS, checked).port
 end
 ```
 
@@ -305,7 +440,7 @@ the project folder and writes its result to `<module>.lua` beside it:
 
 ```lua
 -- lua/myplugin/colors.build.lua
-local colors = {}
+const colors = {}
 for name, hex in pairs { red = 'ff0000', green = '00ff00' } do
   colors[name] = tonumber(hex, 16)
 end
@@ -318,8 +453,9 @@ project's own modules, and read files with `io`.
 The output starts with a "Generated by nvl build" line, and stylua ignore
 comments surround it. Commit the output, so that a plain `git clone` has it, unless
 `nvelope.json` has a `publish` key.
-`nvl build --check` fails when an output is stale. `nvl bundle` and
-`nvl install` run the build scripts first.
+`nvl build --check` fails when an output is stale. `nvl test`, `nvl publish`,
+`nvl bundle`, and `nvl install` run the build scripts first. `nvl check` warns about a stale
+output, and `nvl check --fix` and a save with `nvl lsp` write it.
 
 ## Format
 
@@ -335,10 +471,13 @@ stylua's in places, so when a project's `fmt` script runs stylua, use
 
 `nvl check` checks the project's own Lua, but not `vendor/`, folders that tools fill (`dist/`, `target/`,
 `node_modules/`, `lua_modules/`, `venv/`), hidden
-folders, or git submodules. It is experimental. `nvl check --fix` first removes
+folders, or git submodules. `nvl check --fix` first removes
 redundant casts, `@diagnostic` comments that hide nothing, and needless `else`
 branches, adds missing `--- @async` tags, and inverts an `if` that wraps a whole
 function body. It formats the files that it changes.
+With `"diagnostics": { "unchecked-cast": "warning" }` in `nvelope.json`, it also reports each cast
+that the code does not prove, and `--fix` turns those to plain types, such as `integer`, into
+`types.check` calls. Run the tests after that fix, because a wrong cast then raises an error.
 
 It checks the types against the LuaCATS annotations, and it is stricter than
 `emmylua_check`. List items and table values may be nil until the code tests
@@ -375,8 +514,18 @@ warnings as well: many go away with `--fix`. For `explicit-any`
 and `implicit-any`, write the real type, or write `unknown` and test the value
 before you use it. The `lint` script of a new project runs `nvl check`.
 
-`nvl lsp` is a language server that shows these findings in an editor after each
-save, and that has hover, completion, signature help, go to definition, rename,
+`diagnostics` in `nvelope.json` maps a code to `"error"`, `"warning"`, or `"off"` for the whole
+project. It is the user's choice: do not add a code there to make the check pass. Correct the code,
+or turn off one finding with a reason.
+
+It also reads the `lua` blocks of Markdown files. A plain ` ```lua ` block needs correct syntax.
+Write ` ```lua check ` for an example that stands alone, to check it against the project, and
+` ```lua nocheck ` for a block that is not whole Lua. In a `check` block, `-- expect: <code>` at the
+end of a line says that the line has this finding. When it does not, `unmet-expect` is reported:
+correct the example or its text, and do not only delete the comment.
+
+`nvl lsp` is a language server that shows these findings in an editor while
+a person types, and that has hover, completion, signature help, go to definition, rename,
 formatting, document symbols, semantic tokens, and highlights. Coding agents use `nvl check` instead.
 
 ## Neovim versions for tests
@@ -415,13 +564,14 @@ nvl test --coverage                      # also list the lines of lua/ that no s
 ```
 
 ```lua
-local Test = require 'nvl.test'
-local describe, it, assert = Test.describe, Test.it, Test.assert
+const Test = require 'nvl.test'
+const describe, it, assert = Test.describe, Test.it, Test.assert
 
-describe('words', function()
-  it('splits a line', function()
-    assert.deep_equal(require('myplugin.words').split 'a b', { 'a', 'b' })
-  end)
+const words = require 'myplugin.words'
+
+describe('words', || -> do
+  it('splits a line', || -> assert.deep_equal(words.split 'a b', { 'a', 'b' }))
+  it('finds no word in an empty line', || -> assert.deep_equal(words.split '', {}))
 end)
 ```
 

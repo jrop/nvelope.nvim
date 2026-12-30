@@ -630,6 +630,19 @@ pub fn parse(source: &[u8], pos: usize, words: &mut Vec<Word>) -> (Type, usize) 
     (Type { start: pos, text: line, kind: TypeKind::Invalid(message) }, end)
 }
 
+/// The type that a string of the code writes, or why it writes none.
+pub fn parse_whole(text: &[u8]) -> Result<Type, String> {
+    let (read, end) = parse(text, 0, &mut Vec::new());
+    if let TypeKind::Invalid(message) = read.kind {
+        return Err(message);
+    }
+    if skip(text, end, is_blank) < text.len() {
+        let text = String::from_utf8_lossy(text);
+        return Err(format!("cannot read type '{text}': expected nothing after '{}'", read.text));
+    }
+    Ok(read)
+}
+
 /// The type parameters at `pos`, such as `T: table, U`, and where they stop. Adds their words
 /// to `words`.
 pub fn type_params(source: &[u8], pos: usize, words: &mut Vec<Word>) -> (Vec<TypeParam>, usize) {

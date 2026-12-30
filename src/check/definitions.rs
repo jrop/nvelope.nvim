@@ -3,9 +3,7 @@
 //! statement does something when it runs.
 use super::Checker;
 use super::program::File;
-use super::relate::Lookup;
 use super::types::{Kind as TypeKind, Type};
-use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op, Tree};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -43,7 +41,7 @@ pub fn field_of(tree: &Tree, target: NodeId) -> Option<(NodeId, Vec<u8>)> {
 
 /// Tells whether evaluating an expression only makes a value. It gives up on anything that
 /// could raise an error or run unknown code.
-struct Quiet<'a> {
+struct Purity<'a> {
     checker: &'a Checker,
     file: &'a File,
     /// The body of each variable that always holds one function.
@@ -52,19 +50,19 @@ struct Quiet<'a> {
     known: RefCell<HashMap<BindingId, bool>>,
 }
 
-impl Quiet<'_> {
-    fn is_quiet(&self, node: NodeId) -> bool {
+impl Purity<'_> {
+    fn is_pure(&self, node: NodeId) -> bool {
         let tree = self.file.tree();
         match tree.kind(node) {
-            Kind::Paren { expression, .. } => self.is_quiet(*expression),
+            Kind::Paren { expression, .. } => self.is_pure(*expression),
             Kind::Name { .. } => {
                 self.file.source.names.binding_of(node).is_some() || self.global_type(node).is_some()
             }
             Kind::Table { fields, .. } => fields.items.iter().all(|field| match tree.kind(*field) {
-                Kind::PositionalField { value } | Kind::NamedField { value, .. } => self.is_quiet(*value),
+                Kind::PositionalField { value } | Kind::NamedField { value, .. } => self.is_pure(*value),
                 // A computed key may be nil, which raises an error.
                 Kind::IndexedField { key, value, .. } => {
-                    matches!(tree.kind(*key), Kind::String { .. } | Kind::Number { .. }) && self.is_quiet(*value)
+                    matches!(tree.kind(*key), Kind::String { .. } | Kind::Number { .. }) && self.is_pure(*value)
                 }
                 _ => false,
             }),
@@ -77,11 +75,11 @@ impl Quiet<'_> {
             | Kind::Arrow { .. } => true,
             Kind::Call { left, op, arguments, .. } => {
                 op.is_none_or(|op| op == Op::Paren)
-                    && arguments.items.iter().all(|argument| self.is_quiet(*argument))
-                    && self.is_quiet_function(*left)
+                    && arguments.items.iter().all(|argument| self.is_pure(*argument))
+                    && self.is_pure_function(*left)
             }
-            Kind::Binary { left, op: Op::And | Op::Or, right, .. } => self.is_quiet(*left) && self.is_quiet(*right),
-            Kind::Unary { op: Op::Not, right, .. } => self.is_quiet(*right),
+            Kind::Binary { left, op: Op::And | Op::Or, right, .. } => self.is_pure(*left) && self.is_pure(*right),
+            Kind::Unary { op: Op::Not, right, .. } => self.is_pure(*right),
             _ => self.global_type(node).is_some(),
         }
     }
@@ -106,13 +104,13 @@ impl Quiet<'_> {
                 if may_be_nil || !has_fields {
                     return None;
                 }
-                self.checker.member(&base, &Lookup::Name(Key::String(tree.node_text(*right).to_vec())))
+                self.checker.member(&base, &self.checker.text_literal(tree.node_text(*right).to_vec()))
             }
             _ => None,
         }
     }
 
-    fn is_quiet_function(&self, callee: NodeId) -> bool {
+    fn is_pure_function(&self, callee: NodeId) -> bool {
         let Some(binding) = self.file.source.names.binding_of(callee) else { return false };
         let Some(body) = self.functions.get(&binding) else { return false };
         if let Some(known) = self.known.borrow().get(&binding) {
@@ -120,17 +118,17 @@ impl Quiet<'_> {
         }
         // A function that calls itself may never return.
         self.known.borrow_mut().insert(binding, false);
-        let is_quiet = self.is_quiet_body(*body);
-        self.known.borrow_mut().insert(binding, is_quiet);
-        is_quiet
+        let is_pure = self.is_pure_body(*body);
+        self.known.borrow_mut().insert(binding, is_pure);
+        is_pure
     }
 
-    fn is_quiet_body(&self, body: NodeId) -> bool {
+    fn is_pure_body(&self, body: NodeId) -> bool {
         let tree = self.file.tree();
         let Kind::FunctionBody { body, .. } = tree.kind(body) else { return false };
         tree.statements(*body).iter().all(|statement| match tree.kind(*statement) {
             Kind::Local { values, .. } | Kind::Return { values, .. } => {
-                values.items.iter().all(|value| self.is_quiet(*value))
+                values.items.iter().all(|value| self.is_pure(*value))
             }
             Kind::LocalFunction { .. } => true,
             _ => false,
@@ -146,7 +144,7 @@ impl Quiet<'_> {
             Kind::LocalFunction { name, body, .. } => (std::slice::from_ref(name), &[], Some(*body)),
             _ => return None,
         };
-        if !values.iter().all(|value| self.is_quiet(*value)) {
+        if !values.iter().all(|value| self.is_pure(*value)) {
             return None;
         }
         let names = &file.source.names;
@@ -158,10 +156,7 @@ impl Quiet<'_> {
             }
             let (base, name) = field_of(tree, *target)?;
             let table = names.binding_of(base).filter(|_| targets.len() == 1)?;
-            let written = values.first().and_then(|value| match tree.kind(*value) {
-                Kind::Function { body, .. } => Some(*body),
-                _ => None,
-            });
+            let written = values.first().and_then(|value| tree.function_body(*value));
             out.field = Some(FieldDefinition { target: *target, table, name, body: body.or(written) });
         }
         Some(out)
@@ -196,8 +191,8 @@ impl Checker {
                 _ => {}
             }
         }
-        let quiet = Quiet { checker: self, file, functions, known: RefCell::default() };
+        let purity = Purity { checker: self, file, functions, known: RefCell::default() };
         let statements = tree.statements(tree.body()).iter();
-        (statements.filter_map(|statement| quiet.definition(file, *statement)).collect(), tables)
+        (statements.filter_map(|statement| purity.definition(file, *statement)).collect(), tables)
     }
 }

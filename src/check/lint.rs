@@ -1,9 +1,9 @@
 //! The rules about how the code is written, which need no types.
-use super::finding::Finding;
+use super::finding::{Code, Finding};
 use super::globals::Standard;
 use super::libraries::offered;
 use super::program::{Declaration, File, constant, key_of};
-use super::signals::Fact;
+use super::signals::Query;
 use super::types::{ClassDecl, Type, key_text};
 use super::Checker;
 use crate::literal::Key;
@@ -48,14 +48,14 @@ pub fn code(path: &str, tree: &Tree, standard: &Standard) -> Vec<Finding> {
     let scope = scope(tree, None);
     let is_known = |name: &[u8]| std::str::from_utf8(name).is_ok_and(|name| standard.declares(name));
     let rules = [
-        ("no-goto", lint::no_goto(tree)),
-        ("else-after-return", lint::else_after_return(tree)),
-        ("if-wraps-function-body", lint::if_wraps_function_body(tree)),
-        ("nesting-depth", lint::nesting_depth(tree, NESTING_LIMIT)),
-        ("unused-local", lint::unused_local(tree, &scope)),
-        ("duplicate-index", duplicate_index(tree)),
-        ("redefined-local", lint::redefined_local(tree, &scope)),
-        ("undefined-global", lint::undefined_global(tree, &scope, is_known)),
+        (Code::NoGoto, lint::no_goto(tree)),
+        (Code::ElseAfterReturn, lint::else_after_return(tree)),
+        (Code::IfWrapsFunctionBody, lint::if_wraps_function_body(tree)),
+        (Code::NestingDepth, lint::nesting_depth(tree, NESTING_LIMIT)),
+        (Code::UnusedLocal, lint::unused_local(tree, &scope)),
+        (Code::DuplicateIndex, duplicate_index(tree)),
+        (Code::RedefinedLocal, lint::redefined_local(tree, &scope)),
+        (Code::UndefinedGlobal, lint::undefined_global(tree, &scope, is_known)),
     ];
     let mut out = Vec::new();
     for (code, problems) in rules {
@@ -67,7 +67,7 @@ pub fn code(path: &str, tree: &Tree, standard: &Standard) -> Vec<Finding> {
             fix: problem.fix,
         }));
     }
-    for finding in out.iter_mut().filter(|finding| finding.code == "undefined-global") {
+    for finding in out.iter_mut().filter(|finding| finding.code == Code::UndefinedGlobal) {
         let name = String::from_utf8_lossy(&tree.source[finding.span.range()]);
         if let Some(library) = offered(&name) {
             finding.message += &format!(": the library \"{library}\" has it, see `libs` in nvelope.json");
@@ -90,13 +90,13 @@ impl Checker {
         let docs = (0..file.docs.blocks.len()).map(|block| file.docs.doc(block));
         for param in docs.flat_map(|doc| &doc.repeated_params) {
             let message = format!("another `@param` already describes `{}`", param.name);
-            report(param.start, "duplicate-doc-param", message);
+            report(param.start, Code::DuplicateDocParam, message);
         }
         let docs = (0..file.docs.blocks.len()).map(|block| file.docs.doc(block));
         for class in docs.flat_map(|doc| &doc.classes) {
             let Some(decl) = self.declarations(&class.name).class.borrow().clone() else { continue };
             if let Some((start, message)) = self.other_field_type(file, class, &decl) {
-                report(start, "duplicate-type", message);
+                report(start, Code::DuplicateType, message);
             }
             for declared in &class.fields {
                 if let FieldKey::Literal(key) = &declared.field.key
@@ -104,27 +104,27 @@ impl Checker {
                     && let t = self.optional_if(field.ty, field.optional)
                     && let Some(message) = self.override_mismatch(&decl, &key_of(key), &t)
                 {
-                    report(declared.start, "override-type-mismatch", message);
+                    report(declared.start, Code::OverrideTypeMismatch, message);
                 }
             }
         }
         let docs = (0..file.docs.blocks.len()).map(|block| file.docs.doc(block));
         for alias in docs.flat_map(|doc| &doc.aliases) {
             if let Some(message) = self.other_alias(file, alias) {
-                report(alias.start, "duplicate-type", message);
+                report(alias.start, Code::DuplicateType, message);
             }
         }
         for written in types {
             written.each(&mut |node| match &node.kind {
-                TypeKind::Invalid(message) => report(node.start, "invalid-type", message.clone()),
+                TypeKind::Invalid(message) => report(node.start, Code::InvalidType, message.clone()),
                 TypeKind::Name { name, .. } => {
                     if !params.contains(&**name) && !self.is_type(name) {
                         let message = format!("nothing declares the type '{name}'");
-                        report(node.start, "undefined-type", message);
+                        report(node.start, Code::UndefinedType, message);
                     }
                     if name == "any" {
                         let message = "nothing checks a value of type `any`: write its real type, or `unknown`";
-                        report(node.start, "explicit-any", message.into());
+                        report(node.start, Code::ExplicitAny, message.into());
                     }
                 }
                 TypeKind::Function(function) => {
@@ -132,7 +132,7 @@ impl Checker {
                         let is_named = param.name.starts_with(|c: char| c.is_ascii_alphabetic());
                         if is_named && param.name != "self" {
                             let message = format!("the parameter `{}` has no type, so it is `any`", param.name);
-                            report(node.start, "implicit-any", message);
+                            report(node.start, Code::ImplicitAny, message);
                         }
                     }
                 }
@@ -146,7 +146,7 @@ impl Checker {
     /// other, so that a pair gives one finding.
     fn other_declarations(&self, file: &File, name: &str) -> Vec<(String, Rc<Declaration>)> {
         let own = self.own();
-        let paths = self.listed(Fact::Names, name);
+        let paths = self.listed(Query::Names, name);
         let others = paths.iter().filter(|path| **path != file.path && (**path < file.path || !own.has(path)));
         others.map(|path| (path.clone(), self.declaration(path, name))).collect()
     }

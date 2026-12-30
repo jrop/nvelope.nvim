@@ -24,7 +24,7 @@ case "$step" in
     folder=$(mktemp -d ./release.XXXXXX)
     folder=$(cd "$folder" && pwd)
     trap 'rm -rf "$folder"' EXIT
-    cp scripts/install.sh "$folder"
+    cp scripts/install.sh assets/nvelope.schema.json "$folder"
     cd "$folder"
     # mise and `nvl self-update` find the file of a platform by these names.
     for file in nvl-linux-x64 nvl-linux-arm64 nvl-macos-x64 nvl-macos-arm64 \
@@ -37,7 +37,7 @@ case "$step" in
     chmod +x nvl-linux-x64
     ./nvl-linux-x64 --version | grep -q "^nvelope ${tag#v} "
 
-    gh release upload "$tag" install.sh ./*.sha256 --clobber
+    gh release upload "$tag" install.sh nvelope.schema.json ./*.sha256 --clobber
     gh release edit "$tag" --draft=false
     ;;
   *)

@@ -3,6 +3,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, Parser, Subcommand};
 use nvelope::bundle::{self, DEFAULT_ROOT, Settings};
 use nvelope::manifest::Section;
+use nvelope::scaffold::Releases;
 use nvelope::{Error, RELEASE, Result, VERSION, bail, build, check, deps, fmt, interpreter, lsp, nvim, publish, scaffold, scripts, self_update, test};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -65,21 +66,22 @@ enum Command {
     RunLua(RunLua),
 }
 
-/// What a command prints to stdout, and the exit status.
+/// What a command prints to stdout and stderr, and the exit status.
 struct Output {
     text: Vec<u8>,
+    stderr: Vec<u8>,
     status: u8,
 }
 
 impl Output {
     fn status(status: u8) -> Output {
-        Output { text: Vec::new(), status }
+        Output { text: Vec::new(), stderr: Vec::new(), status }
     }
 }
 
 impl From<String> for Output {
     fn from(line: String) -> Output {
-        Output { text: (line + "\n").into_bytes(), status: 0 }
+        Output { text: (line + "\n").into_bytes(), stderr: Vec::new(), status: 0 }
     }
 }
 
@@ -101,8 +103,9 @@ fn required<T>(value: Option<T>, name: &str, example: &str) -> Result<T> {
 
 /// Scaffold a project in the current directory
 ///
-/// Scaffolds a project named <name> in the current directory, and installs
-/// jrop/test.nvim as a dev dependency.
+/// Scaffolds a project named <name> in the current directory. In a repository without
+/// commits, or without one, it puts you on the branch src, from which `nvl publish`
+/// releases to the branch that people install.
 #[derive(Args)]
 #[command(override_usage = "nvl init [<name>]", verbatim_doc_comment)]
 struct Init {
@@ -112,13 +115,46 @@ struct Init {
 
 impl Init {
     fn run(self) -> Result<Output> {
-        let (name, kept) = scaffold::init(self.name)?;
+        let scaffold::Initialized { name, kept, releases } = scaffold::init(self.name)?;
         if RELEASE.is_none() {
             eprintln!("nvl: warning: pinned unreleased nvelope {VERSION} in mise.toml");
         }
         let mut lines = vec![format!("initialized {name}")];
         lines.extend(kept.iter().map(|path| format!("kept {path}")));
+        lines.extend(releases.as_ref().map(about_releases));
         Ok(lines.into())
+    }
+}
+
+/// What the author of a new project has to know before the first push.
+fn about_releases(releases: &Releases) -> String {
+    match releases {
+        Releases::Ready { line } => format!(
+            "
+You write on the branch src. nvl publish writes plain Lua to {line},
+the branch that people install.
+
+To make the first release:
+  git add . && git commit -m 'First version'
+  nvl publish v0.1.0
+
+Push {line} before src. On GitHub, the first branch that you push becomes the
+default one, and plugin managers install that:
+  git push origin {line} v0.1.0 src/v0.1.0
+  git push -u origin src"
+        ),
+        Releases::Off { line } => format!(
+            "
+nvl publish is off, because this repository has commits, and people may install {line}.
+Until you turn it on, commit the files that nvl writes to vendor/.
+
+To write on a branch of your own, and give people plain Lua on {line}:
+  1. git switch -c src
+  2. Add \"publish\": {} to nvelope.json.
+  3. nvl install
+  4. Commit, and make a release: nvl publish v0.1.0",
+            scaffold::publish_settings(line)
+        ),
     }
 }
 
@@ -497,7 +533,11 @@ impl Fmt {
     fn run(self) -> Result<Output> {
         let Some(target) = self.target else {
             let report = fmt::run(Path::new("."), self.check)?;
-            return Ok(Output { text: report.text, status: u8::from(!report.ok) });
+            return Ok(Output {
+                text: report.text,
+                stderr: Vec::new(),
+                status: u8::from(!report.ok),
+            });
         };
         if target != "-" {
             bail!("unexpected argument {target}");
@@ -509,14 +549,19 @@ impl Fmt {
         std::io::stdin()
             .read_to_end(&mut source)
             .map_err(|error| Error(format!("cannot read stdin: {error}")))?;
-        Ok(Output { text: fmt::stdin(source)?, status: 0 })
+        Ok(Output { text: fmt::stdin(source)?, stderr: Vec::new(), status: 0 })
     }
 }
 
 /// Check the types and the style of the project's own Lua
 ///
 /// Checks every Lua file of the project, except lua/<name>/vendor/, dist/, and
-/// hidden folders. It is experimental.
+/// hidden folders.
+///
+/// It also reads the syntax of each `lua` block in the project's Markdown files. A
+/// block that starts with "```lua check" is checked like a file of its own, where
+/// `-- expect: <code>` names a finding that its line must have. A block that starts
+/// with "```lua nocheck" is skipped.
 ///
 /// It checks the types against the LuaCATS annotations, more strictly than
 /// emmylua_check: a list item or a table value may be nil until the code tests it,
@@ -529,10 +574,13 @@ impl Fmt {
 /// plugin/ folder, it also reports fixed names in lua/ that vendored copies would
 /// share: globals written through `_G`, augroups, and namespaces.
 ///
+/// It warns when the output of a build script is stale, and --fix writes it.
+///
 /// Each finding is a line `<file>:<line>:<column>: <severity>: <code>: <message>`,
 /// and `--- @diagnostic` comments turn off findings by their code. A warning is
 /// about code that works but needs a cleanup, and any other finding is an error.
-/// The output has color in a terminal. Exits 1 when it finds an error.
+/// "diagnostics" in nvelope.json gives a code another level: "error", "warning",
+/// or "off". The output has color in a terminal. Exits 1 when it finds an error.
 #[derive(Args)]
 #[command(override_usage = "nvl check [options]", verbatim_doc_comment)]
 struct Check {
@@ -547,19 +595,23 @@ struct Check {
 
 impl Check {
     fn run(self) -> Result<Output> {
-        if let Some(problem) = deps::install_problem(None)? {
-            eprintln!("nvl: warning: {problem}");
-        }
+        let warn = |problem| eprintln!("nvl: warning: {problem}");
+        deps::install_problem(None)?.into_iter().for_each(warn);
         let outcome = check::run(Path::new("."), self.fix)?;
+        outcome.stale.into_iter().for_each(warn);
         let fails = outcome.errors > 0 || self.fail_on_warnings && outcome.warnings > 0;
-        Ok(Output { text: (outcome.text + "\n").into_bytes(), status: u8::from(fails) })
+        Ok(Output {
+            text: outcome.text.into_bytes(),
+            stderr: (outcome.summary + "\n").into_bytes(),
+            status: u8::from(fails),
+        })
     }
 }
 
-/// Show what check finds in an editor (experimental)
+/// Show what check finds in an editor
 ///
 /// Runs a language server on stdin and stdout. It shows what `nvl check` finds when
-/// it starts and when a file is saved. It is experimental.
+/// it starts and while you type. After each save, it runs the build scripts.
 #[derive(Args)]
 #[command(override_usage = "nvl lsp", verbatim_doc_comment)]
 struct Lsp {}
@@ -641,7 +693,8 @@ enum Unit {
 /// Run the project's specs
 ///
 /// Runs the cases in each <path>: a spec file, a folder with *_spec.lua files, or a
-/// glob. Without a <path>, runs spec/. Each file runs in a process of its own.
+/// glob. Without a <path>, runs spec/. Each file runs in a process of its own. The build
+/// scripts run first.
 #[derive(Args)]
 #[command(
     override_usage = "nvl test [<path>...] [options]",
@@ -856,7 +909,7 @@ fn run() -> Result<Output> {
     let cli = match Cli::try_parse_from(arguments()?) {
         Ok(cli) => cli,
         Err(error) if error.kind() == ErrorKind::DisplayHelp => {
-            return Ok(Output { text: error.to_string().into_bytes(), status: 0 });
+            return Ok(Output { text: error.to_string().into_bytes(), stderr: Vec::new(), status: 0 });
         }
         Err(error) => bail!("{}", describe(&error)),
     };
@@ -885,9 +938,11 @@ fn run() -> Result<Output> {
         Command::Lsp(_) => Ok(Output::status(lsp::run()?)),
         Command::Nvim(command) => command.run(),
         Command::Run(command) => command.run(),
-        Command::Skill(_) => {
-            Ok(Output { text: include_bytes!("../skills/nvelope/SKILL.md").to_vec(), status: 0 })
-        }
+        Command::Skill(_) => Ok(Output {
+            text: include_bytes!("../skills/nvelope/SKILL.md").to_vec(),
+            stderr: Vec::new(),
+            status: 0,
+        }),
         Command::SelfUpdate(_) => SelfUpdate::run(),
         Command::RunBuildScript(RunBuildScript { script, out, libs }) => {
             // The nvl that runs this command reports the message as its own.
@@ -908,5 +963,6 @@ fn main() -> ExitCode {
     });
     // A reader such as `head` may stop early, which is not an error of this program.
     let _ = std::io::stdout().write_all(&output.text);
+    let _ = std::io::stderr().write_all(&output.stderr);
     ExitCode::from(output.status)
 }

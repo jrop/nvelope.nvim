@@ -181,6 +181,51 @@ fn fails_the_build_on_a_check_of_an_unknown_class_naming_the_check() {
 }
 
 #[test]
+fn checks_a_value_against_any_type_that_a_string_writes() {
+    let init = format!(
+        "{POINT}return {{
+  function(v) return types.check(v, 'string[]?') and 'ok' end,
+  function(v) return types.check(v, 'integer') and 'ok' end,
+  function(v) return types.check(v, \"'n'|'v'\", 'mode') and 'ok' end,
+  function(v) return types.check(v, 'myplug.Point[]') and 'ok' end,
+  function(v) return types.check(v, '{{ size: integer, [string]: myplug.Point }}') and 'ok' end,
+}}\n"
+    );
+    both(
+        &init,
+        &[
+            ("require 'myplug'[1](nil)", "nil"),
+            ("require 'myplug'[1]({ 'a' })", "ok"),
+            ("require 'myplug'[1]({ 1 })", "string[]?: [1]: expected string, got 1"),
+            ("require 'myplug'[2](1.5)", "integer: expected integer, got 1.5"),
+            ("require 'myplug'[3]('v')", "ok"),
+            ("require 'myplug'[3]('x')", "mode: expected 'n'|'v', got \"x\""),
+            ("require 'myplug'[4]({ { x = 'a' } })", "myplug.Point[]: [1].x: expected number, got \"a\""),
+            ("require 'myplug'[5]({ size = 1, a = { x = 1 } })", "ok"),
+        ],
+    );
+}
+
+#[test]
+fn fails_the_build_on_a_type_that_no_check_can_test() {
+    for (name, problem) in [
+        ("string[", "cannot read type 'string['"),
+        ("myplug.Nope[]", "the type 'myplug.Nope[]': unknown type 'myplug.Nope'"),
+        ("fun(a: string)", "cannot check 'fun(a: string)': only a call shows what a function takes"),
+        ("myplug.Box<string>", "generic types are not supported"),
+    ] {
+        build_fails(
+            &format!("local types = require 'myplug.types'\nreturn types.check(1, '{name}')\n"),
+            &format!("lua/myplug/init.lua:2: {problem}").replace(": generic types", ": the type 'myplug.Box<string>': cannot check 'myplug.Box<string>': generic types"),
+        );
+    }
+    build_fails(
+        "local types = require 'myplug.types'\ntypes.refine('string[]', function() return true end, 'x')\n",
+        "lua/myplug/init.lua:2: 'string[]' is not the name of a class or an alias, which `refine` takes",
+    );
+}
+
+#[test]
 fn finds_a_check_through_a_variable_or_a_protected_call() {
     for (line, code) in [
         (3, "local check = types.check\nreturn check({}, 'myplug.Nope')"),
@@ -199,7 +244,7 @@ fn fails_the_build_on_a_use_of_a_check_that_does_not_say_which_class_it_names() 
     for code in ["return { types.check }", "local check = types.check; print(check)"] {
         build_fails(
             &format!("local types = require 'myplug.types'\n{code}\n"),
-            "lua/myplug/init.lua:2: call `check` here with a class name, because the build cannot follow it elsewhere",
+            "lua/myplug/init.lua:2: call `check` here with a type, because the build cannot follow it elsewhere",
         );
     }
 }
@@ -246,7 +291,7 @@ return types.check({}, 'myplug.Bad')
 fn fails_the_build_on_a_class_name_that_is_not_a_literal() {
     build_fails(
         "local types = require 'myplug.types'\nreturn function(name, v) return types.check(v, name) end\n",
-        "lua/myplug/init.lua:2: the class name of a check must be a string literal",
+        "lua/myplug/init.lua:2: the type of a check must be a string literal",
     );
 }
 
@@ -506,4 +551,28 @@ fn checks_a_build_script_against_the_type_of_generate() {
     let project = built(SETUP);
     project.write("lua/myplug/other.build.lua", "return require('nvl.types').generat()\n");
     contains(&project.nvl(&["check"]).stdout, "has no field `generat`");
+}
+
+#[test]
+fn a_check_also_says_what_its_argument_is() {
+    let project = built(&format!(
+        "{POINT}
+---@param point unknown
+---@param names unknown
+---@return number, string
+return function(point, names)
+  types.check(point, 'myplug.Point')
+  types.check(names, 'string[]')
+  for _, name in ipairs(names) do print(name:upper()) end
+  if #names == 0 then return point.x, '' end
+  return point.x, names
+end
+"
+    ));
+    let output = project.nvl(&["check"]);
+    contains(&output.stdout, "init.lua:13:19: error: return-type-mismatch: expected `string` but found `string[]`");
+    contains(&output.stderr, "1 error, 0 warnings");
+    let error = project.lua("return select(2, pcall(require 'myplug', { x = 1 }, 5))");
+    let error = error.as_str().unwrap();
+    assert!(error.ends_with("init.lua:10: string[]: expected string[], got 5"), "{error}");
 }

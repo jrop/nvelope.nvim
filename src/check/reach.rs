@@ -9,7 +9,7 @@
 //! hides an unused function instead of reporting a used one.
 use super::definitions::{Definition, field_of};
 use super::program::File;
-use super::types::{BodyKey, ClassDecl, Fields, Kind as TypeKind, Type};
+use super::types::{BodyKey, ClassDecl, Fields, Intrinsic, Kind as TypeKind, Type};
 use super::Checker;
 use super::libraries::Libraries;
 use crate::literal::Key;
@@ -29,7 +29,7 @@ pub struct FieldRead {
     is_blind: bool,
     /// For a computed key, the fields it can name whose type leaves open which function they
     /// hold.
-    open: BTreeSet<Vec<u8>>,
+    loose: BTreeSet<Vec<u8>>,
 }
 
 /// How the code uses a table.
@@ -92,7 +92,7 @@ impl Checker {
                     self.add_read(&mut one, &field.ty);
                     read.bodies.extend(one.bodies);
                     if let (true, Key::String(name)) = (one.is_loose, name) {
-                        read.open.insert(name);
+                        read.loose.insert(name);
                     }
                     read.is_loose |= one.is_loose;
                 }
@@ -189,8 +189,7 @@ fn followed_uses(file: &File) -> HashMap<NodeId, TableUse> {
     let tree = file.tree();
     let mut out = HashMap::new();
     out.extend(returned_value(tree).map(|value| (value, TableUse::Exact)));
-    let operations = file.learned.operations.borrow();
-    for (i, node) in tree.nodes.iter().enumerate() {
+    for node in &tree.nodes {
         match &node.kind {
             Kind::Index { left, op: Op::Colon | Op::NavColon, .. } => {
                 out.insert(*left, TableUse::Typed);
@@ -200,8 +199,8 @@ fn followed_uses(file: &File) -> HashMap<NodeId, TableUse> {
                     out.insert(*left, TableUse::Exact);
                 }
             }
-            Kind::Call { arguments, .. } => {
-                let sets_meta = operations.get(&NodeId(i as u32)).is_some_and(|name| name == "setmetatable");
+            Kind::Call { left, arguments, .. } => {
+                let sets_meta = file.learned.intrinsic(*left) == Some(Intrinsic::Setmetatable);
                 if let (true, Some(meta)) = (sets_meta, arguments.items.get(1)) {
                     out.insert(*meta, TableUse::Typed);
                 }
@@ -393,8 +392,8 @@ impl Checker {
                     gives(other.body()) && ancestor.is_some_and(|ancestor| self.extends(class, ancestor))
                 })
             });
-            let is_open = read.is_none_or(|read| read.is_loose) || definition.body().is_none();
-            if inherits || is_open && !index.tables.is_exact(definition.table()) {
+            let is_loose = read.is_none_or(|read| read.is_loose) || definition.body().is_none();
+            if inherits || is_loose && !index.tables.is_exact(definition.table()) {
                 out.push(*i);
             }
         }
@@ -433,7 +432,7 @@ impl Checker {
                         if read.is_some() {
                             self.given_by(read, None, index, &mut out);
                         }
-                        for name in read.into_iter().flat_map(|read| &read.open) {
+                        for name in read.into_iter().flat_map(|read| &read.loose) {
                             self.given_by(read, Some(name), index, &mut out);
                         }
                         return Next::Go;

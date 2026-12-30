@@ -38,6 +38,19 @@ pub enum Dead {
     NoValue,
 }
 
+/// What code may do to tables, whatever variables hold them.
+#[derive(Clone, Default)]
+pub struct Effects {
+    /// What it assigns to fields, by the step that leads to them.
+    pub fields: BTreeMap<Step, Type>,
+    /// What it assigns in a table with a computed name, which can be any field of that table.
+    pub tables: BTreeMap<Place, Type>,
+    /// Whether it runs code that nothing describes, which may assign any field.
+    pub unknown: bool,
+    /// Whether it removes items from a list.
+    pub shrinks: bool,
+}
+
 /// One thing that the code did, or that a test found out.
 #[derive(Clone)]
 pub enum Change {
@@ -48,14 +61,8 @@ pub enum Change {
     OneOf(Place, Rc<Group>),
     /// The place got another value.
     Assigned(Place),
-    /// Code may have assigned the fields that these steps lead to, in any table.
-    Written(Rc<BTreeMap<Step, Type>>),
-    /// Code may have assigned any field.
-    AllWritten,
-    /// One of the fields of the table got a value of this type.
-    WrittenIn(Place, Type),
-    /// A list has fewer items. Another path may reach the same one, so this is about each list.
-    Removed,
+    /// Code changed tables that other places may hold too.
+    Did(Rc<Effects>),
 }
 
 struct Link {
@@ -164,44 +171,57 @@ fn either_group(a: &Rc<Group>, b: &Rc<Group>) -> Rc<Group> {
 impl Checker {
     /// Whether nothing that was known about `place` survives `change`. `fact` is its type, when
     /// one is known.
-    fn undoes(&self, change: &Change, place: Place, fact: Option<&Type>) -> bool {
-        // To compare two types can read another file, which adds places. So no borrow of
-        // `places` lives until then.
-        let places = || self.places.borrow();
+    pub(super) fn undoes(&self, change: &Change, place: Place, fact: Option<&Type>) -> bool {
         match change {
             Change::Holds(..) | Change::Means(..) | Change::OneOf(..) => false,
-            Change::Assigned(other) => places().depends(place, *other),
-            Change::AllWritten => places().step(place).is_some(),
-            Change::Removed => places().goes_through_item(place),
-            // Another path may reach the same table, so a fact about a field with this name
-            // holds only when the new value agrees with it.
-            Change::Written(written) => {
-                let Some(step) = places().step(place).cloned() else { return false };
-                let Some(value) = written.get(&step) else { return false };
-                let Some(fact) = fact else { return true };
-                // A number that is put in `rows[i][j]` is not put in `rows`, whose items are
-                // tables, although both are items.
-                let may_be_same = step != Step::Item
-                    || self.non_nil(value).is_never()
-                    || self.is_sub(&self.widen(fact), &self.widen(value));
-                may_be_same && !self.is_sub(value, fact)
-            }
-            Change::WrittenIn(table, value) => {
-                let base = places().base(place);
-                base == Some(*table) && fact.is_none_or(|fact| !self.is_sub(value, fact))
+            Change::Assigned(other) => self.places.borrow().depends(place, *other),
+            Change::Did(effects) => {
+                self.replaces(effects, place, fact) || self.may_add(effects, place, fact).is_some()
             }
         }
     }
 
+    /// Whether what was known about `place` says nothing after code that did this.
+    fn replaces(&self, effects: &Effects, place: Place, fact: Option<&Type>) -> bool {
+        // To compare two types can read another file, which adds places. So no borrow of
+        // `places` lives until then.
+        let (is_item, value) = {
+            let places = self.places.borrow();
+            let step = places.step(place);
+            if effects.unknown && step.is_some() || effects.shrinks && places.goes_through_item(place) {
+                return true;
+            }
+            (step == Some(&Step::Item), step.and_then(|step| effects.fields.get(step)))
+        };
+        // Another path may reach the same table, so a fact about a field with this name holds
+        // only when the new value agrees with it.
+        let (Some(value), Some(fact)) = (value, fact) else { return value.is_some() };
+        // A number that is put in `rows[i][j]` is not put in `rows`, whose items are tables,
+        // although both are items.
+        let may_be_same =
+            !is_item || self.non_nil(value).is_never() || self.is_sub(&self.widen(fact), &self.widen(value));
+        may_be_same && !self.is_sub(value, fact)
+    }
+
+    /// What `place` may hold in place of `fact` after code that did this, when the code assigned
+    /// a computed name in its table.
+    fn may_add<'a>(&self, effects: &'a Effects, place: Place, fact: Option<&Type>) -> Option<&'a Type> {
+        let table = self.places.borrow().base(place)?;
+        effects.tables.get(&table).filter(|value| fact.is_none_or(|fact| !self.is_sub(value, fact)))
+    }
+
     pub(super) fn fact_in(&self, state: &State, place: Place) -> Option<Type> {
-        let mut later: Vec<&Change> = Vec::new();
+        let mut later: Vec<&Effects> = Vec::new();
         for change in state.changes() {
             match change {
                 Change::Holds(other, t) if *other == place => {
                     let mut now = vec![t.clone()];
-                    for change in later.into_iter().filter(|change| self.undoes(change, place, Some(t))) {
+                    for effects in later {
+                        if self.replaces(effects, place, Some(t)) {
+                            return None;
+                        }
                         // The field has this value, or still the one it had.
-                        let Change::WrittenIn(_, value) = change else { return None };
+                        let Some(value) = self.may_add(effects, place, Some(t)) else { continue };
                         if value.is_any() || value.is_unknown() {
                             return None;
                         }
@@ -209,8 +229,8 @@ impl Checker {
                     }
                     return Some(self.union(now));
                 }
-                Change::Written(_) | Change::WrittenIn(..) if self.undoes(change, place, None) => later.push(change),
-                Change::Written(_) | Change::WrittenIn(..) => {}
+                Change::Did(effects) if self.undoes(change, place, None) => later.push(effects),
+                Change::Did(_) => {}
                 _ if self.undoes(change, place, None) => return None,
                 _ => {}
             }

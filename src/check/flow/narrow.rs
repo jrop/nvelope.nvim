@@ -1,11 +1,10 @@
 //! What a test says about the places that it reads.
 use super::calls::Argument;
-use crate::check::Checker;
+use crate::check::{Checker, Code};
 use crate::check::place::Place;
 use crate::check::program::constant;
-use crate::check::relate::Lookup;
 use crate::check::state::{Branches, Change, Dead, Group, Told};
-use crate::check::types::{ClassDecl, Kind as TypeKind, Type};
+use crate::check::types::{ClassDecl, Intrinsic, Kind as TypeKind, Type};
 use crate::literal::Key;
 use crate::parser::{Kind, NodeId, Op};
 use std::rc::Rc;
@@ -40,10 +39,10 @@ impl Checker {
     fn is_kind(&self, t: &Type, name: &[u8]) -> bool {
         use TypeKind::*;
         match (&t.kind, name) {
-            (Literal(Key::String(_)) | String, b"string") => true,
+            (Literal(Key::String(_)) | String | Template(_), b"string") => true,
             (Literal(Key::Number(_)) | Number | Integer, b"number") => true,
             (Literal(Key::Boolean(_)) | Boolean, b"boolean") => true,
-            (Nil, b"nil") | (Thread, b"thread") => true,
+            (Nil, b"nil") | (Thread(_), b"thread") => true,
             (Fn(_) | Function, b"function") => true,
             (Userdata | Lightuserdata, b"userdata") => true,
             (Intersection(_) | Table | Array(_) | Map(..) | Tuple(_), b"table") => true,
@@ -98,8 +97,8 @@ impl Checker {
             return t.clone();
         }
         self.filter_map(t, |member| {
-            let is_open = member.is_any() || member.is_unknown() || member.is_var();
-            if is_open || self.is_sub(other, member) {
+            let is_unsure = member.is_any() || member.is_unknown() || member.is_var();
+            if is_unsure || self.is_sub(other, member) {
                 return Some(other.clone());
             }
             self.overlap(member, other).then(|| member.clone())
@@ -111,6 +110,7 @@ impl Checker {
 impl Checker {
     /// `may_be_absent` says whether the place can be empty in spite of its type.
     pub(super) fn refine(&self, place: Place, node: NodeId, t: Type, may_be_absent: bool) {
+        self.note_test(place);
         let file = self.current();
         let node = file.tree().strip(node);
         // The nil in `a?.b` can stand for the one in `a`, which says nothing about the field.
@@ -135,7 +135,7 @@ impl Checker {
         }
         let Kind::Index { left, .. } = file.tree().kind(node) else { return };
         let key = self.key_of(node);
-        if matches!(key, Lookup::Name(Key::Number(i)) if i >= 1.0)
+        if matches!(key.literal(), Some(Key::Number(i)) if *i >= 1.0)
             && !self.has_nil(&t)
             && let Some(list) = self.place(*left)
             && let TypeKind::Array(item) = &self.look(*left).kind
@@ -220,18 +220,18 @@ impl Checker {
         self.refine(place, node, keep(&t), asks_presence && self.may_be_absent(node, &t));
     }
 
-    /// The operation of the library function that `callee` holds, whatever the source calls it.
+    /// The intrinsic that `callee` holds, whatever the source calls it.
     /// An example is `type` for `kind_of`, after `local kind_of = type`.
-    pub(super) fn operation_of(&self, callee: NodeId) -> Option<String> {
+    pub(super) fn intrinsic_of(&self, callee: NodeId) -> Option<Intrinsic> {
         self.place(callee)?;
-        self.look(callee).operation()
+        self.look(callee).intrinsic()
     }
 
-    /// The arguments of `node`, when it calls a function that does `operation`.
-    pub(super) fn call_to(&self, node: NodeId, operation: &str) -> Option<Vec<NodeId>> {
+    /// The arguments of `node`, when it calls `intrinsic`.
+    pub(super) fn call_to(&self, node: NodeId, intrinsic: Intrinsic) -> Option<Vec<NodeId>> {
         let file = self.current();
         let Kind::Call { left, arguments, .. } = file.tree().kind(file.tree().strip(node)) else { return None };
-        (self.operation_of(*left).as_deref() == Some(operation)).then(|| arguments.items.clone())
+        (self.intrinsic_of(*left) == Some(intrinsic)).then(|| arguments.items.clone())
     }
 
     /// The expression that a variable was given, when it still means the same.
@@ -255,7 +255,7 @@ impl Checker {
         let tree = file.tree();
         let meaning = self.meaning(left);
         if let Some(Key::String(name)) = constant(tree, right)
-            && let Some(typed) = self.call_to(meaning, "type").and_then(|arguments| arguments.first().copied())
+            && let Some(typed) = self.call_to(meaning, Intrinsic::Type).and_then(|arguments| arguments.first().copied())
         {
             self.narrow_place(typed, false, |t| self.by_kind(t, &name, yes));
             if meaning != left {
@@ -264,14 +264,14 @@ impl Checker {
             return;
         }
         if matches!(tree.kind(right), Kind::Nil { .. })
-            && let Some(list) = self.call_to(meaning, "next").and_then(|arguments| arguments.first().copied())
+            && let Some(list) = self.call_to(meaning, Intrinsic::Next).and_then(|arguments| arguments.first().copied())
         {
             if !yes {
                 self.has_items(list);
             }
             return;
         }
-        let meta = self.call_to(meaning, "getmetatable").and_then(|arguments| arguments.first().copied());
+        let meta = self.call_to(meaning, Intrinsic::Getmetatable).and_then(|arguments| arguments.first().copied());
         let other = self.look(right);
         if let Some(meta) = meta
             && let Some(object) = instance_of(&other).or_else(|| other.class().is_some().then(|| other.clone()))
@@ -311,7 +311,7 @@ impl Checker {
         let valid = |t: &Type| self.optional_if(self.by_kind(t, name, true), is_optional && self.may_be_nil(t));
         let t = self.type_of(value);
         if self.non_nil(&valid(&t)).is_never() && !(is_optional && t.is_nil()) {
-            self.report(value.node, "param-type-mismatch", || {
+            self.report(value.node, Code::ParamTypeMismatch, || {
                 format!("expected `{}` but found `{}`", String::from_utf8_lossy(name), self.show(&t))
             });
         } else {
@@ -398,7 +398,7 @@ impl Checker {
         branches
     }
 
-    fn believe(&self, told: &Told) {
+    pub(super) fn believe(&self, told: &Told) {
         if self.is_dead() {
             return;
         }
@@ -406,12 +406,8 @@ impl Checker {
             let state = self.copy_state();
             // A later test may already say more.
             let now = match self.fact_in(&state, *place) {
-                Some(known) if self.is_sub(&known, t) => known,
-                Some(known) if !self.is_sub(t, &known) => {
-                    let rest = self.filter(&known, |member| self.overlap(member, t));
-                    if rest.is_never() { t.clone() } else { rest }
-                }
-                _ => t.clone(),
+                Some(known) => self.narrowed(&known, t),
+                None => t.clone(),
             };
             self.know(*place, now);
             if let Some(group) = self.group_in(&state, *place) {
@@ -434,7 +430,7 @@ impl Checker {
                     self.set_dead(Some(Dead::Stopped));
                 }
             }
-            Kind::Call { left, arguments, .. } => self.narrow_call(*left, &arguments.items, yes),
+            Kind::Call { left, arguments, .. } => self.narrow_call(node, *left, &arguments.items, yes),
             Kind::Binary { left, op: op @ (Op::Equal | Op::NotEqual), right, .. } => {
                 let is_equal = (*op == Op::Equal) == yes;
                 self.narrow_equal(*left, *right, is_equal);
@@ -458,25 +454,14 @@ impl Checker {
         }
     }
 
-    fn narrow_call(&self, callee: NodeId, arguments: &[NodeId], yes: bool) {
-        let callee = self.look(callee);
-        let cast = callee.function().and_then(|function| {
-            let (name, to) = function.cast.clone()?;
-            let index = function.params.iter().rposition(|param| param.name == name)?;
-            Some((*arguments.get(index)?, to))
-        });
-        if let Some((argument, to)) = cast {
-            self.narrow_place(argument, false, |t| {
-                if yes {
-                    return to.clone();
-                }
-                self.filter(t, |member| !member.is_nil() || !self.has_nil(&to))
-            });
-            return;
+    fn narrow_call(&self, node: NodeId, callee: NodeId, arguments: &[NodeId], yes: bool) {
+        let frame = self.frame();
+        if let Some(told) = frame.proofs.borrow().get(&node) {
+            self.believe(&told[usize::from(!yes)]);
         }
-        let has_items = match callee.operation().as_deref() {
-            Some("next") => yes,
-            Some("is_empty") => !yes,
+        let has_items = match self.look(callee).intrinsic() {
+            Some(Intrinsic::Next) => yes,
+            Some(Intrinsic::IsEmpty) => !yes,
             _ => false,
         };
         if let (true, Some(list)) = (has_items, arguments.first()) {

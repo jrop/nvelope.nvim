@@ -1,6 +1,6 @@
 //! Keeps one checker for every question about a project, and ends a check that does not come to
 //! an end by itself.
-use super::finding::Finding;
+use super::finding::{Code, Finding};
 use super::program::File;
 use super::Checker;
 use crate::parser::Span;
@@ -63,7 +63,7 @@ impl Checker {
         let message = "the checker gave up here, which is a bug in nvl; it did not check this file".to_string();
         let (path, span) = (file.path.clone(), self.work.at.get());
         let text = self.text(&path);
-        resume_unwind(Box::new(GivenUp { text, finding: Finding { path, span, code: "gave-up", message, fix: None } }));
+        resume_unwind(Box::new(GivenUp { text, finding: Finding { path, span, code: Code::GaveUp, message, fix: None } }));
     }
 
     /// What to report about a file that an earlier check gave up, while its text is the same.

@@ -1,4 +1,4 @@
-use crate::{Finding, check, expects, project};
+use crate::{Code, Finding, check, expects, project};
 
 #[test]
 fn obeys_diagnostic_comments_and_cast() {
@@ -26,7 +26,7 @@ fn takes_only_what_neovim_ships_for_a_part_of_vim() {
         ("vim/demo/lua/demo/init.lua", "function vim.no_such_thing() end\n"),
         ("vim/demo/lua/demo/use.lua", "vim.no_such_thing()\n"),
     ]);
-    let codes: Vec<&str> = check(&folder.0.join("vim/demo")).iter().map(|finding| finding.code).collect();
+    let codes: Vec<&str> = check(&folder.0.join("vim/demo")).iter().map(|finding| finding.code.name()).collect();
     assert_eq!(codes, ["inject-field", "undefined-field"]);
 }
 
@@ -37,7 +37,7 @@ fn reports_a_file_that_does_not_parse_and_checks_the_rest() {
         ("lua/demo/whole.lua", "return 'a' + 1\n"),
     ]);
     let found = check(&folder.0);
-    let codes: Vec<(&str, &str)> = found.iter().map(|finding| (&*finding.path, finding.code)).collect();
+    let codes: Vec<(&str, &str)> = found.iter().map(|finding| (&*finding.path, finding.code.name())).collect();
     assert_eq!(codes, [("lua/demo/broken.lua", "syntax"), ("lua/demo/whole.lua", "operand-type-mismatch")]);
 }
 
@@ -51,7 +51,7 @@ fn modules_may_not_load_each_other() {
         ("lua/demo/me.lua", "return require 'demo.me'\n"),
     ]);
     let found = check(&folder.0);
-    let cycles = found.iter().filter(|finding| finding.code == "require-cycle");
+    let cycles = found.iter().filter(|finding| finding.code == Code::RequireCycle);
     let show = |found: &Finding| format!("{}:{} {}", found.path, found.span.line, found.message);
     let shown: Vec<String> = cycles.map(show).collect();
     assert_eq!(
@@ -73,7 +73,7 @@ fn a_function_may_require_the_module_that_loads_its_own() {
         ("lua/demo/c.lua", "local ok, d = pcall(require, 'demo.d')\nreturn { ok and d }\n"),
         ("lua/demo/d.lua", "local c = require 'demo.c'\nreturn { c }\n"),
     ]);
-    assert!(!check(&folder.0).iter().any(|finding| finding.code == "require-cycle"));
+    assert!(!check(&folder.0).iter().any(|finding| finding.code == Code::RequireCycle));
 }
 
 #[test]
@@ -97,8 +97,45 @@ return function(known, given, x)
 end
 ";
     let folder = project(&[("lua/a.lua", a), ("lua/x.lua", x)]);
-    let errors: Vec<Finding> = check(&folder.0).into_iter().filter(|finding| finding.code != "unused-function").collect();
+    let errors: Vec<Finding> = check(&folder.0).into_iter().filter(|finding| finding.code != Code::UnusedFunction).collect();
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn finds_the_same_in_a_class_that_a_comparison_reads_first() {
+    let class = "\
+--- @class demo.Box
+local Box = {}
+Box.__index = Box
+
+--- @param t { n: number|string }
+--- @return number|string
+--- @overload fun(t: { n: integer }): integer
+local function pick(t) return t.n end
+
+function Box:get()
+  local t = { n = 1 } --- @type { n: integer }
+  return pick(t)
+end
+
+return Box
+";
+    let user = "\
+--- @param t { box: { get: function } }
+local function takes(t) return t.box.get end
+
+--- @param box demo.Box
+return function(box)
+  local held = { box = box }
+  takes(held)
+  return box:get() + 1
+end
+";
+    for path in ["lua/demo/a_class.lua", "lua/demo/z_class.lua"] {
+        let folder = project(&[(path, class), ("lua/demo/user.lua", user)]);
+        let found = check(&folder.0);
+        assert!(found.is_empty(), "with the class in {path}: {found:#?}");
+    }
 }
 
 #[test]

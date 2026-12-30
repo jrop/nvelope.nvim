@@ -141,17 +141,6 @@ pub fn ref_kind(url: &str, name: &str) -> Result<RefKind> {
     Ok(RefKind::Branch)
 }
 
-/// Makes the working directory a git repository, unless git is missing or the
-/// directory already belongs to a work tree. A project inside another repository (a
-/// monorepo, or a dotfiles checkout) is that repository's to track.
-pub fn init_repository() -> Result<()> {
-    let Ok(output) = git(&["rev-parse", "--is-inside-work-tree"]) else { return Ok(()) };
-    if !output.status.success() {
-        run(&["init", "-q"], "cannot create a git repository")?;
-    }
-    Ok(())
-}
-
 /// Checks out `reference` of `url` into `dir`, and returns the commit. A tag or branch
 /// is fetched by its full name at depth 1, because `clone --branch` picks the branch
 /// when a tag shares its name. A rev may be any commit, so it needs the full history.

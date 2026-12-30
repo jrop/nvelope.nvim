@@ -150,7 +150,7 @@ impl Checker {
             return Some("another tool writes that file");
         }
         let script = path.strip_suffix(".lua").map(|module| format!("{module}.build.lua"));
-        script.filter(|script| self.own().paths.contains(script)).map(|_| "`nvl build` writes that file")
+        script.filter(|script| self.own().has(script)).map(|_| "`nvl build` writes that file")
     }
 
     /// Whether a person writes the file at a path below the root.

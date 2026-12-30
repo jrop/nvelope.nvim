@@ -1,13 +1,13 @@
 //! Calls: which signature fits, what a call gives, and what it may change.
-use super::{Call, Calls, Coroutine, Effects, Fit};
-use crate::check::Checker;
-use crate::check::lua_format::{self, Value};
+use super::{Call, Coroutine, Fit, Summary};
+use crate::check::{Checker, Code};
+use crate::check::lua_format::{self, Conversion};
 use crate::check::lua_pattern::{self, Capture};
-use crate::check::place::{Place, Step};
+use crate::check::place::Place;
 use crate::check::program::File;
 use crate::check::relate::Subst;
-use crate::check::state::{Change, Dead, State};
-use crate::check::types::{BodyKey, ClassDecl, Function, Kind as TypeKind, Pack, Type};
+use crate::check::state::{Change, Dead, Effects, State};
+use crate::check::types::{BodyKey, ClassDecl, Closure, Function, Intrinsic, Kind as TypeKind, Pack, Param, Type};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, Next, NodeId, Op, Tree, Visit};
 use std::cell::{Cell, RefCell};
@@ -45,6 +45,8 @@ pub(super) struct Site {
     pub callee: NodeId,
     /// Whether the first argument is the object of a method call.
     pub is_method: bool,
+    /// Whether the call has one combination of types for its arguments.
+    pub is_only: bool,
 }
 
 pub(super) fn is_function(tree: &Tree, node: NodeId) -> bool {
@@ -64,15 +66,16 @@ fn waits(tree: &Tree, node: NodeId) -> bool {
 
 /// What a call runs
 impl Checker {
-    /// What the body of a function calls, or None when nothing can run it now.
-    pub(super) fn calls_of(&self, t: &Type) -> Option<Rc<Calls>> {
-        let (body, is_running, waits) = {
+    /// What the body of a function does, or None when nothing can run it now.
+    pub(super) fn summary_of(&self, t: &Type) -> Option<Rc<Summary>> {
+        let (body, is_running) = {
             let function = t.function()?;
-            (function.body.clone()?, function.is_running.get(), function.waits)
+            let closure = function.closure.as_ref()?;
+            (closure.body.clone(), closure.is_running.get())
         };
-        let known = || body.file.learned.runs.borrow().calls.get(&body.node);
-        if known().is_none() && !is_running && self.flow.nesting.get() < 20 {
-            self.run_body(t, !waits);
+        let known = || body.file.learned.runs.borrow().bodies.get(&body.node);
+        if known().is_none() && !is_running && self.flow().nesting.get() < 20 {
+            self.run_body(t);
         }
         known()
     }
@@ -84,7 +87,7 @@ impl Checker {
             return true;
         }
         let Some(body) = t.body().filter(|body| body.file.is_own) else { return false };
-        self.calls_of(t);
+        self.summary_of(t);
         self.body_suspends(&body.file, body.node, seen)
     }
 
@@ -92,60 +95,50 @@ impl Checker {
         if !seen.insert((file.id, body)) {
             return false;
         }
-        let Some(calls) = file.learned.runs.borrow().calls.get(&body) else { return false };
-        let list = calls.list.borrow().clone();
-        list.iter().any(|call| self.call_suspends(call, seen))
+        let Some(summary) = file.learned.runs.borrow().bodies.get(&body) else { return false };
+        let calls = summary.calls.borrow().clone();
+        calls.iter().any(|call| self.call_suspends(call, seen))
     }
 
     /// A callback suspends its caller only when the function that gets it calls it before it
     /// returns.
     fn call_suspends(&self, call: &Call, seen: &mut HashSet<BodyKey>) -> bool {
         let Some((callback, index)) = &call.callback else { return self.suspends(&call.callee, seen) };
-        let calls = self.calls_of(&call.callee);
-        calls.is_some_and(|calls| calls.params.borrow().contains(&(*index as isize))) && self.suspends(callback, seen)
-    }
-
-    /// Whether any of the current body's calls after the first `skipped` suspends the
-    /// coroutine.
-    pub(super) fn any_suspends(&self, skipped: usize) -> bool {
-        let list = self.frame().calls.list.borrow()[skipped..].to_vec();
-        list.iter().any(|call| self.call_suspends(call, &mut HashSet::new()))
+        let is_called = |summary: Rc<Summary>| summary.params.borrow().contains(&(*index as isize));
+        self.summary_of(&call.callee).is_some_and(is_called) && self.suspends(callback, seen)
     }
 
     /// Adds what calling `t` passes to `coroutine.yield` to `out`.
     fn add_yields(&self, t: &Type, seen: &mut HashSet<BodyKey>, out: &mut Vec<Pack>) {
-        if t.operation().as_deref() == Some("coroutine.yield") {
+        if t.intrinsic() == Some(Intrinsic::CoroutineYield) {
             return;
         }
         let Some(body) = t.body().filter(|body| body.file.is_own) else {
             if t.function().is_some_and(|function| function.is_async) {
-                out.push(Pack::open(self.unknown()));
+                out.push(Pack::repeating(self.unknown()));
             }
             return;
         };
         if !seen.insert(body.key()) {
             return;
         }
-        let Some(calls) = self.calls_of(t) else { return };
-        out.extend(calls.yields.borrow().iter().cloned());
-        let list = calls.list.borrow().clone();
-        for call in &list {
-            if self.call_suspends(call, &mut HashSet::new()) {
-                self.add_yields(call.callback.as_ref().map_or(&call.callee, |(callback, _)| callback), seen, out);
-            }
+        let Some(summary) = self.summary_of(t) else { return };
+        out.extend(summary.yields.borrow().iter().cloned());
+        let calls = summary.calls.borrow().clone();
+        for call in calls.iter().filter(|call| self.call_suspends(call, &mut HashSet::new())) {
+            self.add_yields(call.function(), seen, out);
         }
     }
 
-    /// Adds what calling `t` may change to `out`.
+    /// Adds what calling `t` may do to tables to `out`.
     pub(super) fn effects_of(&self, t: &Type, seen: &mut HashSet<BodyKey>, out: &mut Effects) {
-        let Some((facts, is_library, body, is_running, waits)) = t.function().map(|function| {
-            let body = function.body.clone();
-            (function.facts.clone(), function.is_library, body, function.is_running.get(), function.waits)
+        let Some((behavior, is_library, body)) = t.function().map(|function| {
+            (function.behavior.clone(), function.is_library, function.body().cloned())
         }) else {
             out.unknown = true;
             return;
         };
-        out.unknown |= facts.is_some_and(|facts| facts.runs_code);
+        out.unknown |= behavior.is_some_and(|behavior| behavior.runs_code);
         if is_library || body.as_ref().is_some_and(|body| !body.file.is_own) {
             return;
         }
@@ -156,78 +149,51 @@ impl Checker {
         if !seen.insert(body.key()) {
             return;
         }
-        let known = || body.file.learned.runs.borrow().effects.get(&body.node);
-        if known().is_none() && !is_running && self.flow.nesting.get() < 20 {
-            self.run_body(t, !waits);
-        }
-        let Some(effects) = known() else { return };
-        let effects = effects.borrow().clone();
-        out.unknown |= effects.unknown;
-        out.shrinks |= effects.shrinks;
-        for (step, t) in &effects.fields {
-            self.add_written(out, step, t);
-        }
-        for (table, t) in &effects.tables {
-            self.add_written_in(out, *table, t);
-        }
-        for callee in &effects.calls {
+        let Some(summary) = self.summary_of(t) else { return };
+        let effects = summary.effects.borrow().clone();
+        self.add_effects(out, &effects);
+        let calls = summary.calls.borrow().clone();
+        for call in &calls {
             if out.unknown {
                 break;
             }
-            self.effects_of(callee, seen, out);
+            self.effects_of(call.function(), seen, out);
         }
     }
 
-    pub(super) fn add_written(&self, effects: &mut Effects, step: &Step, t: &Type) {
-        let written = effects.fields.get(step).map_or_else(|| t.clone(), |known| self.either(known, t));
-        effects.fields.insert(step.clone(), written);
+    pub(super) fn add_effects(&self, out: &mut Effects, more: &Effects) {
+        self.add_values(&mut out.fields, &more.fields);
+        self.add_values(&mut out.tables, &more.tables);
+        out.unknown |= more.unknown;
+        out.shrinks |= more.shrinks;
     }
 
-    pub(super) fn add_written_in(&self, effects: &mut Effects, table: Place, t: &Type) {
-        let written = effects.tables.get(&table).map_or_else(|| t.clone(), |known| self.either(known, t));
-        effects.tables.insert(table, written);
+    fn add_values<K: Clone + Ord>(&self, out: &mut BTreeMap<K, Type>, more: &BTreeMap<K, Type>) {
+        for (key, t) in more {
+            let both = out.get(key).map_or_else(|| t.clone(), |known| self.either(known, t));
+            out.insert(key.clone(), both);
+        }
     }
 
     /// Forgets what a call may have changed. Without a callee, nothing describes the code that
-    /// runs.
-    pub(super) fn after_call(&self, callee: Option<&Type>, arguments: &[Argument]) {
+    /// runs. `is_proven` says whether the call proved something that its own changes can end.
+    pub(super) fn after_call(&self, callee: Option<&Type>, arguments: &[Argument], is_proven: bool) {
         let (file, frame) = (self.current(), self.frame());
-        let before = frame.calls.list.borrow().len();
-        let mut callees = vec![callee.cloned().unwrap_or_else(|| self.any())];
-        let mut calls = Vec::new();
-        calls.extend(callee.map(|callee| Call { callee: callee.clone(), callback: None }));
+        let callee = callee.cloned().unwrap_or_else(|| self.any());
         let types = self.types_of(arguments);
         // The code of a call, such as `extend(Child, Parent)`, can give the table of a class more.
         let writes = |function: &Function| {
-            !function.is_library || function.facts.as_ref().is_some_and(|facts| !facts.writes.is_empty())
+            !function.is_library || function.behavior.as_ref().is_some_and(|behavior| !behavior.writes.is_empty())
         };
-        if callee.is_none_or(|callee| callee.function().is_none_or(|function| writes(&function))) {
+        if callee.function().is_none_or(|function| writes(&function)) {
             for class in arguments.iter().filter_map(|argument| self.class_table(argument.node)) {
                 self.find_next_in(&class, Some(self.any()));
             }
         }
-        for (i, t) in types.iter().enumerate().filter(|(_, t)| t.body().is_some()) {
-            callees.push(t.clone());
-            calls.extend(callee.map(|callee| Call { callee: callee.clone(), callback: Some((t.clone(), i)) }));
-        }
-        frame.calls.list.borrow_mut().extend(calls);
-        {
-            let effects = frame.effects.clone();
-            let mut effects = effects.borrow_mut();
-            for callee in &callees {
-                match callee.function() {
-                    Some(function) if function.is_library => {
-                        if function.facts.as_ref().is_some_and(|facts| facts.runs_code) {
-                            effects.calls.insert(callee.clone());
-                        }
-                    }
-                    Some(function) if function.body.is_some() => {
-                        effects.calls.insert(callee.clone());
-                    }
-                    _ => effects.unknown = true,
-                }
-            }
-        }
+        let mut calls = vec![Call { callee: callee.clone(), callback: None }];
+        let callbacks = types.iter().enumerate().filter(|(_, t)| t.body().is_some());
+        calls.extend(callbacks.map(|(i, t)| Call { callee: callee.clone(), callback: Some((t.clone(), i)) }));
+        frame.summary.calls.borrow_mut().extend(calls.iter().cloned());
         let captured: Vec<(BindingId, Place)> = {
             let closure_writes = &file.source.usage.closure_writes;
             let visible = frame.visible.borrow();
@@ -236,27 +202,28 @@ impl Checker {
         };
         let has_fields = {
             let (state, places) = (frame.state.borrow(), self.places.borrow());
-            let mut known = state.changes().take_while(|change| !matches!(change, Change::AllWritten));
+            let forgets_all = |change: &&Change| matches!(change, Change::Did(effects) if effects.unknown);
+            let mut known = state.changes().take_while(|change| !forgets_all(change));
             known.any(|change| matches!(change, Change::Holds(place, _) if places.step(*place).is_some()))
         };
         let is_open = |t: &Type| self.members(t).iter().any(|member| member.open_shape().is_some());
         let open = arguments.iter().zip(&types).filter(|(_, t)| is_open(t));
         let open: Vec<Place> = open.filter_map(|(argument, _)| self.place(argument.node)).collect();
-        if !has_fields && captured.is_empty() && open.is_empty() {
+        if !is_proven && !has_fields && captured.is_empty() && open.is_empty() {
             return;
         }
         let (mut total, mut seen) = (Effects::default(), HashSet::new());
-        for callee in &callees {
-            self.effects_of(callee, &mut seen, &mut total);
+        for call in &calls {
+            self.effects_of(call.function(), &mut seen, &mut total);
         }
+        total.unknown |= calls.iter().any(|call| self.call_suspends(call, &mut HashSet::new()));
+        let is_unknown = total.unknown;
         // Any table that it gets can be the one that it writes with a computed key.
-        for t in total.tables.values() {
-            open.iter().for_each(|table| self.add_change(Change::WrittenIn(*table, t.clone())));
+        if !total.tables.is_empty() {
+            let any_table = self.union(total.tables.values().cloned().collect());
+            self.add_values(&mut total.tables, &open.into_iter().map(|table| (table, any_table.clone())).collect());
         }
-        total.unknown = total.unknown || self.any_suspends(before);
-        if has_fields {
-            self.forget_effects(&total);
-        }
+        self.add_change(Change::Did(Rc::new(total)));
         let writes = |binding: &BindingId| {
             let writes_in = &file.source.usage.writes_in;
             seen.iter().any(|(id, body)| {
@@ -264,23 +231,9 @@ impl Checker {
             })
         };
         for (binding, place) in captured {
-            if total.unknown || writes(&binding) {
+            if is_unknown || writes(&binding) {
                 self.give_place(place, self.binding_type(binding));
             }
-        }
-    }
-
-    pub(super) fn forget_effects(&self, effects: &Effects) {
-        if effects.unknown {
-            self.add_change(Change::AllWritten);
-        } else if !effects.fields.is_empty() {
-            self.add_change(Change::Written(Rc::new(effects.fields.clone())));
-        }
-        if !effects.unknown {
-            effects.tables.iter().for_each(|(table, t)| self.add_change(Change::WrittenIn(*table, t.clone())));
-        }
-        if effects.shrinks {
-            self.add_change(Change::Removed);
         }
     }
 }
@@ -334,7 +287,7 @@ impl Checker {
         let file = self.current();
         let gives_away = |call: &NodeId| {
             let Kind::Call { left, .. } = file.tree().kind(*call) else { return true };
-            !matches!(self.operation_of(*left).as_deref(), Some("coroutine.resume" | "coroutine.status"))
+            !matches!(self.intrinsic_of(*left), Some(Intrinsic::CoroutineResume | Intrinsic::CoroutineStatus))
         };
         file.source.usage.given_to.get(&binding).into_iter().flatten().any(gives_away)
             || file.source.usage.escapes.contains(&binding)
@@ -406,9 +359,6 @@ impl Checker {
         let basic = self.basic();
         (0..function.params.len()).all(|i| {
             let mut want = self.subst(&self.taken_type(function, i), vars);
-            if want.is_template() {
-                want = basic.string.clone();
-            }
             let Some(argument) = list.get(i) else {
                 return arguments.rest.is_some() || self.has_nil(&want) || want.is_any();
             };
@@ -495,12 +445,12 @@ impl Checker {
         object != var && (self.is_only_key(object, var) || !self.mentions(object, var))
     }
 
-    /// A literal argument stands for its base type in a list or table that the call returns,
-    /// because later code may put other values there.
+    /// A literal argument stands for its base type in a list, a table, or a function that the
+    /// call returns, because later code may give those other values.
     fn settle(&self, var: &Type, t: Type, function: &Function) -> Type {
         let holds = |ret: &Type| {
             let ret = &self.filter(ret, |member| !self.is_only_key(member, var));
-            ret != var && self.non_nil(ret) != *var && !ret.is_fn() && self.mentions(ret, var)
+            ret != var && self.non_nil(ret) != *var && self.mentions(ret, var)
         };
         let mut rets = function.rets.iter().flat_map(|rets| rets.iter()).flat_map(|pack| &pack.items);
         let is_number = var.bound().is_some_and(|bound| bound.is_number());
@@ -508,7 +458,7 @@ impl Checker {
     }
 
     fn start_call(&self) -> Start {
-        Start { vars: self.unsolved_count(), fits: self.flow.unsolved_fits.borrow().len() }
+        Start { vars: self.unsolved_count(), fits: self.flow().unsolved_fits.borrow().len() }
     }
 
     /// What each type parameter of a call stands for. `vars` holds the ones that it solves, and
@@ -520,7 +470,8 @@ impl Checker {
             }
         }
         let mut solved = self.solve(start.vars);
-        let only_reads = function.is_library && function.facts.as_ref().is_none_or(|facts| facts.writes.is_empty());
+        let writes = function.behavior.as_ref().is_some_and(|behavior| !behavior.writes.is_empty());
+        let only_reads = function.is_library && !writes;
         for var in &function.tparams {
             let own = &vars[var];
             let bound = var.bound().map(|bound| self.subst(&self.subst(&bound, vars), &solved));
@@ -536,26 +487,35 @@ impl Checker {
             };
             solved.insert(own.clone(), t);
         }
-        let waiting = self.flow.unsolved_fits.borrow_mut().split_off(start.fits);
+        let waiting = self.flow().unsolved_fits.borrow_mut().split_off(start.fits);
         for Fit { node, got, want, code } in waiting {
             self.fit(node, &self.subst(&got, &solved), &self.subst(&want, &solved), code, None);
         }
         solved
     }
 
-    fn learn_argument(&self, want: &Type, t: &Type) {
+    fn constrain_argument(&self, want: &Type, t: &Type) {
         let TypeKind::Template(inner) = &want.kind else {
             self.constrain(t, want);
             return;
         };
-        let class = t.string_literal().and_then(|name| self.declared(&String::from_utf8_lossy(name), Vec::new()));
-        if let Some(class) = class {
-            self.constrain(&class, inner);
+        if let TypeKind::Template(named) = &t.kind {
+            self.constrain(named, inner);
+        }
+        if let Some(Ok(named)) = t.string_literal().map(|text| self.type_in_string(text)) {
+            self.constrain(&named, inner);
         }
     }
 
-    /// Checks the arguments of a call against a signature, and gives what the call returns.
-    fn apply(&self, node: NodeId, callee: &Type, arguments: &mut [Argument], want: Option<&Type>) -> Rc<Vec<Pack>> {
+    /// Checks the arguments of a call against a signature. Gives what the call returns, and what
+    /// its type parameters stand for.
+    fn apply(
+        &self,
+        node: NodeId,
+        callee: &Type,
+        arguments: &mut [Argument],
+        want: Option<&Type>,
+    ) -> (Rc<Vec<Pack>>, Subst) {
         let file = self.current();
         let tree = file.tree();
         let function = callee.function().expect("only a function is called").clone();
@@ -574,7 +534,7 @@ impl Checker {
             (0..arguments.len()).map(|i| wanted(i).map(|want| self.subst(&want, &vars))).collect();
         for (argument, want) in arguments.iter().zip(&wants).filter(|_| !vars.is_empty()) {
             if let (Some(t), Some(want)) = (&argument.ty, want) {
-                self.learn_argument(want, t);
+                self.constrain_argument(want, t);
             }
         }
         // The other arguments say what a function's parameters are, as in
@@ -582,7 +542,7 @@ impl Checker {
         let read = |arguments: &mut [Argument], i: usize| {
             let t = self.expr(arguments[i].node, wants[i].as_ref());
             if let Some(want) = wants[i].as_ref().filter(|_| !vars.is_empty()) {
-                self.learn_argument(want, &t);
+                self.constrain_argument(want, &t);
             }
             arguments[i].ty = Some(t);
         };
@@ -600,7 +560,7 @@ impl Checker {
         }
         told.into_iter().for_each(|i| read(arguments, i));
         if let Some(outer) = outer {
-            self.fit(node, &self.pack(Pack::of(others(arguments))), outer, "param-type-mismatch", None);
+            self.fit(node, &self.pack(Pack::of(others(arguments))), outer, Code::ParamTypeMismatch, None);
         }
         let map = self.solve_call(start, &vars, &function, want);
         for argument in arguments.iter_mut() {
@@ -612,34 +572,42 @@ impl Checker {
             }
             if count + extra.items.len() > arguments.len() {
                 let want = self.pack(extra.clone());
-                self.fit(node, &self.pack(Pack::of(others(arguments))), &want, "param-type-mismatch", None);
+                self.fit(node, &self.pack(Pack::of(others(arguments))), &want, Code::ParamTypeMismatch, None);
             }
         }
-        let operation = function.facts.as_ref().and_then(|facts| facts.operation.as_deref());
+        let intrinsic = function.behavior.as_ref().and_then(|behavior| behavior.intrinsic);
         for (i, argument) in arguments.iter().enumerate() {
-            let Some(want) = wants[i].as_ref().filter(|want| !want.is_template()) else { continue };
+            let Some(want) = wants[i].as_ref() else { continue };
             let want = self.subst(want, &map);
             let got = argument.ty.clone().unwrap_or_else(|| self.any());
-            self.fit(argument.node, &got, &want, "param-type-mismatch", Some((callee, i)));
+            if want.is_template()
+                && let Some(Err(message)) = got.string_literal().map(|text| self.type_in_string(text))
+            {
+                self.report(argument.node, Code::UndefinedType, || message);
+            }
+            self.fit(argument.node, &got, &want, Code::ParamTypeMismatch, Some((callee, i)));
         }
         let rets = self.returns(callee);
         if vars.is_empty() {
-            return rets;
+            return (rets, Subst::default());
         }
-        let mut map: Subst = vars.iter().map(|(var, own)| (var.clone(), map[own].clone())).collect();
+        let solved: Subst = vars.iter().map(|(var, own)| (var.clone(), map[own].clone())).collect();
+        let mut map = solved.clone();
         if !self.takes_keys(callee, &map) {
-            self.report(node, "param-type-mismatch", || {
+            self.report(node, Code::ParamTypeMismatch, || {
                 "the function writes a value that does not fit each field that the key can name".into()
             });
         }
         // What these return is a new table, so it is no longer read-only. Only a deep copy has
         // new tables inside it too.
-        match operation {
-            Some("deep_copy") => map.values_mut().for_each(|t| *t = self.writable(t)),
-            Some("shallow_copy" | "merge" | "deep_merge") => map.values_mut().for_each(|t| *t = self.shallow_copy(t)),
+        match intrinsic {
+            Some(Intrinsic::DeepCopy) => map.values_mut().for_each(|t| *t = self.writable(t)),
+            Some(Intrinsic::ShallowCopy | Intrinsic::Merge | Intrinsic::DeepMerge) => {
+                map.values_mut().for_each(|t| *t = self.shallow_copy(t));
+            }
             _ => {}
         }
-        Rc::new(rets.iter().map(|pack| self.subst_pack(pack, &map)).collect())
+        (Rc::new(rets.iter().map(|pack| self.subst_pack(pack, &map)).collect()), solved)
     }
 
     /// Checks the constructor in `setmetatable(table, class)`, and gives the type of the object
@@ -665,7 +633,7 @@ impl Checker {
     /// What the place of a value takes, as far as its type is known. A table says itself what
     /// the type parameters in it are, so they stay as they are there.
     pub(super) fn wanted_at(&self, node: NodeId, want: &Type) -> Option<Type> {
-        if !self.is_open(want) {
+        if !self.has_unsolved(want) {
             return Some(want.clone());
         }
         let file = self.current();
@@ -682,21 +650,18 @@ impl Checker {
             return Some(want.clone());
         }
         let want = self.so_far(want);
-        let is_kept = is_function(tree, node) || !if is_table { is_whole(&want) } else { self.is_open(&want) };
+        let is_kept = is_function(tree, node) || !if is_table { is_whole(&want) } else { self.has_unsolved(&want) };
         is_kept.then_some(want)
     }
 
     /// Reads the body of a function, for what it says about the type parameters that the calls
     /// around it have still to solve.
     pub(super) fn learn_from_body(&self, t: &Type) {
-        let waits = t.function().and_then(|function| {
-            let can_run = function.body.is_some() && function.ran.is_none() && !function.is_running.get();
-            can_run.then_some(function.waits)
+        let can_run = t.function().is_some_and(|function| {
+            function.closure.as_ref().is_some_and(|closure| closure.ran.is_none() && !closure.is_running.get())
         });
-        if let Some(waits) = waits {
-            let was_learning = self.flow.is_learning.replace(true);
-            self.run_body(t, !waits);
-            self.flow.is_learning.set(was_learning);
+        if can_run {
+            self.run_body(t);
         }
     }
 
@@ -705,10 +670,12 @@ impl Checker {
         let method = usize::from(site.is_method);
         if given > count && function.vararg.is_none() {
             // A field declared as `fun()` may still be called with `:`.
-            let is_only_self = site.is_method && !function.is_method && given == count + 1;
-            if function.contextual.is_none() && !is_only_self && count < arguments.certain + method {
+            let is_only_self = site.is_method && !function.is_method() && given == count + 1;
+            let contextual = function.closure.as_ref().and_then(|closure| closure.contextual.as_ref());
+            let has_context = contextual.is_some_and(|wanted| !wanted.is_any());
+            if !has_context && !is_only_self && count < arguments.certain + method {
                 let extra = arguments.list[count].node;
-                self.report(extra, "redundant-parameter", || {
+                self.report(extra, Code::RedundantParameter, || {
                     format!("expected {} arguments but found {}", count as isize - method as isize, given - method)
                 });
             }
@@ -724,7 +691,7 @@ impl Checker {
         let missing = function.params.iter().skip(given);
         let missing = missing.filter(|param| !param.optional).find(|param| param.ty.as_ref().is_some_and(is_needed));
         if let Some(param) = missing {
-            self.report(site.node, "missing-parameter", || format!("missing the argument `{}`", param.name));
+            self.report(site.node, Code::MissingParameter, || format!("missing the argument `{}`", param.name));
         }
     }
 }
@@ -745,10 +712,8 @@ impl Checker {
         let tree = file.tree();
         let Kind::Call { left, op, arguments: list, .. } = tree.kind(node) else { unreachable!("the node is a call") };
         let callee_node = *left;
-        let operation = self.operation_of(callee_node);
-        if let Some(operation) = operation {
-            let result = self.special_call(&operation, node, &list.items, want);
-            file.learned.operations.borrow_mut().insert(node, operation);
+        if let Some(intrinsic) = self.intrinsic_of(callee_node) {
+            let result = self.special_call(intrinsic, node, &list.items, want);
             if let Some(result) = result {
                 self.expr(callee_node, None); // Hover shows the function too.
                 return result;
@@ -780,16 +745,18 @@ impl Checker {
         }
         if self.comes_from_any(node) {
             for argument in &list.items {
-                if let Kind::Function { body, .. } = tree.kind(tree.strip(*argument)) {
-                    file.learned.covered.borrow_mut().insert(*body);
+                if let Some(body) = tree.function_body(tree.strip(*argument)) {
+                    file.learned.covered.borrow_mut().insert(body);
                 }
             }
         }
         let mut arguments = self.arguments(&list.items);
-        let site = Site { node, callee: callee_node, is_method: receiver.is_some() };
+        let is_method = receiver.is_some();
         arguments.list.splice(0..0, receiver);
+        let combinations = self.combinations(&callee, arguments);
+        let site = Site { node, callee: callee_node, is_method, is_only: combinations.len() == 1 };
         let mut results = Vec::new();
-        for given in self.combinations(&callee, arguments) {
+        for given in combinations {
             results.extend(self.invoke(site, &callee, given, want));
         }
         results
@@ -835,7 +802,7 @@ impl Checker {
         let frame = self.frame();
         let param = self.place(site.callee).and_then(|place| frame.params.borrow().get(&place).copied());
         if let Some(index) = param {
-            frame.calls.params.borrow_mut().insert(index);
+            frame.summary.params.borrow_mut().insert(index);
         }
         let mut arguments = arguments;
         let options = self.members(callee);
@@ -847,77 +814,84 @@ impl Checker {
                     || self.finds(option, &Key::String("__call".into()))
             };
             let Some(base) = self.call_of(option).filter(|_| option.class().is_none_or(defines_call)) else {
-                let is_open = matches!(
+                let may_be_called = matches!(
                     option.kind,
                     TypeKind::Any | TypeKind::Function | TypeKind::Never | TypeKind::Table
                 );
-                if !is_open {
-                    self.report(site.callee, "call-non-callable", || {
+                if !may_be_called {
+                    self.report(site.callee, Code::CallNonCallable, || {
                         format!("cannot call a value of type `{}`", self.show(option))
                     });
                 }
                 for argument in arguments.list.iter_mut().filter(|argument| argument.ty.is_none()) {
                     argument.ty = Some(self.expr(argument.node, Some(&self.any())));
                 }
-                results.push(Pack::open(self.any()));
-                self.after_call(None, &arguments.list);
+                results.push(Pack::repeating(self.any()));
+                self.after_call(None, &arguments.list, false);
                 continue;
             };
             let chosen = self.choose(&base, &arguments);
             if chosen != base {
-                let (is_library, facts) = {
+                let (is_library, behavior) = {
                     let base = base.function().expect("only a function is called");
-                    (base.is_library, base.facts.clone())
+                    (base.is_library, base.behavior.clone())
                 };
                 let mut chosen = chosen.function_mut().expect("an overload is a function");
-                (chosen.is_library, chosen.facts) = (is_library, facts);
+                (chosen.is_library, chosen.behavior) = (is_library, behavior);
             }
             let function = chosen.function().expect("only a function is called").clone();
-            if function.name_of.is_some() && self.trial().is_none() {
-                self.pass(&function, &arguments);
+            if let Some(closure) = function.closure.as_ref().filter(|closure| closure.name_of.is_some())
+                && self.trial().is_none()
+            {
+                self.pass(&function.params, closure, &arguments);
             }
             self.check_count(site, &function, &arguments);
-            let facts = function.facts.clone().unwrap_or_default();
-            self.check_shared_name(facts.shares_name, &arguments.list);
+            let behavior = function.behavior.clone().unwrap_or_default();
+            self.check_shared_name(behavior.shares_name, &arguments.list);
             let mut given = arguments.list.clone();
             if let Some(rest) = arguments.rest.as_ref().filter(|rest| !rest.is_any()) {
                 // In `f(...)`, each other parameter gets a value or nil.
                 let other = Argument { node: site.node, ty: Some(self.optional(rest)) };
                 given.resize(given.len().max(function.params.len()), other);
             }
-            let found = self.apply(site.node, &chosen, &mut given, want);
+            let (found, solved) = self.apply(site.node, &chosen, &mut given, want);
             self.check_runs_after(site.node, &chosen, &given);
-            self.check_dumped(&chosen, facts.operation.as_deref(), &given);
+            self.check_dumped(&chosen, behavior.intrinsic, &given);
             given.truncate(arguments.list.len());
             let types = self.types_of(&given);
-            let merged = match facts.operation.as_deref().filter(|_| arguments.rest.is_none()) {
-                Some("merge") => self.merged(site.node, &types, false),
-                Some("deep_merge") => self.merged(site.node, &types, true),
+            let merged = match behavior.intrinsic.filter(|_| arguments.rest.is_none()) {
+                Some(Intrinsic::Merge) => self.merged(site.node, &types, false),
+                Some(Intrinsic::DeepMerge) => self.merged(site.node, &types, true),
                 _ => None,
             };
             let merged = merged.map(|table| vec![Pack::of(vec![table])]);
-            match merged.or_else(|| self.matched(facts.operation.as_deref(), &function, &given, &types)) {
+            match merged.or_else(|| self.matched(behavior.intrinsic, &function, &given, &types)) {
                 Some(matched) => results.extend(matched),
                 None => results.extend(found.iter().cloned()),
             }
+            let is_known = options.len() == 1 && site.is_only;
+            let proven = if is_known { self.proves(&chosen, &solved, &given) } else { None };
+            let before = self.copy_state();
             // An overload says only the types. The definition's body says the rest.
-            self.after_call(Some(if base.body().is_some() { &base } else { &chosen }), &given);
-            self.write_argument(&function, &facts, &given);
-            if let (Some("sort"), [list]) = (facts.operation.as_deref(), &given[..])
+            let ran = if base.body().is_some() { &base } else { &chosen };
+            self.after_call(Some(ran), &given, proven.is_some());
+            self.keep_proof(site.node, &before, proven);
+            self.write_argument(&function, &behavior, &given);
+            if let (Some(Intrinsic::Sort), [list]) = (behavior.intrinsic, &given[..])
                 && let Some(item) = self.item_type(&self.type_of(list))
             {
                 self.check_order(list.node, list.node, &item, &item);
             }
-            if let (Some("validate"), [_, value, kind, others @ ..]) = (facts.operation.as_deref(), &given[..]) {
+            if let (Some(Intrinsic::Validate), [_, value, kind, others @ ..]) = (behavior.intrinsic, &given[..]) {
                 self.check_validated(value, kind, others.first());
             }
-            if facts.operation.as_deref() == Some("string.format") {
+            if behavior.intrinsic == Some(Intrinsic::StringFormat) {
                 let certain = arguments.certain + usize::from(site.is_method);
                 self.check_format(site.node, &given, arguments.rest.is_some(), certain);
             }
         }
         if results.is_empty() {
-            return vec![Pack::open(self.any())];
+            return vec![Pack::repeating(self.any())];
         }
         let never_returns = |pack: &Pack| pack.items.first().is_some_and(Type::is_never);
         if options.len() == 1 && results.iter().all(never_returns) {
@@ -927,16 +901,16 @@ impl Checker {
     }
 
     /// Records what a call gives the untyped parameters of a local function.
-    fn pass(&self, function: &Function, arguments: &Arguments) {
-        let body = function.body.as_ref().expect("a local function has a body");
-        for (i, _) in function.params.iter().enumerate().filter(|(_, param)| param.ty.is_none()) {
+    fn pass(&self, params: &[Param], closure: &Closure, arguments: &Arguments) {
+        let body = &closure.body;
+        for (i, _) in params.iter().enumerate().filter(|(_, param)| param.ty.is_none()) {
             let t = arguments.list.get(i).map_or_else(|| self.nil(), |argument| self.type_of(argument));
             let known = body.file.learned.passed.borrow().get(&body.node).and_then(|passed| passed.get(&i).cloned());
             let t = known.map_or_else(|| t.clone(), |known| self.either(&known, &t));
             body.file.learned.passed.borrow_mut().entry(body.node).or_default().insert(i, t);
         }
-        if function.has_untyped_rest {
-            let items = arguments.list.iter().skip(function.params.len()).map(|argument| self.type_of(argument));
+        if closure.has_untyped_rest {
+            let items = arguments.list.iter().skip(params.len()).map(|argument| self.type_of(argument));
             let given = Pack { items: items.collect(), rest: arguments.rest.clone() };
             let mut rests = body.file.learned.passed_rest.borrow_mut();
             let known = rests.entry(body.node).or_default();
@@ -953,10 +927,8 @@ impl Checker {
         arguments.iter().map(|argument| self.type_of(argument)).collect()
     }
 
-    /// Reports a fixed name that every vendored copy of the file gives to the same thing. An
-    /// empty name makes a new thing at each call.
     /// Reports the variables that a function loses because the callee gives it to `string.dump`.
-    fn check_dumped(&self, callee: &Type, operation: Option<&str>, arguments: &[Argument]) {
+    fn check_dumped(&self, callee: &Type, intrinsic: Option<Intrinsic>, arguments: &[Argument]) {
         for (i, argument) in arguments.iter().enumerate() {
             let place = self.place(argument.node);
             let param = place.filter(|place| self.frame().params.borrow().contains_key(place));
@@ -964,14 +936,14 @@ impl Checker {
             if param.is_none() && body.is_none() {
                 continue;
             }
-            let dumped = match operation {
-                Some("string.dump") if i == 0 => {
+            let dumped = match intrinsic {
+                Some(Intrinsic::StringDump) if i == 0 => {
                     let file = self.current();
                     Some((self.below_root(&file.path).to_string(), file.tree().span(argument.node).line))
                 }
                 Some(_) => None,
                 None => self.param_place(callee, i).and_then(|param| {
-                    self.calls_of(callee)?.dumped.borrow().get(&param).cloned()
+                    self.summary_of(callee)?.dumped.borrow().get(&param).cloned()
                 }),
             };
             let Some(dumped) = dumped else { continue };
@@ -979,7 +951,7 @@ impl Checker {
                 self.report_captured(body.node, &dumped);
             }
             if let Some(param) = param {
-                self.frame().calls.dumped.borrow_mut().insert(param, dumped);
+                self.frame().summary.dumped.borrow_mut().insert(param, dumped);
             }
         }
     }
@@ -998,7 +970,7 @@ impl Checker {
             });
             let is_own = declared.is_none_or(|node| (own.start..own.end).contains(&tree.span(node).start));
             if !is_own && seen.insert(binding) {
-                self.report(node, "lost-variable", || {
+                self.report(node, Code::LostVariable, || {
                     let name = String::from_utf8_lossy(&variable.name);
                     format!(
                         "`{name}` is nil when the function runs, because `string.dump` at {path}:{line} \
@@ -1010,11 +982,13 @@ impl Checker {
         });
     }
 
+    /// Reports a fixed name that every vendored copy of the file gives to the same thing. An
+    /// empty name makes a new thing at each call.
     fn check_shared_name(&self, position: Option<usize>, arguments: &[Argument]) {
         let Some(name) = position.and_then(|position| arguments.get(position)) else { return };
         let is_fixed = name.ty.as_ref().and_then(Type::string_literal).is_some_and(|name| !name.is_empty());
         if is_fixed && self.current().is_vendorable {
-            self.report(name.node, "shared-name", || {
+            self.report(name.node, Code::SharedName, || {
                 "every copy of this module shares this name; give each copy its own".into()
             });
         }
@@ -1027,14 +1001,14 @@ impl Checker {
     /// and an integer, or nothing.
     fn matched(
         &self,
-        operation: Option<&str>,
+        intrinsic: Option<Intrinsic>,
         function: &Function,
         arguments: &[Argument],
         types: &[Type],
     ) -> Option<Vec<Pack>> {
         let first = types.first();
-        match operation {
-            Some("string.byte") if (1..=2).contains(&arguments.len()) => {
+        match intrinsic {
+            Some(Intrinsic::StringByte) if (1..=2).contains(&arguments.len()) => {
                 let byte = self.place(arguments[0].node).and_then(|text| match arguments.get(1) {
                     Some(at) => self.item_place(text, at.node),
                     None => Some(self.field_place(text, &Key::Number(1.0))),
@@ -1042,14 +1016,14 @@ impl Checker {
                 let is_known = byte.is_some_and(|byte| self.fact(byte).is_some());
                 return Some(vec![Pack::of(vec![self.optional_if(self.integer(), !is_known)])]);
             }
-            Some("coroutine.yield") => {
-                self.frame().calls.yields.borrow_mut().push(Pack::of(types.to_vec()));
+            Some(Intrinsic::CoroutineYield) => {
+                self.frame().summary.yields.borrow_mut().push(Pack::of(types.to_vec()));
                 return self.received();
             }
             // The body can give its own thread to any other code, which can then resume it.
-            Some("coroutine.running") => {
+            Some(Intrinsic::CoroutineRunning) => {
                 if let Some(coroutine) = self.own_coroutine() {
-                    coroutine.sent.borrow_mut().push(Pack::open(self.unknown()));
+                    coroutine.sent.borrow_mut().push(Pack::repeating(self.unknown()));
                 }
             }
             _ => {}
@@ -1057,16 +1031,17 @@ impl Checker {
         if let Some(body) = &function.coroutine {
             self.send(body, types);
         }
-        match operation? {
-            "coroutine.wrap" => {
+        match intrinsic? {
+            Intrinsic::CoroutineWrap => {
                 let body = first.filter(|first| first.is_fn())?.clone();
                 let wrapped = Function { vararg: Some(self.any()), coroutine: Some(body), ..Function::default() };
                 Some(vec![Pack::of(vec![self.new_fn(wrapped)])])
             }
-            "coroutine.create" => {
-                Some(vec![Pack::of(vec![self.new_thread(first.filter(|first| first.is_fn())?.clone())])])
+            Intrinsic::CoroutineCreate => {
+                let body = first.filter(|first| first.is_fn())?.clone();
+                Some(vec![Pack::of(vec![self.new_type(TypeKind::Thread(Some(body)))])])
             }
-            "coroutine.resume" => {
+            Intrinsic::CoroutineResume => {
                 let body = first?.coroutine()?;
                 self.send(&body, &types[1..]);
                 let basic = self.basic();
@@ -1074,8 +1049,10 @@ impl Checker {
                 out.extend(self.resumed(&body).into_iter().map(|pack| self.after_success(pack)));
                 Some(out)
             }
-            "unpack" if arguments.len() == 1 => self.unpacked(first?),
-            operation @ ("string.match" | "string.gmatch" | "string.find") => self.captures(operation, types),
+            Intrinsic::Unpack if arguments.len() == 1 => self.unpacked(first?),
+            intrinsic @ (Intrinsic::StringMatch | Intrinsic::StringGmatch | Intrinsic::StringFind) => {
+                self.captures(intrinsic, types)
+            }
             _ => None,
         }
     }
@@ -1097,11 +1074,11 @@ impl Checker {
         (!items.is_empty() && self.index_of(list).is_empty()).then(|| vec![Pack::of(items)])
     }
 
-    fn captures(&self, operation: &str, types: &[Type]) -> Option<Vec<Pack>> {
+    fn captures(&self, intrinsic: Intrinsic, types: &[Type]) -> Option<Vec<Pack>> {
         let pattern = types.get(1)?.string_literal()?;
         let is_plain = types.get(3) == Some(&self.basic().yes);
         let pattern = lua_pattern::read(if is_plain { b"x" } else { pattern });
-        let mut hit = if operation == "string.find" { vec![self.integer(); 2] } else { Vec::new() };
+        let mut hit = if intrinsic == Intrinsic::StringFind { vec![self.integer(); 2] } else { Vec::new() };
         hit.extend(pattern.captures.iter().map(|capture| match capture {
             Capture::Text => self.basic().string.clone(),
             Capture::Position => self.integer(),
@@ -1109,7 +1086,7 @@ impl Checker {
         if hit.is_empty() {
             hit.push(self.basic().string.clone());
         }
-        if operation == "string.gmatch" {
+        if intrinsic == Intrinsic::StringGmatch {
             let rets = Some(Rc::new(vec![Pack::of(hit)]));
             return Some(vec![Pack::of(vec![self.new_fn(Function { rets, ..Function::default() })])]);
         }
@@ -1128,7 +1105,7 @@ impl Checker {
             Ok(values) => values,
             Err(problem) => {
                 let problem = String::from_utf8_lossy(problem);
-                return self.report(node, "invalid-format", || format!("`{problem}` is not a valid conversion"));
+                return self.report(node, Code::InvalidFormat, || format!("`{problem}` is not a valid conversion"));
             }
         };
         let basic = self.basic();
@@ -1138,18 +1115,18 @@ impl Checker {
                     continue;
                 }
                 let count = values.len();
-                return self.report(node, "missing-parameter", || format!("the format has {count} values, not {i}"));
+                return self.report(node, Code::MissingParameter, || format!("the format has {count} values, not {i}"));
             };
             let want = match value {
-                Value::Any => &basic.unknown,
-                Value::Text => &basic.text,
-                Value::Number => &basic.number,
+                Conversion::Any => &basic.unknown,
+                Conversion::Text => &basic.text,
+                Conversion::Number => &basic.number,
             };
-            self.fit(argument.node, &self.type_of(argument), want, "param-type-mismatch", None);
+            self.fit(argument.node, &self.type_of(argument), want, Code::ParamTypeMismatch, None);
         }
         if let Some(extra) = arguments.get(values.len() + 1).filter(|_| values.len() + 2 <= certain) {
             let message = || format!("the format has only {} values", values.len());
-            self.report(extra.node, "redundant-parameter", message);
+            self.report(extra.node, Code::RedundantParameter, message);
         }
     }
 }

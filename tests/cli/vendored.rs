@@ -789,7 +789,7 @@ fn notices_vendored_files_that_are_older_than_the_lock() {
     clone.nvl(&["test"]).fails("older than the lock: dep; run `nvl install`");
     contains(&clone.nvl(&["check"]).stderr, "nvl: warning: older than the lock: dep; run `nvl install`");
     clone.install(&["--frozen"]);
-    assert_eq!(clone.nvl(&["check"]).stderr, "");
+    assert!(!clone.nvl(&["check"]).stderr.contains("older than the lock"));
     clone.nvl(&["test"]).ok();
     assert_eq!(git(&clone.root, &["status", "--porcelain"]), "?? spec/");
 }

@@ -1,0 +1,134 @@
+//! What the checker knows about a global at each point of the code.
+use crate::expects_with;
+
+const MANIFEST: &str = r#"{ "name": "demo", "libs": ["./types"] }"#;
+const CONF: &str = "--- @type string|nil\nconf = nil\n--- @type integer\nsize = 1\n";
+const NEED: &str = "
+--- @param text string
+local function need(text) return text end
+local M = {}
+";
+
+fn expects(functions: &str) {
+    let source = format!("{NEED}{functions}return M\n");
+    expects_with(&source, &[("nvelope.json", MANIFEST), ("types/conf.lua", CONF)]);
+}
+
+#[test]
+fn a_global_holds_what_the_code_gives_it() {
+    expects(
+        r#"
+--- @param nothing nil
+local function need_nil(nothing) return nothing end
+function M.guarded()
+  if not conf then return end
+  need(conf)
+end
+function M.emptied()
+  if not conf then return end
+  conf = nil
+  need_nil(conf)
+  need(conf) -- expect: param-type-mismatch
+end
+function M.filled()
+  if conf then return end
+  conf = 'a'
+  need(conf)
+end
+"#,
+    );
+}
+
+#[test]
+fn code_that_assigns_a_global_ends_what_was_known_about_it() {
+    expects(
+        r#"
+local function reset() conf = nil end
+local function resize() size = 2 end
+function M.after_a_call()
+  if not conf then return end
+  resize()
+  need(conf)
+  reset()
+  need(conf) -- expect: param-type-mismatch
+end
+function M.in_a_loop()
+  if not conf then return end
+  for _ = 1, 2 do
+    need(conf) -- expect: param-type-mismatch
+    conf = nil
+  end
+end
+function M.in_a_later_function()
+  if not conf then return end
+  return function() need(conf) end -- expect: param-type-mismatch
+end
+"#,
+    );
+}
+
+#[test]
+fn a_global_is_a_field_of_the_environment() {
+    expects(
+        r#"
+local function reset() conf = nil end
+function M.read()
+  if not _G.conf then return end
+  need(conf)
+  reset()
+  need(_G.conf) -- expect: param-type-mismatch
+end
+function M.emptied()
+  if not conf then return end
+  _G.conf = nil -- expect: shared-name
+  need(conf) -- expect: param-type-mismatch
+end
+function M.emptied_through_a_variable()
+  local globals = _G
+  if not conf or not globals.conf then return end
+  globals.conf = nil -- expect: shared-name
+  need(conf) -- expect: param-type-mismatch
+end
+function M.read_through_a_variable()
+  local globals = _G
+  if not globals.conf then return end
+  conf = nil
+  need(globals.conf) -- expect: param-type-mismatch
+end
+"#,
+    );
+}
+
+#[test]
+fn a_field_of_another_table_is_not_a_global() {
+    expects(
+        r#"
+function M.field()
+  local own = { conf = 'a' }
+  if not conf then return end
+  own.conf = nil
+  need(conf)
+  return own
+end
+function M.local_with_the_name()
+  local _G = { conf = 'a' }
+  if not conf then return end
+  _G.conf = nil
+  need(conf)
+  return _G
+end
+"#,
+    );
+}
+
+#[test]
+fn a_global_takes_only_its_declared_type() {
+    expects(
+        r#"
+function M.used() return need end
+function M.wrong() conf = 1 end -- expect: assign-type-mismatch
+function M.empty() size = nil end -- expect: assign-type-mismatch
+function M.right() conf, size = 'a', 2 end
+"#,
+    );
+}

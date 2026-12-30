@@ -239,6 +239,24 @@ return object
 }
 
 #[test]
+fn solves_a_mapped_type_whose_fields_are_functions() {
+    expects(
+        r#"
+--- @generic T
+--- @param source { [K in keyof T]: fun(): T[K] }
+--- @return T
+local function read(source)
+  print(source)
+  error 'not here'
+end
+local got = read { name = || -> 'a', size = || -> 1 }
+print(got.name:upper(), got.size + 1)
+print(got.name + 1) -- expect: operand-type-mismatch
+"#,
+    );
+}
+
+#[test]
 fn reads_methods_of_a_generic_class_that_call_each_other_once() {
     let source = r#"
 --- @class demo.Task<R>
@@ -687,6 +705,57 @@ local function pick(options) return assert(options.selected[1] or options.items[
 local name = pick { items = { 'a', 'b' }, selected = { 'x' }, label = item -> item:upper() }
 name = 'c'
 return name
+"#,
+    );
+}
+
+#[test]
+fn a_list_or_class_that_a_generic_call_returns_takes_other_values_than_its_arguments() {
+    expects(
+        r#"
+--- @class demo.Model<T>
+--- @field items T[]
+--- @field pick fun(item: T)
+
+--- @generic T
+--- @param ... T
+--- @return T[]
+local function list(...) return { ... } end
+--- @generic T
+--- @param items T[]
+--- @return demo.Model<T>
+local function model(items) return { items = items, pick = item -> print(item) } end
+
+local names = list('a', 'b')
+names[1] = 'c'
+names[2] = 1 -- expect: assign-type-mismatch
+local shown = model { 'a', 'b' }
+shown.items = { 'c' }
+shown.pick 'd'
+shown.pick(1) -- expect: param-type-mismatch
+"#,
+    );
+}
+
+#[test]
+fn a_function_that_a_generic_call_returns_takes_other_values_than_its_arguments() {
+    expects(
+        r#"
+--- @generic T
+--- @param first T
+--- @return T, fun(value: T)
+local function state(first)
+  local held = first
+  return held, function(value)
+    held = value
+    print(held)
+  end
+end
+
+local name, set = state 'a'
+set 'b'
+set(1) -- expect: param-type-mismatch
+print(name)
 "#,
     );
 }

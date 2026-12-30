@@ -1,11 +1,8 @@
 //! Table constructors, and the fields that code gives a table.
 use super::calls::is_function;
-use super::{FieldName, Fit, Given, Handoff, field_parts};
-use crate::check::Checker;
-use crate::check::place::Step;
+use super::{FieldName, Fit, Handoff, field_parts};
+use crate::check::{Checker, Code};
 use crate::check::program::constant;
-use crate::check::relate::Lookup;
-use crate::check::state::Change;
 use crate::check::types::{Entry, Field, Kind as TypeKind, Made, Origin, Pack, Shape, Type, key_text};
 use crate::literal::Key;
 use crate::parser::{Kind, NodeId, Tree};
@@ -56,7 +53,7 @@ impl Checker {
                 names.insert(name, value);
             }
         }
-        let takes_items = |option: &Type| !has_items || self.member(option, &Lookup::Name(position_key(1))).is_some();
+        let takes_items = |option: &Type| !has_items || self.member(option, &self.literal(position_key(1))).is_some();
         if options.len() < 2 {
             return (options.pop().filter(takes_items), false);
         }
@@ -80,7 +77,7 @@ impl Checker {
     /// Whether a type has each of the names, and takes the values that are literals.
     pub(in crate::check) fn takes_fields(&self, tree: &Tree, t: &Type, given: &BTreeMap<Key, NodeId>) -> bool {
         given.iter().all(|(name, value)| {
-            self.member_type(t, &Lookup::Name(name.clone())).is_some_and(|got| {
+            self.member_type(t, &self.literal(name.clone())).is_some_and(|got| {
                 constant(tree, *value).is_none_or(|value| self.is_sub(&self.literal(value), &got))
             })
         })
@@ -109,8 +106,8 @@ impl Checker {
             return None;
         }
         let doc = file.doc_at(span.line);
-        if let (Kind::Function { body, .. }, Some(doc)) = (tree.kind(value), doc.filter(|doc| doc.has_signature)) {
-            return Some(self.closure(value, *body, Some(doc), None));
+        if let (Some(body), Some(doc)) = (tree.function_body(value), doc.filter(|doc| doc.has_signature)) {
+            return Some(self.closure(value, body, Some(doc), None));
         }
         let beside = file.trailing_doc(span);
         if beside.is_some_and(|doc| doc.module.is_some()) {
@@ -119,7 +116,7 @@ impl Checker {
         let declared = doc.and_then(|doc| doc.types.first()).or_else(|| beside?.types.first())?;
         let t = self.resolve(declared, &self.frame().vars);
         let got = self.expr(value, Some(&t));
-        self.fit(value, &got, &t, "assign-type-mismatch", None);
+        self.fit(value, &got, &t, Code::AssignTypeMismatch, None);
         Some(t)
     }
 
@@ -186,7 +183,7 @@ impl Checker {
     }
 
     /// Whether a table of a type may still have a field that the type does not have.
-    fn may_have(&self, target: &Type, read: &Lookup) -> bool {
+    fn may_have(&self, target: &Type, read: &Type) -> bool {
         if let Some(class) = target.class() {
             return self.child_classes(&class.name).iter().any(|child| self.member(child, read).is_some());
         }
@@ -207,7 +204,7 @@ impl Checker {
     /// The same, but gives the required fields that the constructor lacks.
     /// `index` is where the metatable of the new table sends a read of a field that it lacks.
     pub(super) fn build_partly(&self, table: NodeId, target: &Type, index: Option<&Type>) -> Vec<Key> {
-        const CODE: &str = "assign-type-mismatch";
+        const CODE: Code = Code::AssignTypeMismatch;
         let file = self.current();
         let tree = file.tree();
         self.see(table, target);
@@ -224,17 +221,17 @@ impl Checker {
             };
             keyed.push((*field, key));
         }
-        if self.is_open(target) {
+        if self.has_unsolved(target) {
             // The other fields say what the parameters of a function are.
             keyed.sort_by_key(|(field, _)| is_function(tree, field_parts(tree, *field).1));
         }
         for (field, key) in keyed {
             let (name, value) = field_parts(tree, field);
             let read = match (&key, name) {
-                (Some(key), _) => Lookup::Name(key.clone()),
+                (Some(key), _) => self.literal(key.clone()),
                 (None, FieldName::Computed(at) | FieldName::Named(at)) => {
                     let t = self.expr(at, None);
-                    Lookup::Type(if self.has_nil(&t) { self.need(at, &t, "index with") } else { t })
+                    if self.has_nil(&t) { self.need(at, &t, "index with") } else { t }
                 }
                 (None, FieldName::Positional) => unreachable!("an item has a position"),
             };
@@ -254,7 +251,7 @@ impl Checker {
                 if let Some((wanted, is_indexed)) = wanted {
                     self.fit(value, &t, &self.optional_if(wanted, is_indexed), CODE, None);
                 } else if !self.may_have(target, &read) {
-                    self.report(field, "inject-field", || {
+                    self.report(field, Code::InjectField, || {
                         format!("`{}` has no field `{}`", self.show(target), self.show_key(&read))
                     });
                 }
@@ -283,7 +280,7 @@ impl Checker {
         }
         let mut missing: Vec<String> = missing.iter().map(key_text).collect();
         missing.sort();
-        self.report(node, "missing-fields", || {
+        self.report(node, Code::MissingFields, || {
             format!("`{}` needs `{}`", self.show(target), missing.join("`, `"))
         });
     }
@@ -375,7 +372,7 @@ impl Checker {
     ) {
         let Some(shape) = table.shape() else { return };
         if self.is_outside(table) {
-            return self.note_kept(self.member_type(table, &Lookup::Name(name.clone())), t);
+            return self.note_kept(self.member_type(table, &self.literal(name.clone())), t);
         }
         let from = || at.map(|at| self.origin(at));
         if self.is_foreign(shape) {
@@ -399,34 +396,20 @@ impl Checker {
         shape.fields.borrow_mut().insert(name.clone(), field);
     }
 
-    /// Records that the table in `node` got the value `t` at `key`, which can be the name of any
-    /// field when it is a `string`.
-    pub(super) fn write_any_field(&self, node: NodeId, key: &Type, t: &Type) {
-        if !self.members(key).iter().any(|key| key.is_string() && key.literal().is_none()) {
-            return;
-        }
-        let Some(table) = self.place(node) else { return };
-        let effects = self.frame().effects.clone();
-        let mut all = effects.take();
-        self.add_written_in(&mut all, table, t);
-        *effects.borrow_mut() = all;
-        self.add_change(Change::WrittenIn(table, t.clone()));
-    }
-
     /// Makes the type of a table without a declared one as wide as the place `want` needs.
     fn widen_for(&self, t: &Type, want: &Type, takes: impl FnOnce() -> bool) {
         let open: Vec<Type> = self.members(t).into_iter().filter(|member| member.open_shape().is_some()).collect();
         if open.is_empty() {
             return;
         }
-        let writes: Vec<(Step, Given)> = self.members(want).iter().flat_map(|member| self.writes_of(member)).collect();
-        let lacks = |t: &Type, (step, given): &(Step, Given)| !self.has_room(t, step, given);
+        let writes: Vec<(Type, Type)> = self.members(want).iter().flat_map(|member| self.writes_of(member)).collect();
+        let lacks = |t: &Type, (key, val): &(Type, Type)| !self.has_room(t, key, val);
         if !open.iter().any(|t| writes.iter().any(|write| lacks(t, write))) || takes() {
             return;
         }
         for t in &open {
-            for (step, given) in writes.iter().filter(|write| lacks(t, write)) {
-                self.put(t, step, &given.key, &given.val);
+            for (key, val) in writes.iter().filter(|write| lacks(t, write)) {
+                self.put(t, key, val);
             }
         }
     }
@@ -441,7 +424,7 @@ impl Checker {
         for member in self.members(want) {
             match member.function() {
                 // A type that the checker found itself promises nothing.
-                Some(function) if function.is_async || function.body.is_some() => return None,
+                Some(function) if function.is_async || function.closure.is_some() => return None,
                 Some(_) => plain = Some(member.clone()),
                 None if !member.is_nil() && self.is_sub(&self.basic().function, &member) => return None,
                 None => {}
@@ -461,7 +444,7 @@ impl Checker {
             return;
         }
         for name in shape.fields.borrow().keys() {
-            let read = Lookup::Name(name.clone());
+            let read = self.literal(name.clone());
             if !options.iter().any(|t| self.member(t, &read).is_some() || self.may_have(t, &read)) {
                 self.report_no_field(node, want, &read);
             }
@@ -475,7 +458,7 @@ impl Checker {
         node: NodeId,
         got: &Type,
         want: &Type,
-        code: &'static str,
+        code: Code,
         callee: Option<(&Type, usize)>,
     ) -> bool {
         let fits = if self.is_dead() { self.is_sub(got, want) } else { self.constrain(got, want) };
@@ -483,8 +466,8 @@ impl Checker {
         if fits || self.reads_fit(got, want) && takes() {
             self.widen_for(got, want, takes);
             self.check_spare_fields(node, got, want);
-            if callee.is_none() && !got.is_fn() && self.is_open(want) {
-                self.flow.unsolved_fits.borrow_mut().push(Fit { node, got: got.clone(), want: want.clone(), code });
+            if callee.is_none() && !got.is_fn() && self.has_unsolved(want) {
+                self.flow().unsolved_fits.borrow_mut().push(Fit { node, got: got.clone(), want: want.clone(), code });
             }
             let plain = if got.is_fn() { self.only_plain_function(want) } else { None };
             if let Some(want) = plain.filter(|_| !self.is_dead()) {

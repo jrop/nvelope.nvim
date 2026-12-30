@@ -17,11 +17,12 @@ fn reads_a_library_from_a_dependency_at_its_locked_commit() {
     manifest["libs"] = json!(["game"]);
     project.write("nvelope.json", &manifest.to_string());
 
+    let output = project.nvl(&["check"]);
     assert_eq!(
-        project.nvl(&["check"]).stdout,
-        "lua/myplug/main/init.lua:1:11: error: param-type-mismatch: expected `string` but found `1`\n\
-         1 error, 0 warnings in 1 file\n"
+        output.stdout,
+        "lua/myplug/main/init.lua:1:11: error: param-type-mismatch: expected `string` but found `1`\n"
     );
+    assert_eq!(output.stderr, "1 error, 0 warnings in 1 file\n");
 }
 
 #[test]
@@ -35,7 +36,7 @@ fn says_how_to_get_a_dependency_that_is_not_installed() {
 const WITH_PLUGINS: &str = r#"{ "name": "my", "libs": ["neovim", "neovim-plugins"] }"#;
 const TREE: &str = "--- @class tree.Module\n--- @field size integer\nlocal M = { size = 1 }\nreturn M\n";
 const USES_TREE: &str = "return require('tree').size:upper()\n";
-const TREE_IS_KNOWN: &str = "init.lua:1:8: error: undefined-field: `integer` has no field `upper`\n1 error, 0 warnings in 1 file\n";
+const TREE_IS_KNOWN: &str = "init.lua:1:8: error: undefined-field: `integer` has no field `upper`\n";
 
 /// `nvl check` for a user whose folders are beside the project.
 fn check_as_user(project: &Project) -> Command {

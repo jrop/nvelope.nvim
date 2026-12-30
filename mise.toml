@@ -1,5 +1,12 @@
 [tools]
 "aqua:neovim/neovim" = "0.13.0"
-# The last release, for editors and quick runs. CI runs the nvl that this source builds.
-"github:jrop/nvelope.nvim" = "0.8.8"
+# The tests run it as `lua5.1`, and conda has it only as `lua`.
+"conda:lua" = { version = "5.1.5", postinstall = "ln -sf lua \"$MISE_TOOL_INSTALL_PATH/.mise-bins/lua5.1\"" }
 rust = { version = "1.100.1", components = "clippy" }
+
+# `mise install` leaves these out. `mise bootstrap packages apply` installs them.
+[bootstrap.packages]
+"apt:build-essential" = "latest"
+"apt:git" = "latest"
+"pacman:base-devel" = "latest"
+"pacman:git" = "latest"

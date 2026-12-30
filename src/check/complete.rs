@@ -3,7 +3,6 @@
 use super::Checker;
 use super::definition::{each_node, name_at, required_at};
 use super::origins::is_word;
-use super::relate::Lookup;
 use super::types::{Kind as TypeKind, Type};
 use crate::literal::{Key, is_name};
 use crate::parser::{Kind, NodeId, Token, Tree, Trivia, scope};
@@ -191,7 +190,7 @@ impl Checker {
         self.seen_from(&file, || {
             let mut out = Vec::new();
             for name in self.member_names(&object).into_iter().filter(|name| is_name(name)) {
-                let Some(member) = self.member_type(&object, &Lookup::Name(Key::String(name.clone()))) else {
+                let Some(member) = self.member_type(&object, &self.text_literal(name.clone())) else {
                     continue;
                 };
                 let value = self.force(&self.non_nil(&member));

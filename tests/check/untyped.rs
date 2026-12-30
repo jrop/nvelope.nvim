@@ -411,6 +411,7 @@ fn is_reported_once_when_the_call_of_a_callback_uses_it() {
     local lib = dofile 'lib.lua' -- expect: implicit-any
     lib.each(function(item) print(item) end)
     dofile 'each.lua'(function(item) print(item) end) -- expect: implicit-any
+    dofile 'each.lua'(item -> print(item)) -- expect: implicit-any
   "#,
     );
 }

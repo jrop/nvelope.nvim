@@ -1,7 +1,7 @@
 //! Says where the name at a place in the code is defined.
 use super::origins::is_word;
 use super::program::File;
-use super::types::{Origin, Type};
+use super::types::{Intrinsic, Origin, Type};
 use super::Checker;
 use crate::parser::{Kind, Next, NodeId, Tree, Visit};
 use std::collections::HashMap;
@@ -56,14 +56,13 @@ pub(super) fn name_at(tree: &Tree, at: usize) -> Option<NodeId> {
 /// `at` is in that name.
 pub(super) fn required_at(file: &File, at: usize) -> Option<Vec<u8>> {
     let tree = file.tree();
-    let (operations, names) = (file.learned.operations.borrow(), file.learned.names.borrow());
-    let is_require = |node: &NodeId| names.get(node).and_then(Type::operation).as_deref() == Some("require");
+    let is_require = |node: &NodeId| file.learned.intrinsic(*node) == Some(Intrinsic::Require);
     let mut found = None;
     each_node(tree, |node, _| {
-        let Kind::Call { arguments, .. } = tree.kind(node) else { return };
-        let name = match (operations.get(&node).map(String::as_str), &arguments.items[..]) {
-            (Some("require"), [name, ..]) => name,
-            (Some("pcall"), [function, name, ..]) if is_require(function) => name,
+        let Kind::Call { left, arguments, .. } = tree.kind(node) else { return };
+        let name = match (file.learned.intrinsic(*left), &arguments.items[..]) {
+            (Some(Intrinsic::Require), [name, ..]) => name,
+            (Some(Intrinsic::Pcall), [function, name, ..]) if is_require(function) => name,
             _ => return,
         };
         if tree.span(*name).range().contains(&at) {

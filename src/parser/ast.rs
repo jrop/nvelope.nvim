@@ -542,6 +542,16 @@ impl Tree {
         self[node].span
     }
 
+    /// The node with the parameters and the body of the function that the expression `node`
+    /// writes out, as `function(x) return x end` or as `x -> x`.
+    pub fn function_body(&self, node: NodeId) -> Option<NodeId> {
+        match self.kind(node) {
+            Kind::Function { body, .. } => Some(*body),
+            Kind::Arrow { .. } => Some(node),
+            _ => None,
+        }
+    }
+
     pub fn text(&self, span: Span) -> &[u8] {
         &self.source[span.range()]
     }

@@ -1,11 +1,10 @@
 //! Calls of library functions that a signature cannot describe.
 use super::calls::{Argument, Site};
 use super::narrow::instance_of;
-use crate::check::Checker;
+use crate::check::{Checker, Code};
 use crate::check::program::constant;
-use crate::check::relate::Lookup;
-use crate::check::state::{Change, Dead};
-use crate::check::types::{Facts, Field, Fields, Function, Kind as TypeKind, Pack, Param, Shape, Type};
+use crate::check::state::{Dead, Effects};
+use crate::check::types::{Behavior, Field, Fields, Function, Intrinsic, Kind as TypeKind, Pack, Param, Shape, Type};
 use crate::literal::Key;
 use crate::{builtin, virtual_module};
 use crate::parser::{Kind, NodeId};
@@ -21,44 +20,44 @@ impl Checker {
     /// What a call gives when the checker computes it, or None when the signature says it.
     pub(super) fn special_call(
         &self,
-        operation: &str,
+        intrinsic: Intrinsic,
         node: NodeId,
         arguments: &[NodeId],
         want: Option<&Type>,
     ) -> Option<Vec<Pack>> {
         let first = *arguments.first()?;
         let one = |t: Type| vec![Pack::of(vec![t])];
-        match operation {
-            "assert" => self.call_assert(first, &arguments[1..]),
-            "require" => {
+        match intrinsic {
+            Intrinsic::Assert => self.call_assert(first, &arguments[1..]),
+            Intrinsic::Require => {
                 let Key::String(name) = constant(self.current().tree(), first)? else { return None };
                 let name = String::from_utf8_lossy(&name);
                 let module = self.module(&name);
                 if let Some(problem) = self.problem_of_require(&name, module.is_some()) {
-                    self.report(first, "unresolved-require", || problem);
+                    self.report(first, Code::UnresolvedRequire, || problem);
                 }
                 Some(one(module.unwrap_or_else(|| self.any())))
             }
             // A path is relative to the root of the project, which is where a plugin's scripts
             // and specs run.
-            "dofile" => match constant(self.current().tree(), first)? {
+            Intrinsic::Dofile => match constant(self.current().tree(), first)? {
                 Key::String(path) => self.script(&String::from_utf8_lossy(&path)).map(one),
                 _ => None,
             },
-            "select" => self.call_select(first, &arguments[1..]),
-            "pcall" => Some(self.protected(node, first, &arguments[1..])),
-            "xpcall" => {
+            Intrinsic::Select => self.call_select(first, &arguments[1..]),
+            Intrinsic::Pcall => Some(self.protected(node, first, &arguments[1..])),
+            Intrinsic::Xpcall => {
                 if let Some(handler) = arguments.get(1) {
                     let err = Param { name: "err".into(), ty: Some(self.any()), optional: false, contextual: false };
-                    let rets = Some(Rc::new(one(self.any())));
-                    let wanted = Function { params: vec![err], rets, unstated: true, ..Function::default() };
+                    let rets = Some(Rc::new(vec![Pack::default()]));
+                    let wanted = Function { params: vec![err], rets, ..Function::default() };
                     self.expr(*handler, Some(&self.new_fn(wanted)));
                 }
                 Some(self.protected(node, first, arguments.get(2..).unwrap_or_default()))
             }
-            "setmetatable" => Some(one(self.call_setmetatable(node, first, *arguments.get(1)?, want))),
-            "pairs" => Some(one(self.call_pairs(node, first))),
-            "ipairs" => Some(one(self.call_ipairs(first))),
+            Intrinsic::Setmetatable => Some(one(self.call_setmetatable(node, first, *arguments.get(1)?, want))),
+            Intrinsic::Pairs => Some(one(self.call_pairs(node, first))),
+            Intrinsic::Ipairs => Some(one(self.call_ipairs(first))),
             _ => None,
         }
     }
@@ -139,7 +138,7 @@ impl Checker {
         let before = self.copy_state();
         let function = self.non_nil(&callee);
         let given = self.arguments(arguments);
-        let site = Site { node, callee: target, is_method: false };
+        let site = Site { node, callee: target, is_method: false, is_only: false };
         let results = self.invoke(site, &function, given, None);
         self.set_dead(None);
         let after = self.copy_state();
@@ -157,7 +156,10 @@ impl Checker {
         if out.params.is_empty() {
             out.vararg = Some(self.any());
         } else {
-            out.receiver = Some(out.params.remove(0));
+            let receiver = out.params.remove(0);
+            if let Some(closure) = &mut out.closure {
+                closure.receiver = Some(receiver);
+            }
         }
         self.new_fn(out)
     }
@@ -166,7 +168,9 @@ impl Checker {
     /// table does not have itself.
     pub(super) fn find_next_in(&self, class: &Type, next: Option<Type>) {
         let class = class.class().expect("only a class has a table");
-        self.current().learned.tables.borrow_mut().entry(class.id).or_default().extend(next);
+        let file = self.current();
+        let mut classes = file.learned.classes.borrow_mut();
+        classes.entry(class.id).or_default().next.get_or_insert_default().extend(next);
     }
 
     /// Where a table with this metatable sends a read of a field that it does not have.
@@ -174,7 +178,7 @@ impl Checker {
         let name = Key::String("__index".into());
         match meta.class() {
             Some(class) => self.class_member(class, &name).map(|field| field.ty),
-            None if meta.shape().is_some() => self.member_type(meta, &Lookup::Name(name)),
+            None if meta.shape().is_some() => self.member_type(meta, &self.literal(name)),
             None => Some(self.any()),
         }
     }
@@ -187,7 +191,8 @@ impl Checker {
         if let Some(call) = meta_field(meta, "__call").filter(Type::is_fn) {
             let class = class.class().expect("only a class has a table");
             self.check_metamethod(class, b"__call", &call, at);
-            self.current().learned.called.borrow_mut().insert(class.id, self.without_self(&call));
+            let called = Some(self.without_self(&call));
+            self.current().learned.classes.borrow_mut().entry(class.id).or_default().called = called;
         }
     }
 
@@ -222,7 +227,7 @@ impl Checker {
     }
 
     fn call_setmetatable(&self, node: NodeId, target: NodeId, meta_node: NodeId, want: Option<&Type>) -> Type {
-        const CODE: &str = "param-type-mismatch";
+        const CODE: Code = Code::ParamTypeMismatch;
         let file = self.current();
         let table = &self.basic().table;
         let meta = self.expr(meta_node, None);
@@ -295,7 +300,7 @@ impl Checker {
                 }
                 kind => {
                     if !matches!(kind, Any | Table | Never | Namespace(_) | Var { .. }) {
-                        self.report(target, "param-type-mismatch", || {
+                        self.report(target, Code::ParamTypeMismatch, || {
                             format!("expected `table` but found `{}`", self.show(&member))
                         });
                     }
@@ -304,15 +309,15 @@ impl Checker {
             }
         }
         let all = |list: Vec<Type>| if list.is_empty() { self.any() } else { self.union(list) };
-        let next = Facts { operation: Some("next".into()), ..Facts::default() };
+        let next = Behavior { intrinsic: Some(Intrinsic::Next), ..Behavior::default() };
         self.iterator(all(keys), self.non_nil(&all(vals)), Some(Rc::new(next)))
     }
 
-    fn iterator(&self, key: Type, val: Type, facts: Option<Rc<Facts>>) -> Type {
+    fn iterator(&self, key: Type, val: Type, behavior: Option<Rc<Behavior>>) -> Type {
         self.new_fn(Function {
             vararg: Some(self.any()),
             rets: Some(Rc::new(vec![Pack::of(vec![key, val])])),
-            facts,
+            behavior,
             is_library: true,
             ..Function::default()
         })
@@ -331,7 +336,7 @@ impl Checker {
             });
             item = self.item_type(if filled.is_never() { &t } else { &filled });
             if item.is_none() && t.open_shape().is_none() {
-                self.report(target, "param-type-mismatch", || {
+                self.report(target, Code::ParamTypeMismatch, || {
                     format!("expected a list but found `{}`", self.show(&t))
                 });
             }
@@ -427,28 +432,26 @@ impl Checker {
     }
 
     /// What some library functions do to their arguments, such as `table.insert`.
-    pub(super) fn write_argument(&self, function: &Function, facts: &Facts, arguments: &[Argument]) {
-        use crate::check::place::Step;
-        let written = facts.writes.iter().find(|position| **position < arguments.len()).copied();
+    pub(super) fn write_argument(&self, function: &Function, behavior: &Behavior, arguments: &[Argument]) {
+        let written = behavior.writes.iter().find(|position| **position < arguments.len()).copied();
         let Some(position) = written else { return };
         let written = &arguments[position];
         let Some(given) = &written.ty else { return };
         let wants_list = |param: &Param| param.ty.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Array(_)));
         if matches!(given.kind, TypeKind::Tuple(_)) && function.params.get(position).is_some_and(wants_list) {
-            self.report(written.node, "param-type-mismatch", || {
+            self.report(written.node, Code::ParamTypeMismatch, || {
                 format!("the function can move the items of this `{}`", self.show(given))
             });
         }
         let list = self.place(written.node);
-        let operation = facts.operation.as_deref();
-        let appends_one = operation == Some("append");
-        if !(appends_one && arguments.len() < 3 || operation == Some("append_all")) {
-            self.add_change(Change::Removed);
-            self.frame().effects.borrow_mut().shrinks = true;
+        let intrinsic = behavior.intrinsic;
+        let appends_one = intrinsic == Some(Intrinsic::Append);
+        if !(appends_one && arguments.len() < 3 || intrinsic == Some(Intrinsic::AppendAll)) {
+            self.note_effects(Effects { shrinks: true, ..Effects::default() });
         }
         let last = arguments.len() - 1;
         let Some(added) = arguments[last].ty.clone().filter(|_| last != position) else { return };
-        if operation == Some("rawset")
+        if intrinsic == Some(Intrinsic::Rawset)
             && let Some(key) = arguments.get(position + 1).and_then(|key| key.ty.as_ref())
         {
             // The signature checks the value, but it cannot say which fields may go away. A
@@ -457,23 +460,22 @@ impl Checker {
                 && self.members(given).iter().filter_map(|t| self.fields(t)).any(|fields| fields.contains_key(name))
                 && let Key::String(text) = name
             {
-                let step = Step::Field(text.clone());
-                self.put(given, &step, key, &self.nil());
-                if self.members(given).iter().any(|t| !self.may_hold(t, &step, key, &self.nil())) {
-                    self.report(written.node, "param-type-mismatch", || {
+                self.put(given, key, &self.nil());
+                if self.members(given).iter().any(|t| !self.may_hold(t, key, &self.nil())) {
+                    self.report(written.node, Code::ParamTypeMismatch, || {
                         format!("`{}` needs the field `{}`", self.show(given), String::from_utf8_lossy(text))
                     });
                 }
             }
         } else if appends_one {
-            self.put(given, &Step::Item, &self.integer(), &added);
+            self.put(given, &self.integer(), &added);
             if let Some(list) = list.filter(|_| arguments.len() == 2 && !added.is_any()) {
                 self.know(self.last_place(list), added);
             }
-        } else if operation == Some("append_all")
+        } else if intrinsic == Some(Intrinsic::AppendAll)
             && let Some(item) = self.item_type(&added)
         {
-            self.put(given, &Step::Item, &self.integer(), &self.non_nil(&item));
+            self.put(given, &self.integer(), &self.non_nil(&item));
         }
     }
 

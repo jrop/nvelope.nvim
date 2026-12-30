@@ -24,10 +24,15 @@ pub fn write(path: &Path, content: &[u8]) -> Result<()> {
         .map_err(|error| Error(format!("cannot write {}: {error}", path.display())))
 }
 
-/// The Lua files under `root`, as sorted paths below it with `/` between their
-/// parts. Hidden files and folders do not count, nor links. `enters` says whether to
-/// look in a folder, by its path below `root`.
+/// The Lua files under `root`, as `files_ending_in` finds them.
 pub fn lua_files(root: &Path, enters: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+    files_ending_in(".lua", root, enters)
+}
+
+/// The files under `root` whose names end in `suffix`, as sorted paths below it with `/`
+/// between their parts. Hidden files and folders do not count, nor links. `enters` says
+/// whether to look in a folder, by its path below `root`.
+fn files_ending_in(suffix: &str, root: &Path, enters: impl Fn(&str) -> bool) -> Result<Vec<String>> {
     let mut found = Vec::new();
     let mut folders = vec![String::new()];
     while let Some(folder) = folders.pop() {
@@ -46,7 +51,7 @@ pub fn lua_files(root: &Path, enters: impl Fn(&str) -> bool) -> Result<Vec<Strin
             let path = if folder.is_empty() { name } else { format!("{folder}/{name}") };
             if kind.is_dir() && enters(&path) {
                 folders.push(path);
-            } else if kind.is_file() && path.ends_with(".lua") {
+            } else if kind.is_file() && path.ends_with(suffix) {
                 found.push(path);
             }
         }
@@ -78,10 +83,27 @@ pub fn can_hold_sources(root: &Path, folder: &str) -> bool {
     !is_filled_by_tool(folder) && !root.join(folder).join(".git").exists()
 }
 
+/// Whether a folder of the project can hold files that belong to the project itself.
+fn can_hold_own(root: &Path, folder: &str) -> bool {
+    can_hold_sources(root, folder) && !is_vendor(folder)
+}
+
 /// The project's own Lua files: every file except `lua/<name>/vendor/`, the folders that
 /// tools fill, hidden folders, and git submodules.
 pub fn own_lua(root: &Path) -> Result<Vec<String>> {
-    lua_files(root, |folder| can_hold_sources(root, folder) && !is_vendor(folder))
+    lua_files(root, |folder| can_hold_own(root, folder))
+}
+
+/// Whether `own_lua` would list a file, by its path below the root, if it were on disk.
+pub fn is_own_lua(root: &Path, path: &str) -> bool {
+    path.ends_with(".lua")
+        && !path.split('/').any(|name| name.starts_with('.'))
+        && path.match_indices('/').all(|(end, _)| can_hold_own(root, &path[..end]))
+}
+
+/// The project's own Markdown files, which are in the same folders.
+pub fn own_markdown(root: &Path) -> Result<Vec<String>> {
+    files_ending_in(".md", root, |folder| can_hold_own(root, folder))
 }
 
 /// The project's own Lua files, except the outputs of its build scripts, which

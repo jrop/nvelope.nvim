@@ -1,0 +1,647 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "nvelope.json",
+  "description": "The manifest of a project that uses nvelope.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "The address of this schema, for editors. `nvl` does not read it.",
+      "type": "string"
+    },
+    "name": {
+      "description": "The module root, i.e. `lua/<name>/`. Without it, `nvl` takes the name from `lua/`.",
+      "type": "string"
+    },
+    "dependencies": {
+      "description": "The libraries that the project vendors, by alias. The alias names the vendored module.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/dependency"
+      }
+    },
+    "dev_dependencies": {
+      "description": "The libraries that only the development of the project needs, by alias.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/dependency"
+      }
+    },
+    "diagnostics": {
+      "description": "The levels that differ from the defaults of `nvl check` and `nvl lsp`, by code.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "access-invisible": {
+          "description": "A use of a private or a protected field in a file that may not use it.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "assign-type-mismatch": {
+          "description": "A value that does not fit the type of the variable or the field that gets it.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "call-non-callable": {
+          "description": "A call of a value that is not a function.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "cast-type-mismatch": {
+          "description": "A cast to a type that the value cannot have.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "deprecated": {
+          "description": "A use of a field whose definition has `--- @deprecated`.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "discard-returns": {
+          "description": "A call that drops the results of a `--- @nodiscard` function.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "duplicate-doc-param": {
+          "description": "A second `@param` for one name.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "duplicate-index": {
+          "description": "A key that a table constructor writes twice.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "duplicate-type": {
+          "description": "A class with a field, or an alias, that has another type in another file.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "else-after-return": {
+          "description": "An `else` after branches that all return.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "explicit-any": {
+          "description": "An `any` in an annotation.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "if-wraps-function-body": {
+          "description": "An `if` that wraps a whole function body.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "implicit-any": {
+          "description": "A variable that is `any` although no annotation says so.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "inject-field": {
+          "description": "An assignment to a field that the type of the table does not have.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "invalid-format": {
+          "description": "A format string with a conversion that does not exist.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "invalid-type": {
+          "description": "A type in an annotation that cannot be read.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "lost-variable": {
+          "description": "A variable from outside in a function that goes to `string.dump`.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "missing-async": {
+          "description": "A function that may suspend its coroutine and has no `--- @async`.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "missing-fields": {
+          "description": "A table that lacks fields which its type needs.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "missing-param-type": {
+          "description": "A parameter without a type.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "missing-parameter": {
+          "description": "A call with too few arguments.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "missing-return": {
+          "description": "A function that can end without the value that it has to return.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "need-check-nil": {
+          "description": "A use of a value that may be nil.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "need-check-unknown": {
+          "description": "A use of an `unknown` value that no code tested.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "nesting-depth": {
+          "description": "Blocks that are nested more than 4 deep.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "never-equal": {
+          "description": "A comparison of two values that can never be equal.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "never-true": {
+          "description": "An `or` whose left side is always false or nil.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "no-goto": {
+          "description": "A `goto` or a label.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "not-yieldable": {
+          "description": "A function that suspends in a place that cannot wait for it.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "operand-type-mismatch": {
+          "description": "An operator on a value that does not support it.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "override-type-mismatch": {
+          "description": "A field or a method of a child class that does not fit the one of its parent.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "param-type-mismatch": {
+          "description": "An argument that does not fit the type of its parameter.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "readonly": {
+          "description": "A write to a value whose type is `Readonly`.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "redefined-local": {
+          "description": "A local that hides another local of the same function.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "redundant-cast": {
+          "description": "A cast to the type that the value already has.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "redundant-parameter": {
+          "description": "A call with too many arguments.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "require-cycle": {
+          "description": "Modules that load each other.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "return-type-mismatch": {
+          "description": "A `return` whose value does not fit the declared type.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "shared-name": {
+          "description": "A name that every vendored copy of a library would share.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "unbalanced-assignments": {
+          "description": "An assignment with more variables than values.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "unchecked-cast": {
+          "description": "A cast that says more about a value than the code proves.",
+          "default": "off",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "undefined-doc-param": {
+          "description": "A `@param` or a `@writes` whose name the function does not have.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "undefined-field": {
+          "description": "A read of a field that the value does not have.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "undefined-global": {
+          "description": "A global that neither LuaJIT nor a library of the project has.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "undefined-type": {
+          "description": "A type name that nothing declares.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "unknown-intrinsic": {
+          "description": "An `@intrinsic` that nvl does not know.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "unmet-expect": {
+          "description": "An `-- expect:` comment in Markdown whose line has no such finding.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "unreachable-code": {
+          "description": "Code after a statement that never ends or always leaves.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "unresolved-require": {
+          "description": "A `require` of a module that does not exist.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "unused-disable": {
+          "description": "A `@diagnostic` comment that turns off nothing.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "unused-function": {
+          "description": "A function that nothing uses.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "unused-local": {
+          "description": "A local that is never read.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "use-before-assign": {
+          "description": "A read of a variable or a field that may not have a value yet.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
+        "zero-step": {
+          "description": "A `for` loop whose step is 0.",
+          "default": "error",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        }
+      }
+    },
+    "libs": {
+      "description": "The hosts that the project runs in: a library of `nvl`, the alias of a dependency, or a folder such as `./types/game`.",
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "enum": [
+              "neovim",
+              "neovim-plugins"
+            ]
+          },
+          {
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "publish": {
+      "description": "How `nvl publish` commits what users get. With this key, git ignores what `nvl` makes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "description": "The branch of the newest release, which plugin managers read.",
+          "type": "string",
+          "default": "main"
+        },
+        "exclude": {
+          "description": "Globs of more files that users do not get.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "scripts": {
+      "description": "Shell commands by name, which `nvl run <name>` runs.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "virtual": {
+      "description": "The virtual modules that the project uses.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "build",
+          "embed"
+        ]
+      }
+    },
+    "lib": {
+      "description": "What a library says about its host that no type can say.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "description": "Folders with more Lua files of the host. `${NAME}` is a variable of the environment.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "called": {
+          "description": "The functions that the host calls, by the end of the path of their file.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "application": {
+          "description": "A folder that only an application has, and no library. An example is `plugin` for Neovim.",
+          "type": "string"
+        }
+      }
+    }
+  },
+  "definitions": {
+    "dependency": {
+      "anyOf": [
+        {
+          "description": "`<repo>` or `<repo>@<ref>`, such as `owner/dep.nvim@v1.0.0`.",
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "repo"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "repo": {
+              "description": "A git URL, or `owner/repo` on GitHub.",
+              "type": "string"
+            },
+            "ref": {
+              "description": "A tag, a branch, or a commit. Without it, `nvl` takes the newest tag.",
+              "type": "string"
+            },
+            "entry": {
+              "description": "The module that a `require` of the dependency gives.",
+              "type": "string"
+            },
+            "root": {
+              "description": "The package of the repository to vendor.",
+              "type": "string"
+            },
+            "exclude": {
+              "description": "Globs of files to skip.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

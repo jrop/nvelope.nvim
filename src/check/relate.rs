@@ -9,33 +9,11 @@ use std::rc::Rc;
 /// What stands in the place of each type parameter.
 pub type Subst = BTreeMap<Type, Type>;
 
-/// What names a member: a field's name, or the type of a computed key.
-#[derive(Clone, Debug)]
-pub enum Lookup {
-    Name(Key),
-    Type(Type),
-}
-
-impl From<Type> for Lookup {
-    fn from(key: Type) -> Lookup {
-        match key.literal() {
-            Some(value) => Lookup::Name(value.clone()),
-            None => Lookup::Type(key),
-        }
-    }
-}
-
-impl From<&str> for Lookup {
-    fn from(name: &str) -> Lookup {
-        Lookup::Name(Key::String(name.into()))
-    }
-}
-
 /// The type that a read gives, and whether the key may be missing at runtime.
 pub type Found = (Type, bool);
 
-/// A fact about a type parameter: a value that goes into it, or a type that takes its values.
-pub struct Learned {
+/// What was added to the limits of a type parameter: a value that goes into it, or a type that takes its values.
+pub struct AddedLimit {
     var: Type,
     is_lower: bool,
 }
@@ -103,28 +81,8 @@ impl Checker {
             return *known;
         }
         self.with_vars.borrow_mut().insert(t.id, false);
-        let any = |list: &[Type]| list.iter().any(|inner| self.has_vars(inner));
-        let in_pack = |pack: &Pack| any(&pack.items) || pack.rest.as_ref().is_some_and(|rest| self.has_vars(rest));
-        let found = t.writable.as_ref().is_some_and(|writable| self.has_vars(writable))
-            || match &t.kind {
-                Kind::Var { .. } | Kind::Mapped { .. } | Kind::Access(..) | Kind::Keyof(_) => true,
-                Kind::Union(list) | Kind::Intersection(list) | Kind::Class(_, list) | Kind::Ref(_, list) => any(list),
-                Kind::Array(item) | Kind::Template(item) => self.has_vars(item),
-                Kind::Map(key, val) => self.has_vars(key) || self.has_vars(val),
-                Kind::Tuple(pack) | Kind::Pack(pack) => in_pack(pack),
-                Kind::Fn(function) => {
-                    let function = function.borrow().clone();
-                    function.vararg.iter().any(|t| self.has_vars(t))
-                        || function.params.iter().filter_map(|param| param.ty.as_ref()).any(|t| self.has_vars(t))
-                        || function.rets.iter().flat_map(|rets| rets.iter()).any(in_pack)
-                        || any(&function.overloads)
-                }
-                Kind::Shape(shape) if !shape.open => {
-                    shape.fields.borrow().values().any(|field| self.has_vars(&field.ty))
-                        || shape.index.borrow().iter().any(|entry| self.has_vars(&entry.key) || self.has_vars(&entry.val))
-                }
-                _ => false,
-            };
+        let is_unsure = matches!(t.kind, Kind::Var { .. } | Kind::Mapped { .. } | Kind::Access(..) | Kind::Keyof(_));
+        let found = is_unsure || t.has_part(&mut |part| self.has_vars(part));
         self.with_vars.borrow_mut().insert(t.id, found);
         found
     }
@@ -181,13 +139,14 @@ impl Checker {
                 };
                 self.union(fields.into_keys().map(|name| self.literal(name)).collect())
             }
+            Kind::Access(..) if map.contains_key(t) => map[t].clone(),
             Kind::Access(object, key) => {
                 let (new, new_key) = (self.subst(object, map), self.subst(key, map));
                 if [&new, &new_key].iter().any(|t| t.is_unsolved() || t.is_var()) {
                     let is_same = new == *object && new_key == *key;
                     return if is_same { t.clone() } else { self.access(new, new_key) };
                 }
-                self.member_type(&new, &new_key.into()).unwrap_or_else(|| self.any())
+                self.member_type(&new, &new_key).unwrap_or_else(|| self.any())
             }
             Kind::Mapped { key, keys, val } => {
                 let is_same = |part: &Type| self.subst(part, map) == *part;
@@ -387,12 +346,12 @@ impl Checker {
         })
     }
 
-    pub(super) fn member_type(&self, t: &Type, key: &Lookup) -> Option<Type> {
+    pub(super) fn member_type(&self, t: &Type, key: &Type) -> Option<Type> {
         self.member(t, key).map(|(found, _)| found)
     }
 
     pub(super) fn item_type(&self, t: &Type) -> Option<Type> {
-        self.member_type(t, &Lookup::Type(self.integer()))
+        self.member_type(t, &self.integer())
     }
 
     /// What each alternative gives, as one type, or None when none of them has the key.
@@ -407,13 +366,9 @@ impl Checker {
         is_found.then(|| (self.union(out), is_indexed))
     }
 
-    /// The type that reading `t[key]` gives, or None when `t` has no such key.
-    pub(super) fn member(&self, t: &Type, key: &Lookup) -> Option<Found> {
-        if let Lookup::Type(only) = key
-            && let Some(name) = only.literal()
-        {
-            return self.member(t, &Lookup::Name(name.clone()));
-        }
+    /// The type that reading `t[key]` gives, or None when `t` has no such key. A key whose type
+    /// is a literal, such as `'name'`, names one field.
+    pub(super) fn member(&self, t: &Type, key: &Type) -> Option<Found> {
         let t = self.force(t);
         if let Some(writable) = &t.writable
             && !matches!(t.kind, Kind::Array(_) | Kind::Map(..) | Kind::Tuple(_))
@@ -421,17 +376,11 @@ impl Checker {
             let (got, is_indexed) = self.member(writable, key)?;
             return Some((self.readonly(&got), is_indexed));
         }
-        if let Lookup::Type(key) = key
-            && let Kind::Union(parts) = &key.kind
+        if let Kind::Union(parts) = &key.kind
             && matches!(t.kind, Kind::Shape(_) | Kind::Class(..))
         {
-            return self.member_of_any(parts.iter().map(|part| self.member(&t, &part.clone().into())));
+            return self.member_of_any(parts.iter().map(|part| self.member(&t, part)));
         }
-        let key_type = || match key {
-            Lookup::Name(name) => self.literal(name.clone()),
-            Lookup::Type(key) => key.clone(),
-        };
-        let is_computed = matches!(key, Lookup::Type(_));
         let number = &self.basic().number;
         match &t.kind {
             Kind::Any | Kind::Table | Kind::Userdata => Some((self.any(), false)),
@@ -445,20 +394,17 @@ impl Checker {
             Kind::String | Kind::Literal(Key::String(_)) => self.member(&self.namespace("string"), key),
             Kind::Namespace(path) => {
                 let found = self.namespace_member(path, key);
-                if is_computed { found.or_else(|| Some((self.any(), false))) } else { found }
+                if key.literal().is_none() { found.or_else(|| Some((self.any(), false))) } else { found }
             }
-            Kind::Array(item) => {
-                let key = key_type();
-                (key.is_any() || self.is_sub(&key, number)).then(|| (item.clone(), true))
-            }
-            Kind::Map(keys, val) => self.map_member(keys, val, &key_type()),
+            Kind::Array(item) => (key.is_any() || self.is_sub(key, number)).then(|| (item.clone(), true)),
+            Kind::Map(keys, val) => self.map_member(keys, val, key),
             Kind::Tuple(pack) => {
-                if let Lookup::Name(Key::Number(i)) = key {
+                if let Some(Key::Number(i)) = key.literal() {
                     let item = (*i >= 1.0 && i.fract() == 0.0).then(|| pack.items.get(*i as usize - 1)).flatten();
                     let rest = || pack.rest.clone().map(|rest| (rest, true));
                     return item.map(|item| (item.clone(), false)).or_else(rest);
                 }
-                if !is_computed || !self.is_sub(&key_type(), number) {
+                if !self.is_sub(key, number) {
                     return None;
                 }
                 let all: Vec<Type> = pack.rest.iter().chain(&pack.items).cloned().collect();
@@ -468,8 +414,7 @@ impl Checker {
             Kind::Class(decl, _) => self.class_member_read(&t, decl, key),
             Kind::Var { .. } => {
                 // `T` has every key of the type `K: keyof T`.
-                if let Lookup::Type(key) = key
-                    && key.is_var()
+                if key.is_var()
                     && key.bound().is_some_and(|bound| matches!(&bound.kind, Kind::Keyof(of) if *of == t))
                 {
                     return Some((self.access(t.clone(), key.clone()), false));
@@ -484,11 +429,11 @@ impl Checker {
         (key.is_any() || self.is_sub(key, keys) || self.overlap(key, keys)).then(|| (val.clone(), true))
     }
 
-    fn shape_member(&self, t: &Type, key: &Lookup) -> Option<Found> {
+    fn shape_member(&self, t: &Type, key: &Type) -> Option<Found> {
         let shape = t.shape()?;
         let index = shape.index.borrow().clone();
-        match key {
-            Lookup::Name(name) => {
+        match key.literal() {
+            Some(name) => {
                 if let Some(field) = shape.fields.borrow().get(name) {
                     return Some((self.optional_if(field.ty.clone(), field.optional), false));
                 }
@@ -497,13 +442,13 @@ impl Checker {
                 {
                     return Some((added, false));
                 }
-                if let Some((found, _)) = self.entry_for(&index, &self.literal(name.clone())) {
+                if let Some((found, _)) = self.entry_for(&index, key) {
                     return Some((found, true));
                 }
                 let meta = shape.meta.borrow().clone()?;
                 if meta.is_fn() { Some((self.at(&self.returns(&meta), 0), false)) } else { self.member(&meta, key) }
             }
-            Lookup::Type(key) => {
+            None => {
                 let fields = shape.fields.borrow().clone();
                 let fits = |name: &Key| key.is_any() || self.is_sub(&self.literal(name.clone()), key);
                 let mut all: Vec<Type> =
@@ -517,9 +462,9 @@ impl Checker {
         }
     }
 
-    fn class_member_read(&self, t: &Type, decl: &Rc<ClassDecl>, key: &Lookup) -> Option<Found> {
+    fn class_member_read(&self, t: &Type, decl: &Rc<ClassDecl>, key: &Type) -> Option<Found> {
         let map = self.class_map(t);
-        if let Lookup::Name(name) = key
+        if let Some(name) = key.literal()
             && let Some(field) = self.class_field(decl, name)
         {
             return Some((self.optional_if(self.subst(&field.ty, &map), field.optional), false));
@@ -530,25 +475,20 @@ impl Checker {
             let reads = parents.iter().filter_map(|parent| self.member(parent, key));
             reads.into_iter().find(|(_, is_indexed)| wants_indexed || !is_indexed)
         };
-        let key_type = match key {
-            Lookup::Name(name) => self.literal(name.clone()),
-            Lookup::Type(key) => key.clone(),
-        };
-        let names_it = |parent: &Type| match key {
-            Lookup::Name(name) => self.fields(parent).is_some_and(|fields| fields.contains_key(name)),
-            Lookup::Type(_) => false,
+        let names_it = |parent: &Type| {
+            key.literal().is_some_and(|name| self.fields(parent).is_some_and(|fields| fields.contains_key(name)))
         };
         // `@field [string] T` promises a value for each key, as a metatable can.
         // `@field [string]? T` does not. The index of a class comes before that of its parent,
         // but after a field that the parent names.
-        let own = self.entry_for(&entries, &key_type);
+        let own = self.entry_for(&entries, key);
         if own.is_some() && !parents.iter().any(names_it) {
             return own;
         }
         if let Some(found) = inherited(false) {
             return Some(found);
         }
-        if matches!(key, Lookup::Type(_)) && self.is_sub(&key_type, &self.basic().number) {
+        if key.literal().is_none() && self.is_sub(key, &self.basic().number) {
             let names: Vec<Key> =
                 decl.declared.borrow().keys().filter(|name| matches!(name, Key::Number(_))).cloned().collect();
             let items: Vec<Type> = names
@@ -560,7 +500,7 @@ impl Checker {
                 return Some((self.union(items), true));
             }
         }
-        if key_type.is_any() {
+        if key.is_any() {
             return Some((self.any(), false));
         }
         inherited(true)
@@ -575,25 +515,25 @@ impl Checker {
         self.with_vars.borrow_mut().clear();
     }
 
-    /// Whether every one of `items` fits. To learn, it goes on after one that does not.
-    fn every<T>(&self, learns: bool, items: impl IntoIterator<Item = T>, fits: impl Fn(T) -> bool) -> bool {
+    /// Whether every one of `items` fits. To add limits, it goes on after one that does not.
+    fn every<T>(&self, constrains: bool, items: impl IntoIterator<Item = T>, fits: impl Fn(T) -> bool) -> bool {
         let mut all = true;
         for item in items {
             all &= fits(item);
-            if !all && !learns {
+            if !all && !constrains {
                 return false;
             }
         }
         all
     }
 
-    /// Whether one of `items` fits. One that does not teaches nothing.
+    /// Whether one of `items` fits. One that does not adds no limits.
     fn some<T>(&self, items: impl IntoIterator<Item = T>, fits: impl Fn(T) -> bool) -> bool {
         items.into_iter().any(|item| {
-            let start = self.learned.borrow().len();
+            let start = self.flow().added_limits.borrow().len();
             let does_fit = fits(item);
             if !does_fit {
-                self.unlearn(start);
+                self.remove_limits(start);
             }
             does_fit
         })
@@ -614,46 +554,49 @@ impl Checker {
 
     /// Whether a table without the class `b` as its metatable has the methods of its objects.
     fn has_methods(&self, a: &Type, b: &Type) -> bool {
-        self.methods(b).keys().all(|name| self.member_type(a, &Lookup::Name(name.clone())).is_some())
+        self.methods(b).keys().all(|name| self.member_type(a, &self.literal(name.clone())).is_some())
     }
 
-    fn fields_fit(&self, a: &Type, b: &Type, learns: bool) -> bool {
-        self.every(learns, self.fields(b).unwrap_or_default(), |(name, want)| {
-            match self.member_type(a, &Lookup::Name(name)) {
+    fn fields_fit(&self, a: &Type, b: &Type, constrains: bool) -> bool {
+        self.every(constrains, self.fields(b).unwrap_or_default(), |(name, want)| {
+            match self.member_type(a, &self.literal(name)) {
                 None => want.optional || want.ty.is_any() || self.has_nil(&want.ty),
-                Some(got) => self.relate(&got, &self.optional_if(want.ty, want.optional), learns),
+                Some(got) => self.relate(&got, &self.optional_if(want.ty, want.optional), constrains),
             }
         })
     }
 
-    fn entries_fit(&self, a: &Type, key: &Type, val: &Type, learns: bool) -> bool {
+    fn entries_fit(&self, a: &Type, key: &Type, val: &Type, constrains: bool) -> bool {
         let integer = &self.basic().integer;
         let fits = |given_key: &Type, given: &Type| {
-            self.relate(given_key, key, learns) && self.relate(given, val, learns)
+            self.relate(given_key, key, constrains) && self.relate(given, val, constrains)
         };
         match &a.kind {
             Kind::Array(item) => fits(integer, item),
             Kind::Map(keys, vals) => fits(keys, vals),
-            Kind::Tuple(pack) => self.every(learns, pack.items.iter().chain(&pack.rest), |item| fits(integer, item)),
+            Kind::Tuple(pack) => {
+                self.every(constrains, pack.items.iter().chain(&pack.rest), |item| fits(integer, item))
+            }
             Kind::Shape(_) | Kind::Class(..) => {
                 let name_of = |name: Key| {
                     let name = self.literal(name);
                     if key.is_unsolved() { self.widen(&name) } else { name }
                 };
                 let fields = self.fields(a).unwrap_or_default();
-                let named = self.every(learns, fields, |(name, field)| fits(&name_of(name), &self.non_nil(&field.ty)));
-                self.every(learns, self.index_of(a), |entry| fits(&entry.key, &entry.val)) && named
+                let fits_field = |(name, field): (Key, Field)| fits(&name_of(name), &self.non_nil(&field.ty));
+                let named = self.every(constrains, fields, fits_field);
+                self.every(constrains, self.index_of(a), |entry| fits(&entry.key, &entry.val)) && named
             }
             _ => false,
         }
     }
 
-    fn functions_fit(&self, a: &Type, b: &Type, learns: bool) -> bool {
+    fn functions_fit(&self, a: &Type, b: &Type, constrains: bool) -> bool {
         let (Some(from), Some(to)) = (a.function().map(|f| f.clone()), b.function().map(|f| f.clone())) else {
             return false;
         };
-        let takes = self.params_fit(a, &to, 0, from.is_method || to.is_method, learns);
-        (takes || learns) && self.returns_fit(a, &to, learns) && takes
+        let takes = self.params_fit(a, &to, 0, from.is_method() || to.is_method(), constrains);
+        (takes || constrains) && self.returns_fit(a, &to, constrains) && takes
     }
 
     pub(super) fn param_type(&self, param: &Param) -> Type {
@@ -664,19 +607,19 @@ impl Checker {
     /// those that `@writes` names.
     pub(super) fn taken_type(&self, function: &Function, i: usize) -> Type {
         let t = self.param_type(&function.params[i]);
-        let writes = function.facts.as_ref().is_some_and(|facts| facts.writes.contains(&i));
+        let writes = function.behavior.as_ref().is_some_and(|behavior| behavior.writes.contains(&i));
         if function.is_library && !writes { self.readonly_with_vars(&t) } else { t }
     }
 
     /// Whether `callee` takes each argument that `to` takes, after the first `skipped` ones. Other
     /// languages let a method take less, which `is_lenient` allows.
-    fn params_fit(&self, callee: &Type, to: &Function, skipped: usize, is_lenient: bool, learns: bool) -> bool {
+    fn params_fit(&self, callee: &Type, to: &Function, skipped: usize, is_lenient: bool, constrains: bool) -> bool {
         let from = callee.function().expect("only a function takes arguments").clone();
         let count = from.params.len();
         let given = |i: usize| param_at(to, count, i).filter(|at| *at < to.params.len());
         // What a parameter such as `...: R...` stands for on one side is several parameters on
         // the other.
-        let is_several = |vararg: &&Type| learns && vararg.is_variadic() && vararg.is_unsolved();
+        let is_several = |vararg: &&Type| constrains && vararg.is_variadic() && vararg.is_unsolved();
         let several = to.vararg.as_ref().filter(is_several);
         let fits = |i: usize| {
             let got = match (given(i), &to.vararg) {
@@ -689,43 +632,43 @@ impl Checker {
             let want = self.taken_type(&from, i);
             // What the call says later about a type parameter in `got` has to fit too.
             let read = self.readonly(&want);
-            if self.is_open(&got) && !self.has_vars(&want) && want != read && self.takes_table(callee, i, &read) {
-                return self.relate(&got, &read, learns);
+            if self.has_unsolved(&got) && !self.has_vars(&want) && want != read && self.takes_table(callee, i, &read) {
+                return self.relate(&got, &read, constrains);
             }
-            self.relate(&got, &want, learns)
+            self.relate(&got, &want, constrains)
                 || is_lenient && self.is_sub(&want, &got)
                 || self.reads_fit(&got, &want) && self.takes_table(callee, i, &got)
         };
-        let mut all = self.every(learns, skipped..count, fits);
+        let mut all = self.every(constrains, skipped..count, fits);
         if let Some(several) = several {
             let others = (0..count).filter(|i| given(*i).is_none()).map(|i| self.taken_type(&from, i)).collect();
             let others = Pack { items: others, rest: from.vararg.clone() };
-            all &= self.relate(several, &pack_from(self, &others, 0), learns);
+            all &= self.relate(several, &pack_from(self, &others, 0), constrains);
         } else if let Some(taken) = from.vararg.as_ref().filter(is_several) {
             let items = to.params.iter().skip(count).map(|param| self.param_type(param)).collect();
-            all &= self.relate(&pack_from(self, &Pack { items, rest: to.vararg.clone() }, 0), taken, learns);
+            all &= self.relate(&pack_from(self, &Pack { items, rest: to.vararg.clone() }, 0), taken, constrains);
         }
         all
     }
 
-    fn returns_fit(&self, a: &Type, to: &Function, learns: bool) -> bool {
+    fn returns_fit(&self, a: &Type, to: &Function, constrains: bool) -> bool {
         let Some(wants) = to.rets.as_ref().filter(|rets| !rets.is_empty()) else { return true };
-        self.every(learns, self.returns(a).iter(), |pack| match &wants[..] {
-            [only] => self.packs_fit(pack, only, learns),
-            wants => self.some(wants, |wanted| self.packs_fit(pack, wanted, learns)),
+        self.every(constrains, self.returns(a).iter(), |pack| match &wants[..] {
+            [only] => self.packs_fit(pack, only, constrains),
+            wants => self.some(wants, |wanted| self.packs_fit(pack, wanted, constrains)),
         })
     }
 
-    fn packs_fit(&self, got: &Pack, want: &Pack, learns: bool) -> bool {
-        let is_several = |t: &Type| learns && t.is_variadic() && t.is_unsolved();
+    fn packs_fit(&self, got: &Pack, want: &Pack, constrains: bool) -> bool {
+        let is_several = |t: &Type| constrains && t.is_variadic() && t.is_unsolved();
         if let [only] = &got.items[..]
             && is_several(only)
         {
-            return self.relate(only, &pack_from(self, want, 0), learns);
+            return self.relate(only, &pack_from(self, want, 0), constrains);
         }
-        let every = self.every(learns, want.items.iter().enumerate(), |(i, wanted)| {
+        let every = self.every(constrains, want.items.iter().enumerate(), |(i, wanted)| {
             if is_several(wanted) {
-                return self.relate(&pack_from(self, got, i), wanted, learns);
+                return self.relate(&pack_from(self, got, i), wanted, constrains);
             }
             let given = match (got.items.get(i), &got.rest) {
                 (Some(given), _) => given.clone(),
@@ -733,14 +676,15 @@ impl Checker {
                 (None, Some(rest)) => self.optional(rest),
                 (None, None) => self.nil(),
             };
-            self.relate(&given, wanted, learns)
+            self.relate(&given, wanted, constrains)
         });
-        let Some(others) = want.rest.as_ref().filter(|_| learns) else { return every };
+        let Some(others) = want.rest.as_ref().filter(|_| constrains) else { return every };
         let start = want.items.len();
         if is_several(others) {
-            return self.relate(&pack_from(self, got, start), others, learns) && every;
+            return self.relate(&pack_from(self, got, start), others, constrains) && every;
         }
-        self.every(learns, got.items.iter().skip(start).chain(&got.rest), |given| self.relate(given, others, learns))
+        let rest = got.items.iter().skip(start).chain(&got.rest);
+        self.every(constrains, rest, |given| self.relate(given, others, constrains))
             && every
     }
 
@@ -766,7 +710,7 @@ impl Checker {
 
     /// What a parent of `class` gives the field `name`.
     pub(super) fn inherited(&self, class: &ClassDecl, name: &Key) -> Option<(Type, Type)> {
-        let name = Lookup::Name(name.clone());
+        let name = self.literal(name.clone());
         self.class_parents(class).into_iter().find_map(|parent| {
             let found = self.member_type(&parent, &name)?;
             Some((parent, found))
@@ -814,20 +758,20 @@ impl Checker {
         })
     }
 
-    fn compute_relate(&self, a: &Type, b: &Type, learns: bool) -> bool {
+    fn compute_relate(&self, a: &Type, b: &Type, constrains: bool) -> bool {
         let basic = self.basic();
         if a.is_unsolved() || b.is_unsolved() {
             // This answer holds only until the call solves the type parameter.
-            self.opened.set(self.opened.get() + 1);
-            if learns {
-                return self.learn_about(a, b);
+            self.unsettled.set(self.unsettled.get() + 1);
+            if constrains {
+                return self.add_limit(a, b);
             }
         }
-        if learns && a.is_any() {
-            self.learn_any(b);
+        if constrains && a.is_any() {
+            self.constrain_to_any(b);
         }
-        if learns && b.is_any() {
-            self.learn_any(a);
+        if constrains && b.is_any() {
+            self.constrain_to_any(a);
         }
         if b.is_any() || b.is_unknown() || a.is_any() || a.is_never() {
             return true;
@@ -839,48 +783,55 @@ impl Checker {
             return false;
         }
         if let Kind::Union(members) = &a.kind {
-            return self.every(learns, members, |member| self.relate(member, b, learns));
+            return self.every(constrains, members, |member| self.relate(member, b, constrains));
         }
         if let Kind::Union(members) = &b.kind {
             // A type parameter gets only what no other alternative takes, but a function says
             // something about each function that it can stand for.
             let (vars, others): (Vec<&Type>, Vec<&Type>) = members.iter().partition(|member| member.is_unsolved());
-            let fits = |member: &Type| self.relate(a, member, learns) && self.agrees(a, member, members);
-            let does_fit = if learns && a.is_fn() {
+            let fits = |member: &Type| self.relate(a, member, constrains) && self.agrees(a, member, members);
+            let does_fit = if constrains && a.is_fn() {
                 others.into_iter().filter(|member| fits(member)).count() > 0
             } else {
                 self.some(others, fits)
             };
             return does_fit
                 || self.some(vars, fits)
-                || a.is_var() && a.bound().is_some_and(|bound| self.relate(&bound, b, learns))
+                || a.is_var() && a.bound().is_some_and(|bound| self.relate(&bound, b, constrains))
                 || matches!(a.kind, Kind::Boolean) && self.is_sub(&basic.yes, b) && self.is_sub(&basic.no, b);
         }
+        // The name of a type is a string.
+        if a.is_template() {
+            return self.relate(&basic.string, b, constrains);
+        }
+        if b.is_template() {
+            return self.relate(a, &basic.string, constrains);
+        }
         if let Kind::Intersection(members) = &b.kind {
-            return self.every(learns, members, |member| self.relate(a, member, learns));
+            return self.every(constrains, members, |member| self.relate(a, member, constrains));
         }
         if let Kind::Intersection(members) = &a.kind {
-            return self.some(members, |member| self.relate(member, b, learns))
-                || b.shape().is_some() && self.fields_fit(a, b, learns);
+            return self.some(members, |member| self.relate(member, b, constrains))
+                || b.shape().is_some() && self.fields_fit(a, b, constrains);
         }
         if a.is_readonly_mark() {
             let bound = a.writable.as_ref().and_then(|inner| inner.bound());
-            return bound.is_some_and(|bound| self.relate(&self.readonly(&bound), b, learns));
+            return bound.is_some_and(|bound| self.relate(&self.readonly(&bound), b, constrains));
         }
         if let (Kind::Readonly, Some(writable)) = (&b.kind, &b.writable) {
-            return self.relate(a, writable, learns);
+            return self.relate(a, writable, constrains);
         }
         if a.is_var() {
-            return a.bound().is_some_and(|bound| self.relate(&bound, b, learns));
+            return a.bound().is_some_and(|bound| self.relate(&bound, b, constrains));
         }
         if b.is_var() {
             return false;
         }
         if let (Kind::Pack(got), Kind::Pack(want)) = (&a.kind, &b.kind) {
-            return self.packs_fit(got, want, learns);
+            return self.packs_fit(got, want, constrains);
         }
-        if learns && b.waits_for_solution() {
-            self.learn_mapped(a, b);
+        if constrains && b.waits_for_solution() {
+            self.constrain_mapped(a, b);
             return true;
         }
         match (&a.kind, &b.kind) {
@@ -892,54 +843,54 @@ impl Checker {
             (Kind::Literal(Key::Boolean(_)), kind) => return matches!(kind, Kind::Boolean),
             (Kind::Integer, kind) => return matches!(kind, Kind::Number),
             (Kind::Lightuserdata, kind) => return matches!(kind, Kind::Userdata),
-            (Kind::Thread, _) => return *b == basic.thread,
+            (Kind::Thread(_), _) => return *b == basic.thread,
             (Kind::Fn(_), Kind::Function) => return true,
             (_, Kind::Function) => return self.call_of(a).is_some(),
             (Kind::Function, kind) => return matches!(kind, Kind::Fn(_)),
-            (_, Kind::Fn(_)) => return self.is_callable_as(a, b, learns),
+            (_, Kind::Fn(_)) => return self.is_callable_as(a, b, constrains),
             (Kind::Fn(_), Kind::Class(..)) => {
                 // A class that lists only calls describes a function. One with fields is a
                 // table.
                 let has_fields = self.fields(b).is_some_and(|fields| !fields.is_empty());
-                return !has_fields && self.call_of(b).is_some_and(|call| self.relate(a, &call, learns));
+                return !has_fields && self.call_of(b).is_some_and(|call| self.relate(a, &call, constrains));
             }
             (Kind::Fn(_), _) => return false,
             _ => {}
         }
-        if a.writable.is_some() && b.writable.is_none() && !learns {
+        if a.writable.is_some() && b.writable.is_none() && !constrains {
             return false;
         }
         if b.is_plain_table() {
             return holds_tables(a);
         }
         if a.is_plain_table() {
-            if learns {
-                self.learn_any(b);
+            if constrains {
+                self.constrain_to_any(b);
             }
             return holds_tables(b);
         }
         // A table without a declared type becomes wider, with all that it holds. That of a type
         // parameter is not known yet.
-        let becomes_wider = self.is_widening.get() || a.open_shape().is_some();
-        let is_settled = !learns && !becomes_wider && !self.has_vars(a) && !self.has_vars(b);
+        let becomes_wider = self.flow().is_widening.get() || a.open_shape().is_some();
+        let is_settled = !constrains && !becomes_wider && !self.has_vars(a) && !self.has_vars(b);
         holds_tables(a)
             && holds_tables(b)
-            && self.widening(becomes_wider, || self.tables_fit(a, b, learns))
+            && self.widening(becomes_wider, || self.tables_fit(a, b, constrains))
             && (!is_settled || a.writable.is_some() || self.holds_writes(a, b))
     }
 
     /// Compares what two tables hold. In a table without a declared type, nothing has to take
     /// what the other place writes.
     fn widening(&self, is_widening: bool, compare: impl FnOnce() -> bool) -> bool {
-        let outer = self.is_widening.replace(is_widening);
+        let outer = self.flow().is_widening.replace(is_widening);
         let result = compare();
-        self.is_widening.set(outer);
+        self.flow().is_widening.set(outer);
         result
     }
 
     /// Whether a table of the type `a` can hold all that code may write to one of the type `b`.
     pub(super) fn holds_writes(&self, a: &Type, b: &Type) -> bool {
-        self.writes_of(b).iter().all(|(step, given)| self.may_hold(a, step, &given.key, &given.val))
+        self.writes_of(b).iter().all(|(key, val)| self.may_hold(a, key, val))
     }
 
     /// Whether what code reads from `a` is what it reads from `b`.
@@ -947,11 +898,11 @@ impl Checker {
         self.is_sub(&self.readonly(a), &self.readonly(b))
     }
 
-    fn is_callable_as(&self, a: &Type, b: &Type, learns: bool) -> bool {
+    fn is_callable_as(&self, a: &Type, b: &Type, constrains: bool) -> bool {
         let Some(mut callee) = self.call_of(a) else { return false };
         let tparams = callee.function().map(|f| f.tparams.clone()).unwrap_or_default();
         if !tparams.is_empty() {
-            if !learns {
+            if !constrains {
                 return true;
             }
             // The copy has to get what the body returns, because it cannot run the body itself.
@@ -959,9 +910,9 @@ impl Checker {
             callee = self.subst(&callee, &self.unsolved_copies(&tparams));
         }
         let calls = self.calls(&callee);
-        self.every(learns, self.required_calls(b), |want| {
-            self.some(&calls, |call| self.functions_fit(call, &want, learns))
-                || learns && self.functions_fit(&callee, &want, learns)
+        self.every(constrains, self.required_calls(b), |want| {
+            self.some(&calls, |call| self.functions_fit(call, &want, constrains))
+                || constrains && self.functions_fit(&callee, &want, constrains)
         })
     }
 
@@ -971,52 +922,52 @@ impl Checker {
         args.iter().map(mark).collect()
     }
 
-    fn tables_fit(&self, a: &Type, b: &Type, learns: bool) -> bool {
+    fn tables_fit(&self, a: &Type, b: &Type, constrains: bool) -> bool {
         match &b.kind {
             Kind::Class(decl, args) => match &a.kind {
                 Kind::Class(from, given) if from.id == decl.id => {
                     let wanted = self.arguments_of(b, args);
                     if wanted.last().is_some_and(Type::is_variadic) {
-                        return self.packs_fit(&Pack::of(given.clone()), &Pack::of(wanted), learns);
+                        return self.packs_fit(&Pack::of(given.clone()), &Pack::of(wanted), constrains);
                     }
-                    self.every(learns, decl.params.iter().zip(given.iter().zip(&wanted)), |(var, (given, wanted))| {
-                        self.relate(given, wanted, learns)
-                            && (!self.is_taken(decl, var) || self.relate(wanted, given, learns))
+                    self.every(constrains, decl.params.iter().zip(given.iter().zip(&wanted)), |(var, (given, wanted))| {
+                        self.relate(given, wanted, constrains)
+                            && (!self.is_taken(decl, var) || self.relate(wanted, given, constrains))
                     })
                 }
-                Kind::Class(..) => self.some(self.parents(a), |parent| self.relate(&parent, b, learns)),
+                Kind::Class(..) => self.some(self.parents(a), |parent| self.relate(&parent, b, constrains)),
                 Kind::Shape(_) => {
-                    self.learn_entries(a, b, learns);
-                    self.fields_fit(a, b, learns) && self.others_fit(a, b) && self.has_methods(a, b)
+                    self.constrain_entries(a, b, constrains);
+                    self.fields_fit(a, b, constrains) && self.others_fit(a, b) && self.has_methods(a, b)
                 }
                 Kind::Tuple(_) | Kind::Map(..) | Kind::Array(_) => {
                     let map = self.class_map(b);
                     let fits = |entry: Entry| {
-                        self.entries_fit(a, &self.subst(&entry.key, &map), &self.subst(&entry.val, &map), learns)
+                        self.entries_fit(a, &self.subst(&entry.key, &map), &self.subst(&entry.val, &map), constrains)
                     };
-                    self.every(learns, self.index_of(b), fits) && self.fields_fit(a, b, learns)
+                    self.every(constrains, self.index_of(b), fits) && self.fields_fit(a, b, constrains)
                 }
                 _ => false,
             },
             Kind::Array(item) => match a.kind {
-                Kind::Class(..) => self.item_type(a).is_some_and(|got| self.relate(&got, item, learns)),
-                _ => self.entries_fit(a, &self.basic().number, item, learns),
+                Kind::Class(..) => self.item_type(a).is_some_and(|got| self.relate(&got, item, constrains)),
+                _ => self.entries_fit(a, &self.basic().number, item, constrains),
             },
-            Kind::Map(key, val) => self.entries_fit(a, key, val, learns),
-            Kind::Tuple(pack) => self.every(learns, pack.items.iter().enumerate(), |(i, want)| {
-                match self.member(a, &Lookup::Name(Key::Number(i as f64 + 1.0))) {
+            Kind::Map(key, val) => self.entries_fit(a, key, val, constrains),
+            Kind::Tuple(pack) => self.every(constrains, pack.items.iter().enumerate(), |(i, want)| {
+                match self.member(a, &self.literal(Key::Number(i as f64 + 1.0))) {
                     None => self.has_nil(want),
-                    Some((got, is_indexed)) => self.relate(&self.optional_if(got, is_indexed), want, learns),
+                    Some((got, is_indexed)) => self.relate(&self.optional_if(got, is_indexed), want, constrains),
                 }
             }),
             Kind::Shape(_) => {
                 let is_plain = matches!(a.kind, Kind::Array(_) | Kind::Map(..));
-                let fits = |entry: Entry| self.entries_fit(a, &entry.key, &entry.val, learns);
+                let fits = |entry: Entry| self.entries_fit(a, &entry.key, &entry.val, constrains);
                 if !is_plain {
-                    self.learn_entries(a, b, learns);
+                    self.constrain_entries(a, b, constrains);
                 }
-                self.fields_fit(a, b, learns)
-                    && if is_plain { self.every(learns, self.index_of(b), fits) } else { self.others_fit(a, b) }
+                self.fields_fit(a, b, constrains)
+                    && if is_plain { self.every(constrains, self.index_of(b), fits) } else { self.others_fit(a, b) }
             }
             _ => false,
         }
@@ -1030,11 +981,11 @@ impl Checker {
     /// The same, and records what the answer says about the type parameters that a call has
     /// still to solve.
     pub(super) fn constrain(&self, a: &Type, b: &Type) -> bool {
-        self.relate(a, b, self.is_open(a) || self.is_open(b))
+        self.relate(a, b, self.has_unsolved(a) || self.has_unsolved(b))
     }
 
     /// A pair being compared counts as fitting, so types that name themselves come to an end.
-    fn relate(&self, a: &Type, b: &Type, learns: bool) -> bool {
+    fn relate(&self, a: &Type, b: &Type, constrains: bool) -> bool {
         /// How many pairs deep a comparison goes. The arguments of a generic type that names
         /// itself can grow at each step, so its pairs never repeat.
         const MOST_PAIRS: u32 = 60;
@@ -1045,25 +996,25 @@ impl Checker {
         if a == b {
             return true;
         }
-        let learns = learns && (self.has_vars(&a) || self.has_vars(&b));
-        let pair = (a.id, b.id, self.is_widening.get());
+        let constrains = constrains && (self.has_vars(&a) || self.has_vars(&b));
+        let pair = (a.id, b.id, self.flow().is_widening.get());
         // Types that do not fit can still say something about a type parameter.
-        if let Some(known) = self.subs.borrow().get(&pair).filter(|fits| **fits || !learns) {
+        if let Some(known) = self.subs.borrow().get(&pair).filter(|fits| **fits || !constrains) {
             return *known;
         }
-        if self.pairs_open.get() >= MOST_PAIRS {
+        if self.flow().pairs_open.get() >= MOST_PAIRS {
             return true;
         }
         self.count_work();
         self.subs.borrow_mut().insert(pair, true);
-        self.pairs_open.set(self.pairs_open.get() + 1);
-        let opened = self.opened.get();
-        let result = self.compute_relate(&a, &b, learns);
-        self.pairs_open.set(self.pairs_open.get() - 1);
+        self.flow().pairs_open.set(self.flow().pairs_open.get() + 1);
+        let unsettled = self.unsettled.get();
+        let result = self.compute_relate(&a, &b, constrains);
+        self.flow().pairs_open.set(self.flow().pairs_open.get() - 1);
         // An open shape can still gain fields, so an answer about it may go stale. One that
-        // teaches something has to do so each time.
+        // adds limits has to do so each time.
         let may_change =
-            learns || a.open_shape().is_some() || b.open_shape().is_some() || self.opened.get() != opened;
+            constrains || a.open_shape().is_some() || b.open_shape().is_some() || self.unsettled.get() != unsettled;
         if may_change {
             self.subs.borrow_mut().remove(&pair);
         } else {
@@ -1075,11 +1026,11 @@ impl Checker {
     /// Whether some value could be of both types.
     pub(super) fn overlap(&self, a: &Type, b: &Type) -> bool {
         let rights = self.members(b);
-        let is_open = |t: &Type| matches!(t.kind, Kind::Unknown | Kind::Var { .. } | Kind::Readonly);
+        let is_unsure = |t: &Type| matches!(t.kind, Kind::Unknown | Kind::Var { .. } | Kind::Readonly);
         self.members(a).iter().any(|left| {
             rights.iter().any(|right| {
-                is_open(left)
-                    || is_open(right)
+                is_unsure(left)
+                    || is_unsure(right)
                     || self.is_sub(left, right)
                     || self.is_sub(right, left)
                     || holds_tables(left)
@@ -1135,31 +1086,31 @@ impl Checker {
                 *bound.borrow_mut() = var.bound().map(|bound| self.subst(&bound, &copies));
             }
         }
-        self.unsolved.borrow_mut().extend(copies.values().cloned());
+        self.flow().unsolved.borrow_mut().extend(copies.values().cloned());
         copies
     }
 
     pub(super) fn unsolved_count(&self) -> usize {
-        self.unsolved.borrow().len()
+        self.flow().unsolved.borrow().len()
     }
 
-    /// Gives what `run` answers, and forgets what it learned.
+    /// Gives what `run` answers, and removes the limits that it added.
     pub(super) fn ask<T>(&self, run: impl FnOnce() -> T) -> T {
-        let (unsolved, learned) = (self.unsolved_count(), self.learned.borrow().len());
+        let (unsolved, limits) = (self.unsolved_count(), self.flow().added_limits.borrow().len());
         let answer = run();
-        self.unlearn(learned);
-        self.unsolved.borrow_mut().truncate(unsolved);
+        self.remove_limits(limits);
+        self.flow().unsolved.borrow_mut().truncate(unsolved);
         answer
     }
 
     /// Whether `t` holds a type parameter that a call has still to solve.
-    pub(super) fn is_open(&self, t: &Type) -> bool {
-        let unsolved = self.unsolved.borrow().clone();
+    pub(super) fn has_unsolved(&self, t: &Type) -> bool {
+        let unsolved = self.flow().unsolved.borrow().clone();
         self.has_vars(t) && unsolved.iter().any(|var| self.mentions(t, var))
     }
 
     /// Records that `a`, or a value of it, goes where `b` is. One of them is a type parameter.
-    fn learn_about(&self, a: &Type, b: &Type) -> bool {
+    fn add_limit(&self, a: &Type, b: &Type) -> bool {
         let (var, other, is_lower) = if b.is_unsolved() { (b, a, true) } else { (a, b, false) };
         let Kind::Var { limits, .. } = &var.kind else { unreachable!("only a type parameter is unsolved") };
         if !is_lower && other.is_unknown() {
@@ -1173,7 +1124,7 @@ impl Checker {
             let (own, across) = if is_lower { (lower, upper) } else { (upper, lower) };
             if !own.contains(&other) {
                 own.push(other.clone());
-                self.learned.borrow_mut().push(Learned { var: var.clone(), is_lower });
+                self.flow().added_limits.borrow_mut().push(AddedLimit { var: var.clone(), is_lower });
             }
             across.clone()
         };
@@ -1182,10 +1133,10 @@ impl Checker {
         })
     }
 
-    /// Forgets each fact after the first `start` ones.
-    pub(super) fn unlearn(&self, start: usize) {
-        for Learned { var, is_lower } in self.learned.borrow_mut().drain(start..).rev() {
-            let Kind::Var { limits, .. } = &var.kind else { unreachable!("only a type parameter has facts") };
+    /// Removes each limit after the first `start` ones.
+    pub(super) fn remove_limits(&self, start: usize) {
+        for AddedLimit { var, is_lower } in self.flow().added_limits.borrow_mut().drain(start..).rev() {
+            let Kind::Var { limits, .. } = &var.kind else { unreachable!("only a type parameter has limits") };
             if let Some(Limits { lower, upper }) = limits.borrow_mut().as_mut() {
                 if is_lower { lower.pop() } else { upper.pop() };
             }
@@ -1194,14 +1145,13 @@ impl Checker {
 
     /// `any` in the place of `t` says nothing about the type parameters in it, so they become
     /// `any` too, unless something else says more.
-    fn learn_any(&self, t: &Type) {
-        let unsolved = self.unsolved.borrow().clone();
-        for var in unsolved.iter().filter(|var| self.fact_of(var).is_none() && self.mentions(t, var)) {
-            self.learn_about(&self.any(), var);
+    fn constrain_to_any(&self, t: &Type) {
+        let unsolved = self.flow().unsolved.borrow().clone();
+        for var in unsolved.iter().filter(|var| self.known_from_limits(var).is_none() && self.mentions(t, var)) {
+            self.add_limit(&self.any(), var);
         }
     }
 
-    /// Records what the index of a table type says about the fields of `a`.
     /// Whether the fields of `a` that `b` does not name are what the `[K]: V` entries of `b` say.
     fn others_fit(&self, a: &Type, b: &Type) -> bool {
         let wanted = self.index_of(b);
@@ -1218,29 +1168,31 @@ impl Checker {
         })
     }
 
-    fn learn_entries(&self, a: &Type, b: &Type, learns: bool) {
-        for entry in self.index_of(b).iter().filter(|_| learns) {
+    /// Records what the index of a table type says about the fields of `a`.
+    fn constrain_entries(&self, a: &Type, b: &Type, constrains: bool) {
+        for entry in self.index_of(b).iter().filter(|_| constrains) {
             let map = self.class_map(b);
-            self.entries_fit(a, &self.subst(&entry.key, &map), &self.subst(&entry.val, &map), learns);
+            self.entries_fit(a, &self.subst(&entry.key, &map), &self.subst(&entry.val, &map), constrains);
         }
     }
 
     /// `{ [K in keyof S]: F<S[K]> }` is solved in reverse, one field at a time.
-    fn learn_mapped(&self, got: &Type, want: &Type) {
-        let Kind::Mapped { keys, val, .. } = &want.kind else { return };
+    fn constrain_mapped(&self, got: &Type, want: &Type) {
+        let Kind::Mapped { key, keys, val } = &want.kind else { return };
         let (Kind::Keyof(source), Some(fields)) = (&keys.kind, self.fields(got)) else { return };
         if !source.is_unsolved() {
             return;
         }
+        let field_type = self.access(source.clone(), key.clone());
         let mut solved = Fields::new();
         for (name, field) in fields {
-            let start = self.unsolved.borrow().len();
+            let start = self.flow().unsolved.borrow().len();
             let part = self.unsolved_copies(std::slice::from_ref(source)).remove(source).expect("it was copied");
-            self.relate(&field.ty, &self.replace_access(val, source, &part), true);
+            self.relate(&field.ty, &self.subst(val, &Subst::from([(field_type.clone(), part.clone())])), true);
             let found = self.solve(start).remove(&part).unwrap_or_else(|| self.unknown());
             solved.insert(name, Field::new(self.non_nil(&found), self.has_nil(&found)));
         }
-        self.learn_about(&self.new_shape(solved, Vec::new()), source);
+        self.add_limit(&self.new_shape(solved, Vec::new()), source);
     }
 
     /// The types of the values that `a` and `b` both take.
@@ -1249,10 +1201,10 @@ impl Checker {
         if both.is_never() { a.clone() } else { both }
     }
 
-    /// What the facts about one type parameter say that it is. The values that go into it say
+    /// What the limits of one type parameter say that it is. The values that go into it say
     /// more than the types that take them, but the parameters of a function that a call gets
     /// say what its other arguments have to be.
-    fn fact_of(&self, var: &Type) -> Option<Type> {
+    fn known_from_limits(&self, var: &Type) -> Option<Type> {
         let Kind::Var { limits, .. } = &var.kind else { return None };
         let limits = limits.borrow();
         let Limits { lower, upper } = limits.as_ref()?;
@@ -1273,14 +1225,15 @@ impl Checker {
 
     /// What the type parameters after the first `start` ones are, as far as anything says so.
     fn known(&self, start: usize) -> Subst {
-        let unsolved = self.unsolved.borrow()[start..].to_vec();
-        let facts: Subst = unsolved.into_iter().filter_map(|var| Some((var.clone(), self.fact_of(&var)?))).collect();
-        facts.keys().map(|var| (var.clone(), self.known_type(var, &facts))).collect()
+        let unsolved = self.flow().unsolved.borrow()[start..].to_vec();
+        let limit = |var: Type| Some((var.clone(), self.known_from_limits(&var)?));
+        let limited: Subst = unsolved.into_iter().filter_map(limit).collect();
+        limited.keys().map(|var| (var.clone(), self.known_type(var, &limited))).collect()
     }
 
-    /// The type of `var`, with what `facts` says about the type parameters in it.
-    fn known_type(&self, var: &Type, facts: &Subst) -> Type {
-        let mut others = facts.clone();
+    /// The type of `var`, with what `limited` says about the type parameters in it.
+    fn known_type(&self, var: &Type, limited: &Subst) -> Type {
+        let mut others = limited.clone();
         let t = others.remove(var).expect("something is known about it");
         if !self.has_vars(&t) {
             return t;
@@ -1292,20 +1245,23 @@ impl Checker {
 
     /// `t` as far as the calls around this point have solved it.
     pub(super) fn so_far(&self, t: &Type) -> Type {
-        if self.unsolved.borrow().is_empty() || !self.has_vars(t) { t.clone() } else { self.subst(t, &self.known(0)) }
+        let is_whole = self.flow().unsolved.borrow().is_empty() || !self.has_vars(t);
+        if is_whole { t.clone() } else { self.subst(t, &self.known(0)) }
     }
 
     /// Ends the search for the type parameters after the first `start` ones, and gives what is
     /// known about them. What is not becomes the bound, or else `unknown`.
     pub(super) fn solve(&self, start: usize) -> Subst {
         let known = self.known(start);
-        let vars = self.unsolved.borrow_mut().split_off(start);
+        let vars = self.flow().unsolved.borrow_mut().split_off(start);
         if start == 0 {
-            self.learned.borrow_mut().clear();
+            self.flow().added_limits.borrow_mut().clear();
         }
         let rest = |var: &Type| {
-            let open = || if var.is_variadic() { self.pack(Pack::open(self.unknown())) } else { self.unknown() };
-            var.bound().unwrap_or_else(open)
+            var.bound().unwrap_or_else(|| {
+                let unknown = self.unknown();
+                if var.is_variadic() { self.pack(Pack::repeating(unknown)) } else { unknown }
+            })
         };
         let missing: Subst =
             vars.iter().filter(|var| !known.contains_key(var)).map(|var| (var.clone(), rest(var))).collect();
@@ -1317,8 +1273,8 @@ impl Checker {
                 *bound.borrow_mut() = Some(solved[var].clone());
             }
         }
-        // The calls around this one may have learned something in terms of these.
-        for var in self.unsolved.borrow().iter() {
+        // The calls around this one may have limits in terms of these.
+        for var in self.flow().unsolved.borrow().iter() {
             let Kind::Var { limits, .. } = &var.kind else { continue };
             if let Some(Limits { lower, upper }) = limits.borrow_mut().as_mut() {
                 lower.iter_mut().chain(upper).for_each(|t| *t = self.subst(t, &solved));
@@ -1328,23 +1284,7 @@ impl Checker {
     }
 
     pub(super) fn mentions(&self, t: &Type, var: &Type) -> bool {
-        let marker = self.text_literal("nvelope: mentions");
-        self.subst(t, &Subst::from([(var.clone(), marker)])) != *t
-    }
-
-    /// `t` with each `S[K]` replaced by `with`.
-    fn replace_access(&self, t: &Type, object: &Type, with: &Type) -> Type {
-        let each = |list: &[Type]| list.iter().map(|inner| self.replace_access(inner, object, with)).collect();
-        if let Some(writable) = &t.writable {
-            return self.readonly(&self.replace_access(writable, object, with));
-        }
-        match &t.kind {
-            Kind::Access(inner, _) if inner == object => with.clone(),
-            Kind::Class(decl, args) => self.class(decl, each(args)),
-            Kind::Array(item) => self.array(self.replace_access(item, object, with)),
-            Kind::Union(members) => self.union(each(members)),
-            _ => t.clone(),
-        }
+        t == var || self.has_vars(t) && t.has_part(&mut |part| self.mentions(part, var))
     }
 
     /// One pack that holds the values of each of `packs`.

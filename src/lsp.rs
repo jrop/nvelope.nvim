@@ -2,21 +2,22 @@
 //! one checker that answers every question about them. A check of the whole project goes file
 //! by file, and the server reads its messages in between.
 use crate::check::{
-    Checker, Completion, CompletionKind, Finding, Keeper, Origin, SignatureHelp, Symbol, SymbolKind, TypedToken,
+    Checker, Code, Completion, CompletionKind, Finding, Keeper, Level, Origin, Report, SignatureHelp, Symbol,
+    SymbolKind, TypedToken,
 };
 use crate::types::syntax::TokenType;
 use crate::parser::pretty;
-use crate::{Error, Result, deps, files, nvim};
+use crate::{Error, Result, build, deps, files, nvim};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-/// How long nobody has to type before the server reads the new text.
+/// How long nobody has to type before the server checks the new text.
 const PAUSE: Duration = Duration::from_millis(200);
 
 const METHOD_NOT_FOUND: i32 = -32601;
@@ -176,6 +177,12 @@ fn notify(method: &str, params: Value) {
     send(json!({ "method": method, "params": params }));
 }
 
+/// Tells the user about a problem that belongs to no file.
+fn warn(problem: &str) {
+    const WARNING: u8 = 2;
+    notify("window/showMessage", json!({ "type": WARNING, "message": format!("nvl: {problem}") }));
+}
+
 /// The next whole message, or None at the end of the input.
 fn read_message(input: &mut impl BufRead) -> Option<Vec<u8>> {
     let mut length = None;
@@ -224,7 +231,7 @@ fn markdown(text: &str) -> Option<Value> {
     (!text.is_empty()).then(|| json!({ "kind": "markdown", "value": text }))
 }
 
-fn diagnostic(finding: &Finding, lines: &[&[u8]]) -> Value {
+fn diagnostic(finding: &Finding, level: Level, lines: &[&[u8]]) -> Value {
     const ERROR: u32 = 1;
     const WARNING: u32 = 2;
     let span = finding.span;
@@ -235,8 +242,8 @@ fn diagnostic(finding: &Finding, lines: &[&[u8]]) -> Value {
             "start": position(lines, span.line, span.column as usize - 1),
             "end": position(lines, span.line, end),
         },
-        "severity": if finding.is_warning() { WARNING } else { ERROR },
-        "code": finding.code,
+        "severity": if level == Level::Warning { WARNING } else { ERROR },
+        "code": finding.code.name(),
         "source": "nvl",
         "message": finding.message,
     })
@@ -368,37 +375,52 @@ struct Cursor {
 struct Server {
     /// What the server knows about the project, with the text of each open file.
     keeper: Keeper,
-    /// A file to read before something asks about it, once nobody typed until then.
-    to_read: Option<(String, Instant)>,
-    /// Whether a check of the whole project goes on.
-    is_checking: bool,
+    /// The file with the newest text, which a check reads first, before something asks about it.
+    to_read: Option<String>,
+    /// When the check of the whole project goes on, until it is done.
+    check_at: Option<Instant>,
+    /// The files whose text changed since the last check of the whole project.
+    edited: BTreeSet<String>,
     /// The files that the client shows diagnostics of.
     shown: BTreeSet<String>,
+    /// Why the last build failed.
+    build_problem: Option<String>,
     is_shut_down: bool,
 }
 
 /// The work that no request waits for
 impl Server {
-    /// Does one piece of the work: it reads the file that someone types in, or it checks one
+    /// Does one piece of the check: it reads the file that someone typed in, or it checks one
     /// file of the project.
     fn work(&mut self) -> Result<()> {
-        if let Some((path, _)) = self.to_read.take_if(|(_, due)| *due <= Instant::now()) {
-            if self.keeper.buffers.contains_key(&path) {
-                self.keeper.ask(|checker| {
-                    checker.prepare(&path);
-                    Ok(())
-                })?;
-            }
-        } else if self.is_checking && !self.keeper.ask(|checker| Ok(checker.check_next()))? {
-            self.is_checking = false;
-            let findings = self.keeper.ask(|checker| Ok(checker.check()?.findings))?;
-            self.show(&findings)?;
+        if let Some(path) = self.to_read.take() {
+            return self.keeper.ask(|checker| {
+                checker.prepare(&path);
+                Ok(())
+            });
         }
-        Ok(())
+        if self.keeper.ask(|checker| Ok(checker.check_next()))? {
+            return Ok(());
+        }
+        self.check_at = None;
+        let report = self.keeper.ask(Checker::check)?;
+        self.show(&report)
     }
 
-    fn check_project(&mut self) {
-        (self.keeper.is_stale, self.is_checking) = (true, true);
+    fn check_project(&mut self, at: Instant) {
+        self.keeper.is_stale = true;
+        self.check_at = Some(at);
+    }
+
+    /// Runs the build scripts, whose modules the next check reads. A problem that lasts for
+    /// several saves is shown once.
+    fn build(&mut self) {
+        let root = Path::new(&self.keeper.root);
+        let problem = build::run(root, root, false).err().map(|Error(problem)| problem);
+        if let Some(problem) = problem.as_ref().filter(|_| problem != self.build_problem) {
+            warn(problem);
+        }
+        self.build_problem = problem;
     }
 
     fn full_path(&self, path: &str) -> String {
@@ -409,34 +431,57 @@ impl Server {
     fn text(&self, path: &str) -> Result<Vec<u8>> {
         match self.keeper.buffers.get(path) {
             Some(text) => Ok(text.clone().into_bytes()),
-            None => Ok(files::read(std::path::Path::new(&self.full_path(path)))?.unwrap_or_default()),
+            None => Ok(files::read(Path::new(&self.full_path(path)))?.unwrap_or_default()),
         }
     }
 
-    fn show(&mut self, findings: &[Finding]) -> Result<()> {
+    /// Whether the client has a text that does not parse and that is not on disk, as in the
+    /// middle of an edit.
+    fn is_half_written(&self, findings: &[Finding]) -> Result<bool> {
+        for finding in findings.iter().filter(|finding| finding.code == Code::Syntax) {
+            let Some(text) = self.keeper.buffers.get(&finding.path) else { continue };
+            if files::read(Path::new(&self.full_path(&finding.path)))?.as_deref() != Some(text.as_bytes()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Shows what a check of the whole project found. Half-written code gives wrong findings in
+    /// the files that use it or that it uses, so only the edited files then show new ones.
+    fn show(&mut self, report: &Report) -> Result<()> {
+        let edited = std::mem::take(&mut self.edited);
         let mut by_path: BTreeMap<String, Vec<&Finding>> =
-            std::mem::take(&mut self.shown).into_iter().map(|path| (path, Vec::new())).collect();
-        for finding in findings {
+            self.shown.iter().map(|path| (path.clone(), Vec::new())).collect();
+        for finding in &report.findings {
             by_path.entry(finding.path.clone()).or_default().push(finding);
-            self.shown.insert(finding.path.clone());
+        }
+        if self.is_half_written(&report.findings)? {
+            by_path.retain(|path, _| edited.contains(path));
         }
         for (path, findings) in by_path {
+            if findings.is_empty() {
+                self.shown.remove(&path);
+            } else {
+                self.shown.insert(path.clone());
+            }
             let full = self.full_path(&path);
             let text = self.text(&path)?;
             let lines = lines_of(&text);
-            let diagnostics: Vec<Value> = findings.iter().map(|finding| diagnostic(finding, &lines)).collect();
+            let show = |finding: &&Finding| diagnostic(finding, report.levels.of(finding.code), &lines);
+            let diagnostics: Vec<Value> = findings.iter().map(show).collect();
             let params = json!({ "uri": uri_from_path(&full), "diagnostics": diagnostics });
             notify("textDocument/publishDiagnostics", params);
         }
         Ok(())
     }
 
-    /// Takes the new text of a file, and reads it once nobody types, so that hover does not
-    /// have to wait for a large one.
+    /// Takes the new text of a file, and checks the project once nobody types.
     fn take_text(&mut self, path: String, text: String) {
         self.keeper.buffers.insert(path.clone(), text);
-        self.keeper.is_stale = true;
-        self.to_read = Some((path, Instant::now() + PAUSE));
+        self.edited.insert(path.clone());
+        self.to_read = Some(path);
+        self.check_project(Instant::now() + PAUSE);
     }
 }
 
@@ -462,12 +507,14 @@ impl Server {
             "initialized" => {
                 // A check of the project reports a manifest or a lock that it cannot read.
                 if let Ok(Some(problem)) = deps::install_problem(Some(Path::new(&self.keeper.root))) {
-                    const WARNING: u8 = 2;
-                    notify("window/showMessage", json!({ "type": WARNING, "message": format!("nvl: {problem}") }));
+                    warn(&problem);
                 }
-                self.check_project()
+                self.check_project(Instant::now())
             }
-            "textDocument/didSave" => self.check_project(),
+            "textDocument/didSave" => {
+                self.build();
+                self.check_project(Instant::now())
+            }
             "textDocument/didOpen" => {
                 let params: DocumentParams = read_params(params)?;
                 if let Some((path, text)) = self.path_of(&params.text_document).zip(params.text_document.text) {
@@ -484,7 +531,9 @@ impl Server {
                 let params: DocumentParams = read_params(params)?;
                 if let Some(path) = self.path_of(&params.text_document) {
                     self.keeper.buffers.remove(&path);
-                    self.keeper.is_stale = true;
+                    self.to_read.take_if(|to_read| *to_read == path);
+                    self.edited.insert(path);
+                    self.check_project(Instant::now() + PAUSE);
                 }
             }
             _ => {}
@@ -664,17 +713,10 @@ impl Server {
     /// The next message, or None when there is work to do before it comes. Messages that came
     /// in go first.
     fn next_message(&self, messages: &Receiver<Message>) -> std::result::Result<Option<Message>, RecvTimeoutError> {
-        if self.is_checking {
-            return match messages.try_recv() {
-                Ok(message) => Ok(Some(message)),
-                Err(TryRecvError::Empty) => Ok(None),
-                Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
-            };
-        }
-        let Some((_, due)) = &self.to_read else {
+        let Some(at) = self.check_at else {
             return messages.recv().map(Some).map_err(|_| RecvTimeoutError::Disconnected);
         };
-        match messages.recv_timeout(due.saturating_duration_since(Instant::now())) {
+        match messages.recv_timeout(at.saturating_duration_since(Instant::now())) {
             Err(RecvTimeoutError::Timeout) => Ok(None),
             message => message.map(Some),
         }
@@ -687,7 +729,7 @@ impl Server {
                 Some(message) => self.handle(message),
                 None => {
                     if let Err(Error(text)) = self.work() {
-                        self.is_checking = false;
+                        self.check_at = None;
                         notify("window/logMessage", json!({ "type": 1, "message": format!("nvl: {text}") }));
                     }
                 }
@@ -712,8 +754,10 @@ pub fn run() -> Result<u8> {
         let mut server = Server {
             keeper,
             to_read: None,
-            is_checking: false,
+            check_at: None,
+            edited: BTreeSet::new(),
             shown: BTreeSet::new(),
+            build_problem: None,
             is_shut_down: false,
         };
         server.serve(&messages);

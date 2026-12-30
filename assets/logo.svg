@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="16 8 488 488" role="img" aria-labelledby="title">
+  <title id="title">nvelope: an envelope whose folds form the letter N, with a crescent moon at its corner</title>
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b2a78"/>
+      <stop offset="1" stop-color="#17163f"/>
+    </linearGradient>
+    <linearGradient id="flap" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5b5bea"/>
+      <stop offset="1" stop-color="#3d3ab8"/>
+    </linearGradient>
+    <linearGradient id="left" gradientUnits="userSpaceOnUse" x1="0" y1="400" x2="0" y2="150">
+      <stop offset="0" stop-color="#14b8a6"/>
+      <stop offset="1" stop-color="#4fe3cf"/>
+    </linearGradient>
+    <linearGradient id="diagonal" gradientUnits="userSpaceOnUse" x1="70" y1="150" x2="410" y2="400">
+      <stop offset="0" stop-color="#8af5e3"/>
+      <stop offset="0.5" stop-color="#3fd0ea"/>
+      <stop offset="1" stop-color="#4aa3fb"/>
+    </linearGradient>
+    <linearGradient id="right" gradientUnits="userSpaceOnUse" x1="0" y1="400" x2="0" y2="150">
+      <stop offset="0" stop-color="#3b6ff0"/>
+      <stop offset="1" stop-color="#62b6ff"/>
+    </linearGradient>
+    <linearGradient id="night" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b5bea"/>
+      <stop offset="1" stop-color="#2b2a78"/>
+    </linearGradient>
+    <linearGradient id="moon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#a5eef0"/>
+    </linearGradient>
+    <clipPath id="outline"><rect x="36" y="132" width="408" height="296" rx="44"/></clipPath>
+    <mask id="badge">
+      <rect width="512" height="512" fill="#fff"/>
+      <circle cx="430" cy="130" r="70" fill="#000"/>
+    </mask>
+  </defs>
+  <g mask="url(#badge)">
+    <g clip-path="url(#outline)">
+      <rect x="36" y="132" width="408" height="296" fill="url(#body)"/>
+      <path d="M36 428L240 258L444 428Z" fill="#4340c0" opacity="0.55"/>
+      <path d="M444 132V150L262 318V290Z" fill="#0b0a2b" opacity="0.45"/>
+      <path d="M36 132H444L240 316Z" fill="url(#flap)"/>
+      <path d="M444 132L240 316L240 300L426 132Z" fill="#a9b4ff"/>
+      <path d="M36 132H122L444 428H358Z" fill="url(#diagonal)"/>
+      <path d="M36 132L104 194.5V428H36Z" fill="url(#left)"/>
+      <path d="M376 132H444V428L376 365.5Z" fill="url(#right)"/>
+    </g>
+  </g>
+  <circle cx="430" cy="130" r="54" fill="url(#night)"/>
+  <path d="M432 93A37 37 0 1 0 467 134A29 29 0 1 1 432 93Z" fill="url(#moon)"/>
+</svg>

@@ -1,47 +1,15 @@
-//! `nvl init`. `jrop/test.nvim` is a small stand-in here, so these tests need no network. CI
-//! also makes a project with the real one.
+//! `nvl init`.
 use super::*;
-use nvelope::scaffold::TEST_REF;
 
-/// Runs each `spec/*_spec.lua` file, as `test.nvim` does.
-const RUNNER: &str = "\
-local cases = require 'test.cases'
-local M = { assert = { equal = function(got, want) assert(got == want) end } }
-function M.describe(name, body) body() end
-function M.it(name, body) cases[#cases + 1] = { name = name, body = body } end
-function M.main()
-  package.path = './lua/?.lua;./lua/?/init.lua;' .. package.path
-  local filter = arg[1] == '--filter' and arg[2] or ''
-  local passed = 0
-  for _, path in ipairs(vim.fn.glob('spec/*_spec.lua', true, true)) do
-    print(path)
-    dofile(path)
-  end
-  for _, case in ipairs(cases) do
-    if case.name:find(filter, 1, true) then
-      case.body()
-      passed = passed + 1
-    end
-  end
-  io.stdout:write(passed .. ' passed, 0 failed\\n')
-end";
-
-/// A folder that stands in for GitHub.
-fn hub() -> Remote {
-    let test = Remote::of(Project::named("jrop/test.nvim", &[]));
-    test.commit(
-        &[("lua/test/init.lua", &main_guarded(RUNNER)), ("lua/test/cases.lua", "return {}\n")],
-        Some(TEST_REF),
-    );
-    test
+fn init_with(project: &Project, arguments: &[&str], git_settings: &str) -> Output {
+    let settings = project.write_beside("gitconfig", git_settings);
+    let mut command = project.nvl_command(&[&["init"], arguments].concat());
+    finish(command.env("GIT_CONFIG_GLOBAL", settings).env("GIT_CONFIG_NOSYSTEM", "1"))
 }
 
-fn init_with(project: &Project, arguments: &[&str], hub: &Path) -> Output {
-    finish(github_at(&mut project.nvl_command(&[&["init"], arguments].concat()), hub))
-}
-
+/// For a user without settings of git.
 fn init(project: &Project, arguments: &[&str]) -> Output {
-    init_with(project, arguments, &hub().0.folder.0)
+    init_with(project, arguments, "")
 }
 
 /// A new project in a folder of the name `foo.nvim`.
@@ -63,16 +31,24 @@ fn scaffolds_a_project_that_passes_its_format_check_and_its_type_check() {
 }
 
 #[test]
-fn names_the_project_after_its_directory_and_vendors_test_nvim_as_a_dev_dependency() {
+fn names_the_project_after_its_directory_and_needs_no_dependency() {
     let project = foo();
     let manifest = project.json("nvelope.json");
     assert_eq!(manifest["name"], "foo");
     assert_eq!(manifest["libs"], json!(["neovim"]));
-    assert_eq!(
-        manifest["dev_dependencies"],
-        json!({ "test": { "repo": "jrop/test.nvim", "ref": TEST_REF, "entry": "test" } })
-    );
-    assert!(project.has("lua/foo/vendor/test.lua"));
+    assert_eq!(manifest.get("dev_dependencies"), None);
+    project.nvl(&["install", "--frozen"]).ok();
+}
+
+#[test]
+fn names_the_schema_of_the_manifest_on_its_first_line() {
+    let url = "https://github.com/jrop/nvelope.nvim/releases/latest/download/nvelope.schema.json";
+    let project = foo();
+    assert!(project.read("nvelope.json").starts_with(&format!("{{\n  \"$schema\": \"{url}\",\n")));
+    let schema: Json = serde_json::from_str(include_str!("../../assets/nvelope.schema.json")).unwrap();
+    for key in project.json("nvelope.json").as_object().unwrap().keys() {
+        assert!(schema["properties"].get(key).is_some(), "{key}");
+    }
 }
 
 #[test]
@@ -88,7 +64,6 @@ fn takes_the_name_it_is_given_over_the_directory() {
     init(&project, &["baz"]).ok();
     assert_eq!(project.json("nvelope.json")["name"], "baz");
     assert!(project.has("lua/baz.lua"));
-    assert!(project.has("lua/baz/vendor/test.lua"));
 }
 
 #[test]
@@ -134,15 +109,6 @@ fn keeps_the_files_a_directory_already_has_and_reports_each_one() {
 }
 
 #[test]
-fn leaves_a_scaffold_that_install_completes_when_the_clone_fails() {
-    let (project, empty) = (Project::named("foo.nvim", &[]), Project::new(&[]));
-    init_with(&project, &[], &empty.root).fails("run `nvl install`");
-    assert!(project.has("mise.toml"));
-    finish(github_at(&mut project.nvl_command(&["install"]), &hub().0.folder.0)).ok();
-    assert!(project.has("lua/foo/vendor/test.lua"));
-}
-
-#[test]
 fn warns_that_a_checkout_pins_a_version_that_may_be_unreleased() {
     let output = init(&Project::named("foo.nvim", &[]), &[]);
     let warning = format!("warning: pinned unreleased nvelope {} in mise.toml", version());
@@ -151,10 +117,8 @@ fn warns_that_a_checkout_pins_a_version_that_may_be_unreleased() {
 }
 
 #[test]
-fn scaffolds_a_module_whose_spec_passes_under_the_vendored_runner() {
-    let project = foo();
-    let stdout = run_script(&project.root, "lua/foo/vendor/test.lua", &[]);
-    contains(&stdout, "1 passed, 0 failed");
+fn scaffolds_a_module_whose_spec_passes() {
+    contains(&foo().nvl(&["test"]).ok(), "1 passed, 0 failed");
 }
 
 // ----------------------------------------------------------------------------
@@ -236,7 +200,7 @@ fn writes_a_github_workflow_that_runs_the_ci_script() {
 }
 
 #[test]
-fn writes_a_github_workflow_that_restores_the_dev_dependencies_first() {
+fn writes_a_github_workflow_that_restores_the_dependencies_first() {
     let workflow = foo().read(WORKFLOW);
     let install = workflow.find("run: nvl install --frozen").unwrap();
     assert!(install < workflow.find("run: nvl run ci").unwrap());
@@ -257,7 +221,7 @@ fn pins_the_tools_for_mise_and_leaves_the_scripts_to_the_manifest() {
 
 #[test]
 fn writes_a_lint_script_that_finds_nothing_to_report_in_the_new_project() {
-    contains(&foo().nvl(&["run", "lint"]).ok(), "0 errors, 0 warnings");
+    contains(&foo().nvl(&["run", "lint"]).stderr, "0 errors, 0 warnings");
 }
 
 #[test]
@@ -270,12 +234,124 @@ fn writes_a_test_script_that_builds_then_runs_the_specs_with_its_arguments() {
     contains(&project.nvl(&["run", "test"]).ok(), "1 passed, 0 failed");
 }
 
-/// git ignores the vendored runner, so a fresh clone lacks it.
+// ----------------------------------------------------------------------------
+// Branches
+// ----------------------------------------------------------------------------
+
+fn branch(project: &Project) -> String {
+    git(&project.root, &["symbolic-ref", "--short", "HEAD"])
+}
+
+fn publish_settings(project: &Project) -> Option<Json> {
+    project.json("nvelope.json").get("publish").cloned()
+}
+
 #[test]
-fn stops_a_script_with_a_hint_to_install_in_a_fresh_clone() {
-    let project = foo();
-    project.remove("lua/foo/vendor/test.lua");
-    let output = project.nvl(&["run", "ci"]);
-    assert_eq!(output.code, Some(1));
-    assert_eq!(output.stderr, "nvl: not installed: test; run `nvl install`\n");
+fn starts_a_new_repository_on_src_and_releases_to_main() {
+    let project = Project::named("foo.nvim", &[]);
+    let out = init(&project, &[]).ok();
+    assert_eq!((branch(&project).as_str(), publish_settings(&project)), ("src", Some(json!({}))));
+    contains(&out, "You write on the branch src. nvl publish writes plain Lua to main,");
+    contains(&out, "Push main before src.");
+}
+
+#[test]
+fn releases_to_the_default_branch_that_the_users_git_settings_name() {
+    let project = Project::named("foo.nvim", &[]);
+    init_with(&project, &[], "[init]\ndefaultBranch = trunk\n").ok();
+    assert_eq!((branch(&project).as_str(), publish_settings(&project)), ("src", Some(json!({ "line": "trunk" }))));
+}
+
+#[test]
+fn releases_to_the_first_branch_of_a_repository_without_commits() {
+    let project = Project::named("foo.nvim", &[("README.md", "# foo\n")]);
+    git(&project.root, &["init", "-q", "-b", "master"]);
+    git(&project.root, &["add", "README.md"]);
+    contains(&init(&project, &[]).ok(), "git push origin master v0.1.0 src/v0.1.0");
+    assert_eq!((branch(&project).as_str(), publish_settings(&project)), ("src", Some(json!({ "line": "master" }))));
+    assert_eq!(git(&project.root, &["diff", "--cached", "--name-only"]), "README.md");
+}
+
+#[test]
+fn releases_to_main_when_the_first_branch_is_src_already() {
+    let project = Project::named("foo.nvim", &[]);
+    git(&project.root, &["init", "-q", "-b", "src"]);
+    init(&project, &[]).ok();
+    assert_eq!((branch(&project).as_str(), publish_settings(&project)), ("src", Some(json!({}))));
+}
+
+#[test]
+fn tests_on_every_neovim_what_the_users_of_each_kind_of_project_install() {
+    let test_all = |project: &Project| project.json("nvelope.json")["scripts"]["test:all"].as_str().unwrap().to_string();
+    let versions = "nvl run --neovim 0.10.4,0.11.7,0.12.6,0.13.0,nightly test";
+    assert_eq!(test_all(&foo()), format!("{versions} -- --lower"));
+    let remote = Remote::new();
+    remote.commit(&[("README.md", "# foo\n")], None);
+    init(&remote.0, &[]).ok();
+    assert_eq!(test_all(&remote.0), versions);
+}
+
+/// `init` changed no branch, left publishing off, and names `line` in the steps that turn it on.
+#[track_caller]
+fn leaves_publishing_off(project: &Project, line: &str) {
+    let before = branch(project);
+    let out = init(project, &[]).ok();
+    assert_eq!((branch(project), publish_settings(project)), (before, None));
+    contains(&out, &format!("nvl publish is off, because this repository has commits, and people may install {line}."));
+}
+
+#[test]
+fn changes_no_branch_of_a_repository_with_commits_and_says_how_to_publish() {
+    let remote = Remote::new();
+    remote.commit(&[("README.md", "# foo\n")], None);
+    leaves_publishing_off(&remote.0, "main");
+}
+
+#[test]
+fn names_the_default_branch_of_the_remote_that_a_repository_was_cloned_from() {
+    let remote = Remote::new();
+    git(&remote.0.root, &["switch", "-q", "-c", "trunk"]);
+    remote.commit(&[("README.md", "# foo\n")], None);
+    let clone = Project::named("foo.nvim", &[]);
+    git(&clone.root, &["clone", "-q", &remote.url(), "."]);
+    git(&clone.root, &["switch", "-q", "-c", "idea"]);
+    leaves_publishing_off(&clone, "trunk");
+}
+
+#[test]
+fn takes_no_repository_for_new_when_only_its_current_branch_has_no_commits() {
+    let remote = Remote::new();
+    remote.commit(&[("README.md", "# foo\n")], None);
+    git(&remote.0.root, &["switch", "-q", "--orphan", "fresh"]);
+    leaves_publishing_off(&remote.0, "fresh");
+}
+
+#[test]
+fn leaves_the_branches_of_a_repository_around_the_project_alone() {
+    let project = Project::named("parent/foo.nvim", &[]);
+    git(project.root.parent().unwrap(), &["init", "-q", "-b", "main"]);
+    let out = init(&project, &[]).ok();
+    assert_eq!((branch(&project).as_str(), publish_settings(&project)), ("main", None));
+    assert_eq!(out, "initialized foo\n");
+}
+
+#[test]
+fn prints_the_steps_of_a_first_release_that_work() {
+    let (project, remote) = (Project::named("foo.nvim", &[]), Project::named("remote.git", &[]));
+    git(&remote.root, &["init", "-q", "--bare"]);
+    let out = init(&project, &[]).ok();
+    git(&project.root, &["config", "user.name", "t"]);
+    git(&project.root, &["config", "user.email", "t@t"]);
+    git(&project.root, &["remote", "add", "origin", &remote.root()]);
+    git(&project.root, &["add", "."]);
+    git(&project.root, &["commit", "-q", "-m", "First version"]);
+    contains(&out, "\n  nvl publish v0.1.0\n");
+    project.nvl(&["publish", "v0.1.0", "--yes"]).ok();
+    for push in out.lines().map(str::trim).filter(|line| line.starts_with("git push")) {
+        git(&project.root, &push.split(' ').skip(1).collect::<Vec<_>>());
+    }
+    let released = git(&remote.root, &["ls-tree", "-r", "--name-only", "main"]);
+    contains(&released, "lua/foo.lua");
+    assert!(!released.contains("spec/"), "{released}");
+    contains(&git(&remote.root, &["ls-tree", "-r", "--name-only", "src"]), "spec/foo_spec.lua");
 }

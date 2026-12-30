@@ -26,7 +26,8 @@ walk { n = 1 }
 
 #[test]
 fn gives_up_a_file_that_takes_too_much_work_until_its_text_changes() {
-    let large = "local n = 0\n".to_string() + &"n = n + 1\n".repeat(400);
+    let comment = "--- @diagnostic disable-next-line: undefined-global\n";
+    let large = "local n = 0\n".to_string() + &"n = n + 1\n".repeat(400) + comment + "print(nothing)\n";
     let folder = project(&[("lua/demo/large.lua", &large), ("lua/demo/small.lua", "print(1 + {})\n")]);
     with_deep_stack(|| {
         let mut keeper = Keeper::new(&folder.0).unwrap();

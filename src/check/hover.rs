@@ -1,6 +1,6 @@
 //! Says what each name in a file holds, as the check sees it at that place.
 use super::program::File;
-use super::signals::Fact;
+use super::signals::Query;
 use super::types::{Kind as TypeKind, Pack, Type, key_text};
 use super::Checker;
 use crate::parser::{Kind, NodeId, Tree};
@@ -175,7 +175,7 @@ impl Checker {
     }
 
     fn text_above_type(&self, name: &str) -> String {
-        for path in self.listed(Fact::Names, name).iter() {
+        for path in self.listed(Query::Names, name).iter() {
             let found = self.find_declaration(path, name);
             let mut texts = found.blocks.iter().map(|block| text_of(&found.docs, *block));
             if let Some(text) = texts.find(|text| !text.is_empty()) {

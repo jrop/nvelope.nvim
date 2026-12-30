@@ -1,7 +1,7 @@
 //! Which names a value has, and where they are defined.
 use super::Checker;
-use super::program::only_adds_facts;
-use super::signals::Fact;
+use super::program::only_adds_behavior;
+use super::signals::Query;
 use super::types::{Entry, Fields, Kind, Origin, Type};
 use crate::literal::Key;
 use crate::parser::Span;
@@ -90,7 +90,7 @@ impl Checker {
 
     /// Adds the names one level below a global path.
     fn add_global_names(&self, path: &str, out: &mut BTreeSet<Vec<u8>>) {
-        let children = self.listed(Fact::Children, path);
+        let children = self.listed(Query::Children, path);
         out.extend(children.iter().map(|child| child.as_bytes()[path.len() + 1..].to_vec()));
         let class = self.declared(path, Vec::new());
         if let Some(class) = class.filter(|class| !self.force(class).is_namespace()) {
@@ -164,7 +164,7 @@ impl Checker {
 
     /// The fields that the current file gives a table of another file.
     fn added_fields(&self, shape: &Type) -> Fields {
-        let file = self.flow.file.borrow().clone();
+        let file = self.flow().file.borrow().clone();
         file.and_then(|file| file.learned.added.borrow().get(&shape.id).cloned()).unwrap_or_default()
     }
 
@@ -172,11 +172,11 @@ impl Checker {
     pub(super) fn global_origins(&self, path: &str) -> Vec<Origin> {
         let name = path.rsplit('.').next().unwrap_or(path);
         let mut out = Vec::new();
-        for source in self.listed(Fact::Paths, path).iter() {
+        for source in self.listed(Query::Paths, path).iter() {
             let (docs, tree) = (self.docs(source), self.source(source));
-            for definition in self.definitions(source).get(path).into_iter().flatten() {
+            for definition in self.global_writes(source).get(path).into_iter().flatten() {
                 let line = tree.tree.span(definition.statement).line;
-                if !only_adds_facts(docs.before(line).map(|block| docs.doc(block))) {
+                if !only_adds_behavior(docs.before(line).map(|block| docs.doc(block))) {
                     out.push(self.word_origin(source, line, name));
                 }
             }
@@ -191,7 +191,7 @@ impl Checker {
             return self.each_declared_field(name, field.as_bytes(), |path, field| self.byte_origin(path, field.start));
         }
         let mut out = Vec::new();
-        for path in self.listed(Fact::Names, name).iter() {
+        for path in self.listed(Query::Names, name).iter() {
             let found = self.find_declaration(path, name);
             let docs = &found.docs;
             for block in &found.blocks {
@@ -206,7 +206,7 @@ impl Checker {
     /// What `see` gives for each `@field` line of a class that declares the field.
     fn each_declared_field<T>(&self, class: &str, field: &[u8], see: impl Fn(&str, &DocField) -> T) -> Vec<T> {
         let mut out = Vec::new();
-        for path in self.listed(Fact::Names, class).iter() {
+        for path in self.listed(Query::Names, class).iter() {
             let found = self.find_declaration(path, class);
             for block in &found.blocks {
                 let classes = found.docs.doc(*block).classes.iter().filter(|declared| declared.name == class);

@@ -1,5 +1,5 @@
 //! Functions that nothing reads.
-use crate::{check, project};
+use crate::{Code, check, project};
 
 /// Checks that the functions which nothing reads are those of `wanted`, such as `M.old`, and
 /// that nothing else is wrong.
@@ -7,7 +7,7 @@ fn finds_unused(files: &[(&str, &str)], wanted: &[&str]) {
     let folder = project(files);
     let mut got: Vec<String> = Vec::new();
     for finding in check(&folder.0) {
-        let name = finding.message.split('`').nth(1).filter(|_| finding.code == "unused-function");
+        let name = finding.message.split('`').nth(1).filter(|_| finding.code == Code::UnusedFunction);
         let shown = format!("{}:{}: {}: {}", finding.path, finding.span.line, finding.code, finding.message);
         got.push(name.map_or(shown, str::to_string));
     }
@@ -28,10 +28,11 @@ local M = {}
 function M.used() return 1 end
 function M.old() return 2 end
 M.older = function() return 3 end
+M.oldest = || -> 4
 return M
 "#),
         ],
-        &["M.old", "M.older"],
+        &["M.old", "M.older", "M.oldest"],
     );
 }
 

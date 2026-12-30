@@ -207,3 +207,21 @@ set(1, 'width', { width = 'a', height = 1 })
 "#,
     );
 }
+
+#[test]
+fn treats_a_variable_that_holds_one_name_like_the_name() {
+    expects(
+        r#"
+--- @class demo.Made
+local Made = {}
+local name = 'size'
+Made[name] = function() return 1 end
+print(Made.size() + 1)
+print(Made.width) -- expect: undefined-field
+local options, missing = { a = 1 }, 'b'
+print(options[missing]) -- expect: undefined-field
+print(options.b) -- expect: undefined-field
+return Made
+"#,
+    );
+}

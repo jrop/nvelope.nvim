@@ -58,7 +58,11 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   tuis.nvim).
 - A project checks a value at run time against a type that its annotations
   already declare, with an error that names the wrong field (consumers: the
-  same plugins).
+  same plugins). The check then knows the type of that value, also without a new variable
+  (owner: jrop, 2026-12-29).
+- An author's generated files follow the code: a save in the editor writes them, and the check
+  warns about an old one (owner: jrop, 2026-12-29, consumer: projects that check values at run
+  time, where a new check needs new generated code).
 - A project adds a test that an annotation cannot express, such as a range
   (consumers: canvas.nvim, hot.nvim, mise.nvim).
 
@@ -69,6 +73,13 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   their CI).
 - The check separates errors from warnings. Only errors fail it, unless the
   project asks for more (consumers: nvelope and tuis.nvim, which ask for more).
+- A project chooses which kinds of findings are errors, warnings, or off, and the check says
+  how many are off. The defaults stay strict (owner: jrop, 2026-12-29, consumers: existing
+  projects that start to use the check).
+- An editor completes and explains the project's settings, from a schema that comes with each
+  release (owner: jrop, 2026-12-29, consumer: jrop).
+- An author sees only findings in the quickfix list of `:make`, because `nvl check`
+  writes its summary to stderr (owner: jrop, 2026-12-29, consumer: jrop).
 - An author states each call that a callback has to take, such as an error or a
   result, and a test of one value says what the other is (owner: jrop, consumer:
   tuis.nvim).
@@ -83,9 +94,12 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - An author learns where other code can run in the middle of a function, and
   where a function that waits cannot be used (owner: jrop, 2026-12-23. No sibling
   plugin suspends a coroutine yet).
-- An author sees the findings in the editor after each save, and the type of the
-  name under the cursor while the code is being written (owner: jrop, 2026-12-23,
-  consumer: nvelope's own `.nvim.lua`).
+- An author sees the findings in the editor, and the type of the name under the cursor,
+  while the code is being written and before it is saved (owner: jrop, 2026-12-23 and
+  2026-12-29, consumer: nvelope's own `.nvim.lua`).
+- Half-written code in one file does not change the findings that the editor shows in the
+  files that the author does not edit (on 2026-12-29, one incomplete line in tuis.nvim gave
+  20 false warnings in 14 other files).
 - An author sees correct colors for the code and its annotations, also for syntax that the
   editor does not know (owner: jrop, 2026-12-27, consumer: the author's editor).
 - An author reads what a type, a name, or a tag in an annotation means (owner: jrop,
@@ -118,6 +132,13 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   writes it or a value brings it in
   (owner: jrop, 2026-12-23, consumer: nvelope).
 - The check repairs the findings that need no judgment (consumer: jrop).
+- An author finds each cast that claims more than the code proves, and turns those to plain
+  types into tests that run with the program. A project has to ask for this (owner: jrop,
+  2026-12-29, consumer: canvas.nvim, where 35 of 124 such casts became tests, and one of them
+  was wrong on Neovim 0.11).
+- An author checks the Lua examples in Markdown files. Each needs correct syntax, and one that is
+  marked is checked against the project's code, with the findings that its text promises (owner:
+  jrop, 2026-12-29, consumer: nvelope's own documentation).
 - An author turns off one finding with a comment, and the check reports a
   comment that turns off nothing (consumers: the sibling plugins).
 - An author formats a project in one fixed style, with no settings (consumers:
@@ -126,7 +147,10 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 ### Projects and tools
 
 - An author starts a new plugin with a passing spec, a lint, and CI already set
-  up (consumer: jrop).
+  up, and with its source apart from what users install (owner: jrop, 2026-12-29, consumer:
+  jrop).
+- An author who starts it in a repository with commits keeps the branch that people may
+  install today, and learns how to keep the source apart (owner: jrop, 2026-12-29).
 - An author runs a project's own commands by name, or one Lua file, on one Neovim
   version or on several (consumers: the sibling plugins, and their CI. The Lua file:
   owner jrop, 2026-12-27).
@@ -192,6 +216,8 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   time limit, or an exit in the middle fails the case and names those that never ran (on
   2026-12-27, a worker that ended with success before it loaded a spec counted as a pass
   in the first version).
+- The specs run on generated code that is up to date (on 2026-12-29, a spec passed on the old
+  output of a script that had changed, and nothing said so).
 - A case fails when Neovim reports an error that the case did not see, such as one in a
   callback (without this, Neovim prints a message and the case passes).
 - What a spec starts ends with the spec, also when a person stops the run (a child in
@@ -234,6 +260,9 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   one without a declared type gets the wider type (owner: jrop. On 2026-12-28, 25 of
   about 400 programs that crash passed the check for this reason, or because a body did
   not take the arguments of its own overload).
+- A call proves what the body of the function tested, without an annotation. An annotation that
+  the body contradicts is an error (owner: jrop, 2026-12-29, who wants fewer special
+  annotations and a stronger check).
 - An annotation is not proof that something exists. A class has to define the methods and
   operators that it declares, and a list has to be long enough for the call (owner: jrop, who
   asked on 2026-12-28 to close the known gaps. 17 programs that crash passed the check).
@@ -276,3 +305,6 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - A bundle or a dependency without a chosen module, which gives back a table of
   loaders. Proposed as a question. Kept, because a dependency that names no
   module needs it (jrop, 2026-12-22).
+- The types of the values that go in and out of a coroutine with `coroutine.yield`.
+  Proposed for removal, because no finding in a sibling plugin depends on it. Kept
+  (jrop, 2026-12-29).

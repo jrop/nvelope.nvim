@@ -11,6 +11,7 @@ mod fix;
 mod fmt;
 mod fold;
 mod init;
+mod levels;
 mod libs;
 mod lsp;
 mod lower;
@@ -22,6 +23,7 @@ mod types;
 mod vendored;
 mod virtual_module;
 #[cfg(unix)]
+mod markdown;
 mod nvim;
 #[cfg(unix)]
 mod releases;

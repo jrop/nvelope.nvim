@@ -2,14 +2,14 @@
 
 /// What an argument has to be.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Value {
+pub enum Conversion {
     Any,
     Text,
     Number,
 }
 
 /// What each argument has to be, or the part of the format that is invalid.
-pub fn read(format: &[u8]) -> Result<Vec<Value>, &[u8]> {
+pub fn read(format: &[u8]) -> Result<Vec<Conversion>, &[u8]> {
     let mut values = Vec::new();
     let mut rest = format;
     while let Some(start) = rest.iter().position(|byte| *byte == b'%') {
@@ -25,9 +25,9 @@ pub fn read(format: &[u8]) -> Result<Vec<Value>, &[u8]> {
         stop += usize::from(conversion.get(stop) == Some(&b'.'));
         stop = skip(stop, u8::is_ascii_digit);
         values.push(match conversion.get(stop) {
-            Some(b's' | b'p') => Value::Any,
-            Some(b'q') => Value::Text,
-            Some(kind) if b"diouxXeEfFgGaAc".contains(kind) => Value::Number,
+            Some(b's' | b'p') => Conversion::Any,
+            Some(b'q') => Conversion::Text,
+            Some(kind) if b"diouxXeEfFgGaAc".contains(kind) => Conversion::Number,
             _ => return Err(&conversion[..conversion.len().min(stop + 1)]),
         });
         rest = &conversion[stop + 1..];

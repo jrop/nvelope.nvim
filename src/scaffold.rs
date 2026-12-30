@@ -1,13 +1,10 @@
 //! `init`: makes a project in the working directory.
-use crate::manifest::{Dependency, Manifest, write_json};
-use crate::bundle::Settings;
-use crate::{Error, Result, VERSION, bail, deps, files, git};
-use serde_json::json;
+use crate::manifest::write_json;
+use crate::self_update::RELEASES;
+use crate::{Result, VERSION, bail, deps, files, git};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
-
-/// Every scaffold gets the same runner, so a project's first `nvl run ci` does not depend on
-/// the day it was created.
-pub const TEST_REF: &str = "v0.3.0";
 
 /// Each template by its path. `@NAME@` stands for the project name, and `@VERSION@` for the
 /// nvelope that ran `init`. Neither token means anything to tera or to the shell, so a
@@ -48,8 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
-      # git ignores the dev dependencies, so CI restores them, and fails if a
-      # tracked file no longer matches the lock.
+      # git ignores the dependencies, so CI restores them.
       - run: nvl install --frozen
       - run: nvl run ci
 "##),
@@ -119,9 +115,8 @@ function M.hello() return 'hello from @NAME@' end
 
 return M
 "##),
-    ("spec/@NAME@_spec.lua", r##"local Test = require '@NAME@.vendor.test'
-local describe, it = Test.describe, Test.it
-local assert = Test.assert
+    ("spec/@NAME@_spec.lua", r##"local Test = require 'nvl.test'
+local describe, it, assert = Test.describe, Test.it, Test.assert
 
 local M = require '@NAME@'
 
@@ -131,12 +126,14 @@ end)
 "##),
 ];
 
+const TEST_ALL: &str = "nvl run --neovim 0.10.4,0.11.7,0.12.6,0.13.0,nightly test";
+
 const SCRIPTS: &[(&str, &str)] = &[
     ("fmt", "nvl fmt"),
     ("fmt:check", "nvl fmt --check"),
     ("lint", "nvl check"),
-    ("test", "nvl build && nvim --clean -l lua/@NAME@/vendor/test.lua"),
-    ("test:all", "nvl run --neovim 0.10.4,0.11.7,0.12.6,0.13.0,nightly test"),
+    ("test", "nvl test"),
+    ("test:all", TEST_ALL),
     ("test:coverage", "nvl run test -- --coverage"),
     ("ci", "nvl run fmt:check && nvl run lint && nvl run test:all"),
 ];
@@ -149,31 +146,86 @@ fn default_name() -> Result<String> {
     Ok(name.strip_prefix("nvim-").unwrap_or(name).to_string())
 }
 
-/// Returns the project's name, and the paths that already existed, sorted.
-pub fn init(name: Option<String>) -> Result<(String, Vec<String>)> {
+/// The branch that a new project is written on. Users install another one.
+const SOURCE: &str = "src";
+
+/// Where the releases of a new project go.
+pub enum Releases {
+    /// The project is on the branch `src`, and `nvl publish` releases to `line`.
+    Ready { line: String },
+    /// The repository has commits, so `line` may be what users install today. Without the
+    /// files of `vendor/` in git, their next update would break.
+    Off { line: String },
+}
+
+fn current_branch() -> Option<String> {
+    git::ask(&["symbolic-ref", "--short", "--quiet", "HEAD"])
+}
+
+/// Puts a repository without commits on the branch `src`. Its first branch is then still only a
+/// name, and that name says where users expect the releases.
+fn start_source(first: Option<String>) -> Result<Releases> {
+    let line = first.filter(|first| first != SOURCE).unwrap_or_else(|| "main".to_string());
+    git::tell(&["symbolic-ref", "HEAD", &format!("refs/heads/{SOURCE}")])?;
+    Ok(Releases::Ready { line })
+}
+
+/// The value of `publish` in the manifest for releases to `line`.
+pub fn publish_settings(line: &str) -> Value {
+    if line == "main" { json!({}) } else { json!({ "line": line }) }
+}
+
+/// Chooses the branches of the project, or nothing when git is missing or when the project is
+/// in a folder of a bigger repository, whose branches are not the project's.
+fn choose_branches() -> Result<Option<Releases>> {
+    if git::ask(&["--version"]).is_none() {
+        return Ok(None);
+    }
+    if git::ask(&["rev-parse", "--is-inside-work-tree"]).is_none() {
+        git::tell(&["init", "-q"])?;
+        return start_source(git::ask(&["config", "init.defaultBranch"])).map(Some);
+    }
+    if git::ask(&["rev-parse", "--show-prefix"]).is_some() {
+        return Ok(None);
+    }
+    if git::ask(&["rev-list", "--all", "--max-count=1"]).is_none() {
+        return start_source(current_branch()).map(Some);
+    }
+    let default = git::ask(&["symbolic-ref", "--short", "--quiet", "refs/remotes/origin/HEAD"]);
+    let default = default.and_then(|branch| Some(branch.strip_prefix("origin/")?.to_string()));
+    let line = default.or_else(current_branch).unwrap_or_else(|| "main".to_string());
+    Ok(Some(Releases::Off { line }))
+}
+
+pub struct Initialized {
+    pub name: String,
+    /// The paths that already existed, sorted.
+    pub kept: Vec<String>,
+    pub releases: Option<Releases>,
+}
+
+pub fn init(name: Option<String>) -> Result<Initialized> {
     // A manifest means that the project already exists, so every other file is the project's
     // own, not a scaffold to fill in.
     if Path::new("nvelope.json").exists() {
         bail!("nvelope.json already exists");
     }
-    git::init_repository()?;
     let name = name.map_or_else(default_name, Ok)?;
+    let releases = choose_branches()?;
     let fill = |text: &str| text.replace("@NAME@", &name).replace("@VERSION@", VERSION);
-    // The manifest lists test.nvim before anything is cloned, so when the clone fails, a plain
-    // `install` finishes the scaffold.
-    let mut manifest = Manifest::default();
-    let test = Dependency {
-        repo: "jrop/test.nvim".to_string(),
-        reference: Some(TEST_REF.to_string()),
-        settings: Settings { entry: Some("test".to_string()), ..Settings::default() },
-    };
-    manifest.dev_dependencies.insert("test".to_string(), test);
-    let mut manifest = manifest.sections_to_json(|_| false);
-    let scripts = SCRIPTS.iter().map(|(script, command)| (script.to_string(), json!(fill(command))));
-    manifest.insert("name".to_string(), json!(name));
-    manifest.insert("libs".to_string(), json!(["neovim"]));
-    manifest.insert("scripts".to_string(), scripts.collect());
-    write_json(Path::new("nvelope.json"), &manifest.into())?;
+    let scripts = SCRIPTS.iter().copied().collect::<BTreeMap<_, _>>();
+    let mut manifest = json!({
+        "$schema": format!("{RELEASES}/nvelope.schema.json"),
+        "name": name,
+        "libs": ["neovim"],
+        "scripts": scripts,
+    });
+    if let Some(Releases::Ready { line }) = &releases {
+        manifest["publish"] = publish_settings(line);
+        // Users install the plain Lua that `publish` writes, so each Neovim tests that.
+        manifest["scripts"]["test:all"] = json!(format!("{TEST_ALL} -- --lower"));
+    }
+    write_json(Path::new("nvelope.json"), &manifest)?;
 
     let mut kept = Vec::new();
     for (path, template) in TEMPLATES {
@@ -185,7 +237,7 @@ pub fn init(name: Option<String>) -> Result<(String, Vec<String>)> {
         }
     }
     kept.sort();
-    deps::sync(deps::SyncOptions::default())
-        .map_err(|Error(message)| Error(format!("{message}\nnvl: run `nvl install` to finish")))?;
-    Ok((name, kept))
+    // Without it, `install --frozen` in CI finds files that nobody committed.
+    deps::sync(deps::SyncOptions::default())?;
+    Ok(Initialized { name, kept, releases })
 }

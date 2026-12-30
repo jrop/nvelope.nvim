@@ -2,7 +2,7 @@
 //! written as the combinator calls that make its checker, such as
 //! `t.optional(t.union(t.literal 'n', t.literal 'v'))`.
 use super::annotations::{Alias, Class, Index, scan};
-use super::syntax::{Field, FieldKey, Literal, Type, TypeKind};
+use super::syntax::{self, Field, FieldKey, Literal, Type, TypeKind};
 use crate::check::{json_decoder, shake};
 use crate::literal::{self, Key, is_list, is_name};
 use crate::parser::ast::{Kind, Next, NodeId, Op, Tree, Visit};
@@ -18,23 +18,29 @@ const LIB: &str = include_str!("lib.lua");
 /// no check can prove the types: a name in a string selects them when the code runs.
 const API: &str = r#"local M = {}
 
---- `value`, when it matches the LuaCATS class or alias `name`. Otherwise
---- raise an error that lists each mismatch.
+--- `value`, when it is of the type `name`, such as `my.Opts` or `string[]?`.
+--- Otherwise raise an error that lists each mismatch.
 ---@generic T
 ---@param value unknown
 ---@param name `T`
 ---@param what? string names the value in the error, in place of `name`
 ---@return T
-function M.check(value, name, what) return t.check(value, name, what) end
+function M.check(value, name, what)
+  assert(t.check(value, name, what))
+  return value
+end
 
---- `value`, when each of its items matches the LuaCATS class or alias
---- `name`. Otherwise raise an error that lists each mismatch.
+--- `value`, when each of its items is of the type `name`. Otherwise raise an
+--- error that lists each mismatch.
 ---@generic T
 ---@param value unknown
 ---@param name `T`
 ---@param what? string names the value in the error, in place of `name[]`
 ---@return T[]
-function M.check_list(value, name, what) return t.check_list(value, name, what) end
+function M.check_list(value, name, what)
+  assert(t.check_list(value, name, what))
+  return value
+end
 
 --- Refine the LuaCATS class or alias `name` with `predicate`, for what its
 --- type cannot say, such as a range. A refined alias checks its type first,
@@ -48,9 +54,8 @@ function M.refine(name, predicate, expects) return t.refine(name, predicate, exp
 
 "#;
 /// The functions that need a decoder for JSON.
-const JSON_API: &str = r#"--- The JSON `text`, with null as nil, when it matches the LuaCATS class or
---- alias `name`. Otherwise raise an error that lists each mismatch, or
---- says why `text` is not JSON.
+const JSON_API: &str = r#"--- The JSON `text`, with null as nil, when it is of the type `name`. Otherwise
+--- raise an error that lists each mismatch, or says why `text` is not JSON.
 ---@generic T
 ---@param text string?
 ---@param name `T`
@@ -58,8 +63,8 @@ const JSON_API: &str = r#"--- The JSON `text`, with null as nil, when it matches
 ---@return T
 function M.check_json(text, name, what) return t.check_json(decode_json, text, name, what) end
 
---- The JSON `text`, with null as nil, when each of its items matches the
---- LuaCATS class or alias `name`. Otherwise raise as `check_json` does.
+--- The JSON `text`, with null as nil, when each of its items is of the type
+--- `name`. Otherwise raise as `check_json` does.
 ---@generic T
 ---@param text string?
 ---@param name `T`
@@ -172,15 +177,16 @@ fn label(key: &FieldKey) -> String {
 
 /// Where a type stands, for a message.
 struct Context<'a> {
-    /// `<path>:<line>`.
-    place: &'a str,
+    /// `<path>:<line>` of its comment, or nothing when a check writes it.
+    place: Option<&'a str>,
     /// Such as `field 'mode' of my.Opts`.
     what: String,
 }
 
 impl Context<'_> {
     fn problem(&self, message: &str) -> Problem {
-        format!("{}: {}: {message}", self.place, self.what)
+        let place = self.place.map(|place| format!("{place}: ")).unwrap_or_default();
+        format!("{place}{}: {message}", self.what)
     }
 }
 
@@ -195,6 +201,28 @@ struct Checkers<'a> {
 }
 
 impl Checkers<'_> {
+    /// Builds the checker of the type that a check names, such as `my.Opts` or `string[]?`.
+    fn named(&mut self, text: &str) -> std::result::Result<(), Problem> {
+        let read = syntax::parse_whole(text.as_bytes())?;
+        if let TypeKind::Name { name, args: None } = &read.kind
+            && builtin(name).is_none()
+        {
+            let is_known = self.resolve(name)?;
+            return if is_known { Ok(()) } else { Err(format!("unknown class or alias '{text}'")) };
+        }
+        if self.refined.contains(text) {
+            return Err(format!("'{text}' is not the name of a class or an alias, which `refine` takes"));
+        }
+        let mut has_signature = false;
+        read.each(&mut |part| has_signature |= matches!(part.kind, TypeKind::Function(_)));
+        if has_signature {
+            return Err(format!("cannot check '{text}': only a call shows what a function takes, so write 'function'"));
+        }
+        let checker = self.checker(&read, &Context { place: None, what: format!("the type '{text}'") })?;
+        self.built.insert(text.to_string(), checker);
+        Ok(())
+    }
+
     /// Builds the class or alias `name`. False when the index has none of that name.
     fn resolve(&mut self, name: &str) -> std::result::Result<bool, Problem> {
         // A class can name itself, so what is not complete yet counts too.
@@ -247,7 +275,7 @@ impl Checkers<'_> {
         for declared in &class.fields {
             let Field { key, optional, value } = &declared.field;
             let what = format!("field '{}' of {name}", label(key));
-            let context = Context { place: &declared.place, what };
+            let context = Context { place: Some(&declared.place), what };
             let checker = self.checker(value, &context)?;
             match key {
                 FieldKey::Type(key) => index_field = Some((self.checker(key, &context)?, checker)),
@@ -278,7 +306,7 @@ impl Checkers<'_> {
         if !alias.type_params.is_empty() {
             return Err(format!("{place}: {name} is generic, and generic aliases cannot be checked"));
         }
-        let context = Context { place, what: format!("alias {name}") };
+        let context = Context { place: Some(place), what: format!("alias {name}") };
         match &alias.types[..] {
             [] => Err(context.problem("it has no type")),
             [only] => self.checker(only, &context),
@@ -349,7 +377,7 @@ impl Checkers<'_> {
 /// What a project does with its types module.
 #[derive(Default)]
 pub struct Uses {
-    /// Each class that a check names, with the `<path>:<line>` of its first check.
+    /// Each type that a check names, with the `<path>:<line>` of its first check.
     pub names: BTreeMap<String, String>,
     /// The classes that `refine` names.
     pub refined: BTreeSet<String>,
@@ -371,12 +399,9 @@ pub fn source(
         Checkers { index, refined: &uses.refined, built: BTreeMap::new(), building: HashSet::new() };
     let mut problems = BTreeMap::new();
     for name in uses.names.keys() {
-        let problem = match checkers.resolve(name) {
-            Ok(true) => continue,
-            Ok(false) => format!("unknown class or alias '{name}'"),
-            Err(problem) => problem,
-        };
-        problems.insert(name.clone(), problem);
+        if let Err(problem) = checkers.named(name) {
+            problems.insert(name.clone(), problem);
+        }
     }
     const LOAD: &str = "local t = require 'types.lib'\n";
     let mut checks = format!("{LOAD}\nlocal entries = t.entries\n").into_bytes();
@@ -415,7 +440,7 @@ pub fn source(
     Ok((source.concat(), problems))
 }
 
-/// The functions of a types module that take a class name, each with the index of that
+/// The functions of a types module that take the name of a type, each with the index of that
 /// argument.
 fn name_argument(function: &str) -> Option<usize> {
     match function {
@@ -479,7 +504,7 @@ impl FileUses<'_> {
             return;
         }
         problems.push(format!(
-            "{}: call `{function}` here with a class name, because the build cannot follow it elsewhere",
+            "{}: call `{function}` here with a type, because the build cannot follow it elsewhere",
             self.place(node)
         ));
     }
@@ -550,7 +575,7 @@ impl FileUses<'_> {
         let place = self.place(node);
         let name = arguments.get(position + before).and_then(|name| self.tree.string_value(*name));
         let Some(name) = name else {
-            problems.push(format!("{place}: the class name of a check must be a string literal"));
+            problems.push(format!("{place}: the type of a check must be a string literal"));
             return;
         };
         let name = String::from_utf8_lossy(&name).into_owned();

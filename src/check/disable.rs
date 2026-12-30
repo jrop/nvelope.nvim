@@ -1,16 +1,18 @@
 //! The comments that turn findings off and on, such as
 //! `--- @diagnostic disable-next-line: need-check-nil`.
-use super::finding::Finding;
+use super::finding::{Code, Finding};
+use super::program::File;
 use crate::parser::{Edit, Span};
 use crate::types::docs::{Comment, without_comment};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub struct Code {
+/// A code as a comment writes it, which may not exist.
+pub struct Written {
     pub name: String,
     pub start: usize,
 }
 
-impl Code {
+impl Written {
     fn end(&self) -> usize {
         self.start + self.name.len()
     }
@@ -20,11 +22,11 @@ pub struct Disable {
     pub span: Span,
     pub action: String,
     /// It is empty for all codes.
-    pub codes: Vec<Code>,
+    pub codes: Vec<Written>,
 }
 
 /// The codes of the findings that each comment turned off, by where the comment starts.
-pub type Uses = BTreeMap<u32, BTreeSet<String>>;
+type Uses = BTreeMap<u32, BTreeSet<String>>;
 
 const ACTIONS: [&str; 4] = ["disable", "enable", "disable-line", "disable-next-line"];
 
@@ -44,6 +46,22 @@ fn after(source: &[u8], from: usize, mark: u8) -> Option<usize> {
     (source.get(at) == Some(&mark)).then(|| at + 1 + run(source, at + 1, is_blank).len())
 }
 
+/// The codes from `start` on, with commas between them.
+pub fn codes_at(source: &[u8], start: usize) -> Vec<Written> {
+    let mut next = Some(start);
+    let mut codes = Vec::new();
+    while let Some(start) = next {
+        let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+        let name = run(source, start, is_word);
+        if !name.first().is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_') {
+            break;
+        }
+        codes.push(Written { name: String::from_utf8_lossy(name).into_owned(), start });
+        next = after(source, start + name.len(), b',');
+    }
+    codes
+}
+
 pub fn read(source: &[u8], comments: &[Comment]) -> Vec<Disable> {
     let mut out = Vec::new();
     for comment in comments.iter().filter(|comment| comment.tag(source) == "diagnostic") {
@@ -52,17 +70,7 @@ pub fn read(source: &[u8], comments: &[Comment]) -> Vec<Disable> {
             continue;
         }
         let end = comment.pos + action.len();
-        let mut next = Some(after(source, end, b':').unwrap_or(end + run(source, end, is_blank).len()));
-        let mut codes = Vec::new();
-        while let Some(start) = next {
-            let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
-            let name = run(source, start, is_word);
-            if !name.first().is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_') {
-                break;
-            }
-            codes.push(Code { name: String::from_utf8_lossy(name).into_owned(), start });
-            next = after(source, start + name.len(), b',');
-        }
+        let codes = codes_at(source, after(source, end, b':').unwrap_or(end + run(source, end, is_blank).len()));
         out.push(Disable { span: comment.span, action: String::from_utf8_lossy(action).into_owned(), codes });
     }
     out
@@ -90,7 +98,7 @@ pub fn find<'a>(comments: impl IntoIterator<Item = &'a Disable>, line: u32, code
 }
 
 /// Whether a comment turns off a finding, which that comment is then used for.
-pub fn hides<'a>(comments: impl IntoIterator<Item = &'a Disable>, line: u32, code: &str, uses: &mut Uses) -> bool {
+fn hides<'a>(comments: impl IntoIterator<Item = &'a Disable>, line: u32, code: &str, uses: &mut Uses) -> bool {
     let Some(comment) = find(comments, line, code) else { return false };
     uses.entry(comment.span.start).or_default().insert(code.to_string());
     true
@@ -143,10 +151,19 @@ fn problem(
     Some((format!("this comment turns {verb} no `{}`", unused.join("`, `")), Some(vec![fix])))
 }
 
-/// The comments, or the codes in them, that have no effect. Call it after every other finding
-/// of the file has asked `hides`.
-pub fn unused(path: &str, source: &[u8], comments: &[Disable], uses: &mut Uses) -> Vec<Finding> {
-    const CODE: &str = "unused-disable";
+/// Leaves out the findings of a file that its comments turn off. With `reports_unused`, it adds
+/// the comments, or the codes in them, that have no effect.
+pub fn apply(file: &File, mut findings: Vec<Finding>, reports_unused: bool) -> Vec<Finding> {
+    let mut uses = Uses::new();
+    findings.retain(|finding| !hides(&file.disables, finding.span.line, finding.code.name(), &mut uses));
+    if reports_unused {
+        findings.extend(unused(&file.path, &file.docs.source, &file.disables, uses));
+    }
+    findings
+}
+
+fn unused(path: &str, source: &[u8], comments: &[Disable], mut uses: Uses) -> Vec<Finding> {
+    const CODE: Code = Code::UnusedDisable;
     let mut out = Vec::new();
     // A comment can turn off what is said about a later one, which makes it used. So the last
     // comment goes first.
@@ -154,9 +171,9 @@ pub fn unused(path: &str, source: &[u8], comments: &[Disable], uses: &mut Uses) 
         let Some((message, fix)) = problem(source, comment, &comments[..i], uses.get(&comment.span.start)) else {
             continue;
         };
-        let names_itself = !comment.codes.is_empty() && comment.names(CODE);
+        let names_itself = !comment.codes.is_empty() && comment.names(CODE.name());
         let others = comments[..i].iter().chain(&comments[i + 1..]);
-        if !names_itself && !hides(others, comment.span.line, CODE, uses) {
+        if !names_itself && !hides(others, comment.span.line, CODE.name(), &mut uses) {
             out.push(Finding { path: path.to_string(), span: comment.span, code: CODE, message, fix });
         }
     }

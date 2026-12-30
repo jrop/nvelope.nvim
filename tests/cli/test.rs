@@ -949,3 +949,19 @@ fn says_how_to_run_syntax_that_the_host_cannot_load() {
     contains(&fails(&project, &["--host", "lua5.1"]), "lua/my/init.lua has syntax that this host cannot load");
     passes(&project, &["--host", "lua5.1", "--lower"]);
 }
+
+// ----------------------------------------------------------------------------
+// Build scripts
+// ----------------------------------------------------------------------------
+
+#[test]
+fn runs_the_build_scripts_before_the_specs() {
+    let project = project(&[
+        ("lua/limits.build.lua", "return { max = 1 }\n"),
+        ("spec/a_spec.lua", "it('reads the limit', function() assert.equal(require('limits').max, 2) end)\n"),
+    ]);
+    contains(&fails(&project, &[]), "built lua/limits.lua");
+    project.write("lua/limits.build.lua", "return { max = 2 }\n");
+    passes(&project, &[]);
+    lacks(&passes(&project, &[]), "built");
+}

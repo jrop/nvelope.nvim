@@ -358,6 +358,21 @@ return rows
 }
 
 #[test]
+fn an_overload_may_keep_its_argument_in_a_variable_without_a_declared_type() {
+    expects(
+        r#"
+local last
+--- @param value string|integer
+--- @overload fun(value: boolean)
+local function keep(value) last = value end
+keep(1)
+keep(true)
+return function() return last end
+"#,
+    );
+}
+
+#[test]
 fn reports_a_list_that_comes_back_or_stays_in_a_table_for_more_types() {
     expects(
         r#"

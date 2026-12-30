@@ -1,6 +1,7 @@
 //! What a project runs in. A library describes a host, such as Neovim, with annotated Lua
 //! files. The checker itself knows only Lua, and what the libraries of a project tell it.
 use super::globals::{Described, Standard};
+use super::finding::Levels;
 use crate::manifest::{self, Lib, Manifest};
 use crate::plugins::{self, Plugins};
 use crate::{Error, Result, bail, builtin, deps, files, nvim, registry};
@@ -72,6 +73,8 @@ pub struct Libraries {
     called: BTreeMap<String, Vec<String>>,
     /// The folders that only an application has.
     applications: Vec<String>,
+    /// The levels that the project gives to the findings.
+    pub levels: Levels,
 }
 
 /// Replaces each `${NAME}` with that variable of the environment.
@@ -110,6 +113,7 @@ impl Libraries {
             out.plugins = installed.folders()?;
             out.installed = Some(installed);
         }
+        out.levels = manifest::diagnostics(&manifest, WHAT)?;
         out.inputs.extend(inputs);
         Ok(out)
     }
@@ -127,6 +131,7 @@ impl Libraries {
             installed: None,
             called: BTreeMap::new(),
             applications: Vec::new(),
+            levels: Levels::default(),
         };
         for builtin in builtin::all().filter(|builtin| builtin.is_for(names)) {
             // A module of the project hides the built-in one. An example is nvelope itself.

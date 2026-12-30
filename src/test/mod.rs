@@ -11,7 +11,7 @@ mod worker;
 use crate::glob::Glob;
 use crate::interpreter::{self, Interpreter};
 use crate::nvim::{self, Neovim};
-use crate::{Error, Result, bail, deps, files, literal};
+use crate::{Error, Result, bail, build, deps, files, literal};
 use coverage::Coverage;
 use lowered::Lowered;
 use report::Report;
@@ -120,6 +120,9 @@ pub fn run(options: &Options) -> Result<u8> {
     let default = ["spec".to_string()];
     let paths = find(if options.paths.is_empty() { &default } else { &options.paths }, &options.exclude)?;
     deps::check_installed()?;
+    for built in build::run(Path::new("."), Path::new("."), false)? {
+        println!("{built}");
+    }
     let _lowered = if options.lowers { Some(Lowered::enter()?) } else { None };
     let mut libs = interpreter::libs()?;
     if !options.neovim.is_empty() && !libs.iter().any(|lib| lib == "neovim") {

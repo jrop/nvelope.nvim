@@ -2,8 +2,8 @@
 //! records each signal that it reads. After an input changes, nothing happens at first. When
 //! something asks for a signal, it computes again only if one that it read has another value.
 use super::Checker;
-use super::program::{Catalog, Declaration, Declared, Declares, Definitions, File, Global, Own, Source};
-use super::types::{Data, Type};
+use super::program::{Catalog, Declaration, Declared, Declares, File, Global, GlobalWrites, Own, Source};
+use super::types::{Type, TypeData};
 use crate::types::docs::SourceDocs;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// What a signal holds. Its key is a path, or a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Fact {
+pub enum Query {
     Text,
     Exists,
     /// The sources in a folder.
@@ -30,7 +30,7 @@ pub enum Fact {
     Extended,
     IsOwn,
     Source,
-    Definitions,
+    GlobalWrites,
     HasMembers,
     /// The key is a path and a name, with a line break between them.
     Declaration,
@@ -42,17 +42,17 @@ pub enum Fact {
     File,
 }
 
-impl Fact {
+impl Query {
     /// Whether the value comes from outside the signals.
     fn is_input(self) -> bool {
-        use Fact::*;
+        use Query::*;
         matches!(self, Text | Exists | Listing | Own | IsVendorable)
     }
 
     /// Whether readers can keep what they made from an old value that is the same as the new
     /// one. Such signals may not read each other in a circle.
     fn is_compared(self) -> bool {
-        use Fact::*;
+        use Query::*;
         matches!(
             self,
             Listing | Own | Index | Names | Paths | Children | Extended | IsOwn | HasMembers | Declaration
@@ -71,7 +71,7 @@ pub enum Value {
     Index(Rc<Declares>),
     Catalog(Rc<Catalog>),
     Source(Rc<Source>),
-    Definitions(Rc<Definitions>),
+    GlobalWrites(Rc<GlobalWrites>),
     Declaration(Rc<Declaration>),
     Type(Option<Type>),
     Declared(Rc<Declared>),
@@ -112,7 +112,7 @@ pub enum Stamp {
 }
 
 pub struct Signal {
-    pub fact: Fact,
+    pub query: Query,
     pub key: String,
     value: RefCell<Option<Value>>,
     /// The revision that gave the signal its value.
@@ -124,18 +124,18 @@ pub struct Signal {
     reads: RefCell<Vec<(Rc<Signal>, u32)>>,
     known_reads: RefCell<HashSet<*const Signal>>,
     stamp: RefCell<Option<Stamp>>,
-    made: RefCell<Made>,
+    made: RefCell<HeldTypes>,
 }
 
 /// The types that belong to the value of a signal, and that can hold themselves.
 #[derive(Default)]
-struct Made {
-    types: Vec<Weak<Data>>,
+struct HeldTypes {
+    types: Vec<Weak<TypeData>>,
     /// How long the list may grow before the types leave it that nothing uses any more.
     limit: usize,
 }
 
-impl Made {
+impl HeldTypes {
     fn add(&mut self, t: &Type) {
         self.types.push(Rc::downgrade(&t.0));
         if self.types.len() > self.limit {
@@ -157,7 +157,7 @@ impl Signal {
 }
 
 pub struct Signals {
-    signals: RefCell<HashMap<(Fact, String), Rc<Signal>>>,
+    signals: RefCell<HashMap<(Query, String), Rc<Signal>>>,
     inputs: RefCell<Vec<Rc<Signal>>>,
     revision: Cell<u32>,
     /// The signal that gets what is read now.
@@ -189,13 +189,13 @@ impl Drop for Signals {
 }
 
 impl Signals {
-    fn signal(&self, fact: Fact, key: &str) -> Rc<Signal> {
-        let id = (fact, key.to_string());
+    fn signal(&self, query: Query, key: &str) -> Rc<Signal> {
+        let id = (query, key.to_string());
         if let Some(known) = self.signals.borrow().get(&id) {
             return known.clone();
         }
         let signal = Rc::new(Signal {
-            fact,
+            query,
             key: id.1.clone(),
             value: RefCell::default(),
             changed: Cell::new(0),
@@ -207,7 +207,7 @@ impl Signals {
             made: RefCell::default(),
         });
         self.signals.borrow_mut().insert(id, signal.clone());
-        if fact.is_input() {
+        if query.is_input() {
             self.inputs.borrow_mut().push(signal.clone());
         }
         signal
@@ -233,14 +233,14 @@ impl Signals {
 impl Checker {
     /// The value of a signal, which the signal that computes now then depends on. A signal
     /// that is asked for its value while it computes gives what it has so far.
-    pub(super) fn get(&self, fact: Fact, key: &str) -> Value {
-        let signal = self.signals.signal(fact, key);
+    pub(super) fn get(&self, query: Query, key: &str) -> Value {
+        let signal = self.signals.signal(query, key);
         if signal.checked.get() != self.signals.revision.get() && !signal.running.get() {
             self.update(&signal);
         }
         self.signals.note_read(&signal);
         let value = signal.value.borrow().clone();
-        value.unwrap_or_else(|| panic!("{fact:?} of {key} needs itself"))
+        value.unwrap_or_else(|| panic!("{query:?} of {key} needs itself"))
     }
 
     /// Runs `run`, and counts what it reads as read by `signal`. This is for a part of a value
@@ -265,7 +265,7 @@ impl Checker {
         signal.checked.set(revision);
         signal.reads.borrow_mut().clear();
         signal.known_reads.borrow_mut().clear();
-        if signal.fact == Fact::Text {
+        if signal.query == Query::Text {
             *signal.stamp.borrow_mut() = Some(self.stamp(&signal.key));
         }
         let made = signal.made.take();
@@ -275,7 +275,7 @@ impl Checker {
             *signal.value.borrow_mut() = Some(value);
             return;
         };
-        if signal.fact.is_compared() && old.is_same(&value) {
+        if signal.query.is_compared() && old.is_same(&value) {
             *signal.value.borrow_mut() = Some(old);
             signal.changed.set(changed);
             signal.made.replace(made).release();
@@ -289,7 +289,7 @@ impl Checker {
     /// Whether every signal that `first` read still has the value that it read. Signals can
     /// read each other in a circle, so nothing counts as right before the walk ends.
     fn is_right(&self, first: &Rc<Signal>) -> bool {
-        if first.fact.is_input() {
+        if first.query.is_input() {
             return true;
         }
         let mut seen = HashMap::new();
@@ -308,7 +308,7 @@ impl Checker {
         seen.insert(Rc::as_ptr(signal), signal.clone());
         let reads = signal.reads.borrow().clone();
         reads.iter().all(|(read, version)| {
-            let is_plain = !read.fact.is_input() && !read.fact.is_compared();
+            let is_plain = !read.query.is_input() && !read.query.is_compared();
             if !is_plain && read.checked.get() != revision {
                 self.update(read);
             }
@@ -325,7 +325,7 @@ impl Checker {
         let mut has_changed = false;
         let inputs = self.signals.inputs.borrow().clone();
         for signal in inputs {
-            let stamp = (signal.fact == Fact::Text).then(|| self.stamp(&signal.key));
+            let stamp = (signal.query == Query::Text).then(|| self.stamp(&signal.key));
             if stamp.is_none() || stamp != *signal.stamp.borrow() {
                 let value = self.compute(&signal);
                 let is_same = signal.value.borrow().as_ref().is_some_and(|old| old.is_same(&value));
@@ -355,7 +355,7 @@ return M
 ";
 
     /// The function in a file whose code refers to itself.
-    fn function_in(checker: &Checker) -> Weak<Data> {
+    fn function_in(checker: &Checker) -> Weak<TypeData> {
         let file = checker.read("lua/demo.lua");
         let names = file.learned.names.borrow();
         let function = names.values().find(|t| t.body().is_some()).expect("the file has a function");

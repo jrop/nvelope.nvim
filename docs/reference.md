@@ -1,7 +1,20 @@
 # Reference
 
-Descriptions of the commands, their options, the module-id rules, and the
-dependency files.
+Each command and its options, the files of a project, the syntax and the types that nvelope
+reads, and the exact form of what it writes. To do a task, see the [how-to guides](how-to.md).
+
+| Look up             | Sections |
+| ------------------- | -------- |
+| Start a project     | [`init`](#init) |
+| Check and write     | [`check`](#check) · [`lsp`](#lsp) · [`fmt`](#fmt) |
+| Dependencies        | [`install`](#install) · [`remove`](#remove) · [`link`](#link) · [`unlink`](#unlink) · [`update`](#update) · [`outdated`](#outdated) · [`ls`](#ls) |
+| Test and run        | [`test`](#test) · [`run`](#run) · [`nvim`](#nvim) |
+| Build and release   | [`build`](#build) · [`publish`](#publish) · [`bundle`](#bundle) |
+| `nvl` itself        | [`skill`](#skill) · [`self-update`](#self-update) |
+| Files of a project  | [`nvelope.json`](#manifest-nvelopejson) · [`nvelope.lock.json`](#lock-file-nvelopelockjson) · [`nvelope.local.json`](#local-overrides-nvelopelocaljson) · [Vendored files](#vendored-files) |
+| Language and types  | [LuaJIT syntax](#luajit-syntax) · [Libraries](#libraries) · [Types that a check at run time supports](#types) |
+| Modules             | [Built-in modules](#built-in-modules) · [Virtual modules](#virtual-modules) · [Module ids](#module-ids) |
+| Bundles             | [Generated bundle](#generated-bundle) · [What stops a bundle](#validation) |
 
 ## CLI
 
@@ -23,7 +36,7 @@ Commands:
   fmt          Format the project's own Lua
   check        Check the types and the style of the project's own Lua
   test         Run the project's specs
-  lsp          Show what check finds in an editor (experimental)
+  lsp          Show what check finds in an editor
   nvim         Install and run Neovim releases
   run          Run a script from nvelope.json or a Lua file, or list the scripts
   skill        Print a SKILL.md that teaches coding agents to use nvl
@@ -65,23 +78,29 @@ It writes these files:
 
 | File                           | Contents                                                     |
 | ------------------------------ | ------------------------------------------------------------ |
-| `nvelope.json`             | The name, `jrop/test.nvim` as the dev dependency `test`, and the scripts described below. |
+| `nvelope.json`                 | The address of its [schema](#schema), the name, `"libs": ["neovim"]`, the `publish` settings, and the scripts described below. |
 | `lua/<name>.lua`               | A module with one function.                                  |
-| `spec/<name>_spec.lua`         | One case for that function, run by the vendored test.nvim.   |
+| `spec/<name>_spec.lua`         | One case for that function, for [`nvl test`](#test).         |
 | `mise.toml`                    | The tools described below.                                   |
 | `.emmyrc.json`                 | The type checker's settings.                                 |
 | `.luarc.json`                  | lua-language-server settings: read the files git ignores, except `dist/`. |
 | `.gitignore`                   | Ignores for `dist/` and `nvelope.local.json`.                |
 | `.github/workflows/ci.yaml`    | A GitHub Actions job that installs the tools, runs `nvl install --frozen`, and runs `ci`. |
 
-When `git` is installed, `init` also runs `git init`, unless the directory is
-already inside a git work tree: a project in a monorepo stays tracked by that
-repository rather than by a nested one.
+`init` also chooses the branches, so that [`nvl publish`](#publish) works from the start. You
+write on the branch `src`, and users install another one, the line. It finds the line in git:
 
-`init` then installs the dev dependency, as `nvl install` would, into
-`lua/<name>/vendor/test.lua`, which [git ignores](#files-that-git-ignores).
-The test.nvim tag is fixed per nvelope release, so every scaffold made by one
-release runs the same test runner.
+| The folder                         | What `init` does                                          | The line |
+| ---------------------------------- | --------------------------------------------------------- | -------- |
+| is in no repository                | Runs `git init`, starts on `src`, and turns `publish` on. | The setting `init.defaultBranch` of git, or else `main`. |
+| is a repository without commits    | Moves to `src`, and turns `publish` on. Staged files stay staged. | The branch that it was on. |
+| is a repository with commits       | Changes no branch, leaves `publish` off, and prints the steps that turn it on. | The default branch of `origin`, or else the current branch. |
+| is inside a bigger repository      | Nothing. The branches belong to that repository.          | |
+
+When the branch is `src` already, the line is `main`. Without git, `init` leaves this out.
+
+`publish` stays off in a repository with commits, because people may install its branch today. With
+`publish` on, git ignores `vendor/`, so their next update would miss those files.
 
 `mise.toml` pins Neovim and the `nvelope` that ran `init`
 (`"github:jrop/nvelope.nvim" = "<version>"`). `nvelope.json` defines these
@@ -91,10 +110,13 @@ scripts, which [`nvl run`](#run) runs:
 | ------------------ | ----------------------------------------------------------------- |
 | `fmt`, `fmt:check` | `nvl fmt`, and `nvl fmt --check`                                  |
 | `lint`             | [`nvl check`](#check)                                             |
-| `test`             | `nvl build`, then the specs                                       |
+| `test`             | [`nvl test`](#test)                                               |
 | `test:all`         | `test` on 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly             |
 | `test:coverage`    | `test` with line coverage                                         |
 | `ci`               | `fmt:check`, `lint`, `test:all`                                   |
+
+With `publish` on, `test:all` adds [`--lower`](#test), so each version runs the plain Lua that
+users install.
 
 `.emmyrc.json` loads Neovim's runtime as a type library through
 `$VIMRUNTIME`. Neovim sets that variable for the language server it starts,
@@ -104,283 +126,1015 @@ for example with `eval "$(nvl nvim env 0.12.6)"`.
 
 `init` fails, and writes nothing, when `nvelope.json` already exists. Any
 other file that already exists is kept as it is, and the output names it, for
-example `kept .gitignore`. When the install fails, the scaffold stays, and
-`nvl install` finishes it, because the manifest already lists the dev
-dependency.
+example `kept .gitignore`.
 
 Only a release knows its version. So `init` with an `nvl` that you built from a
 checkout warns that the version in `mise.toml` is not a release.
 
-### `build`
+### `check`
 
-```text
-Usage: nvl build [options]
+`check` checks every Lua file of the project in the current directory, and
+[the Lua blocks in its Markdown files](#lua-in-markdown), except
+the files under `lua/<name>/vendor/`, hidden folders,
+[the folders that tools fill](#folders-that-tools-fill), and git
+submodules. Those belong to dependencies, builds, and tools. It checks the types
+against the LuaCATS annotations of the project, of its `vendor/`, and of the
+[libraries](#libraries) that it runs in, such as Neovim. It takes no types from the
+other folders. To use those of a submodule, name its folder under `libs`. It also
+checks how the code is written. The `lint` script that [`init`](#init) writes runs it.
 
-Options:
-  --check            Fail when an output is stale, and write nothing
-  -h, --help         Show this help
+`--fix` also [fixes](#fixes) the findings that need no judgment.
+
+The findings are about the outputs of the [build scripts](#build) on disk. So `check` runs the
+scripts, and warns on stderr about each output that differs, as in
+`nvl: warning: lua/myplugin/types.lua is stale: run nvl build`. With `--fix`, it writes the
+outputs instead.
+
+A value has to fit the place that gets it. The code says which place it is:
+
+| Code | Place |
+| ---- | ----- |
+| `assign-type-mismatch` | A variable or a field that gets the value. |
+| `param-type-mismatch`  | A parameter that gets the argument. |
+| `return-type-mismatch` | The declared result of the function. |
+
+`missing-parameter` and `redundant-parameter` report a call with too few or too many arguments,
+`call-non-callable` a call of a value that is not a function, `missing-fields` a table that lacks
+fields which its type needs, and `missing-return` a function that can end without its result.
+
+The type rules are stricter than those of `emmylua_check`:
+
+- A value that may be nil needs a test before use (`need-check-nil`). This includes list items and
+  table values, such as `list[1]`. `for i = 1, #list`, `ipairs`, and a test of
+  `#list` count as tests.
+- A test of one result says something about another only when the annotation
+  does. With `--- @return string? path` and `--- @return string? err`, `err` may
+  still be nil when `path` is nil. To say that a function gives one or the other,
+  write `--- @return_overload string` and `--- @return_overload nil, string`. The
+  same is true for a callback such as `fun(err: string?, data: string?)`: test
+  `data` itself, because at the end of a stream both are nil. To say that a
+  callback gets one or the other, [list its calls](#callbacks-with-several-calls).
+- A call can undo a test. After `if node.next then rename(node) end`, the
+  checker reads what `rename` assigns, and forgets `node.next` only when
+  `rename` may change it. A call to a function that it cannot read, such as a
+  callback, undoes the tests of all fields. Calls to `vim.*` undo none. This is
+  also true inside a condition: in `if node.next and rename(node) then`, the call
+  comes after the test. A write to `node[key]` undoes the tests of the fields that
+  `key` can name.
+- A parameter needs a type (`missing-param-type`). A function that is passed to
+  a call gets its types from that call, and a local function that is only ever
+  called gets them from its calls.
+- A value of type `unknown` needs a test before use (`need-check-unknown`).
+  `vim.json.decode` gives such a value, although Neovim's own annotation says
+  `any`. So does a Vim variable without a declared type, such as
+  `vim.g.my_option`, because any code can set it. To declare one, write
+  `--- @class vim.g` and `--- @field my_option? string` in a file of the project.
+- The result of `vim.tbl_extend` and `vim.tbl_deep_extend` has the fields of the
+  tables that it merges, when their types say which fields they have. An example is
+  `vim.tbl_extend('force', { size = 1 }, opts)`: when `opts.size` is a `string?`,
+  the new `size` is an `integer|string`. When a type does not say that, the
+  checker knows less about the result.
+- `table.sort` without a function needs items that Lua can compare with each other,
+  such as only numbers or only strings.
+- A table with a declared type does not go to a place that may put other values in
+  it. A `string[]` is no `(string|integer)[]`, because code that holds the wider
+  list may add an integer. This is so for an argument, an assignment, a field of a
+  constructor, a `return`, and the arguments of a class, such as `Queue<string>` for
+  `Queue<string|integer>`. Three things are allowed:
+  - A table without a declared type. After `local names = { 'a' }`, the list goes to a
+    `(string|integer)[]`, and `names` has that type from there on.
+  - A function whose body only reads the table, or that passes the check with your
+    table's own type for its parameter. The functions of Lua and Neovim only read,
+    except those that change a list, such as `table.insert`.
+  - A place that is `Readonly`. When only a function's type is known, as for a
+    callback, the checker expects it to write all that its parameter allows. If it only
+    reads the list, write `Readonly`, or the exact type.
+- The body of a function has to pass for each `@overload`. After
+  `--- @overload fun()`, each parameter can be nil in the body. Each `return` has to give
+  all the values of one `@return_overload`.
+- A write to a union has to fit each table that it can be, so `shape.kind = 'square'` is
+  an error for a `{ kind: 'circle', radius: number }|{ kind: 'square', side: number }`. A
+  write with a key such as `'width'|'height'` has to fit both fields.
+- A list can be shorter than what a call needs. In `shout(...)` and `shout(unpack(names))`,
+  each parameter gets a value or nil. The items of a tuple, such as `[string, string]`, are
+  certain.
+- The `...` of a local function without annotations holds what its calls in the file pass, as
+  each of its parameters does. For a function that others call, write the types, as in
+  `--- @param ... string`, or `A...` to pass on whatever a call gives.
+- A constructor may have a field that its class lacks only when a child class has it.
+- `Readonly<T>` is a table that nothing may write through that name, such as
+  `fun(list: Readonly<(string|integer)[]>)`. That callback accepts a `string[]`,
+  because it cannot add an integer to it. A write is an error (`readonly`), and
+  so is a call that can change the table, or that keeps it under a type without
+  `Readonly`. The tables inside are read-only too: an item of a
+  `Readonly<string[][]>` is a `Readonly<string[]>`. A `vim.deepcopy` of it can be
+  written. To see whether a function of the project changes the table, the checker
+  runs its body with that parameter as `Readonly`. It does not read the bodies of
+  vendored functions, so it does not report what they do to such a table.
+- A cast has to say more or less about the same value. `--[[@as string]]` on a
+  `string|integer` is fine, and `--[[@as string|boolean]]` is an error
+  (`cast-type-mismatch`). The same is true for `--- @cast name string`. A cast to the type that the value already has is a
+  warning (`redundant-cast`). A cast to `any` always fits,
+  but `explicit-any` warns about it. Nothing tests a cast when the code runs, and
+  [`unchecked-cast`](#unchecked-casts) finds those that the code does not prove.
+- The values of a constant `string.format` format have to fit its conversions,
+  such as a number for `%d`. A conversion that Lua does not know is
+  `invalid-format`.
+
+`Readonly` is nvelope's own, so emmylua reports it as an unknown type. Declare
+it once in a project to make the editor read it as the type inside it:
+
+```lua check
+--- @alias Readonly<T> T
 ```
 
-A build script is a file named `<module>.build.lua` under the project. `build`
-runs each one and writes its result to `<module>.lua` beside it. An example
-is `lua/my/colors.build.lua`, which writes `lua/my/colors.lua`.
+A test of a tag narrows a union to the members with that tag, whatever the name
+of the field. An example is a list of shapes:
 
-A script is a plain Lua chunk. It runs in the LuaJIT inside `nvl`, with
-the project directory as its working directory, and it can `require` the project's own
-modules. Each script has a Lua state of its own, without the `vim` module. It receives
-no arguments. It returns one of these:
+```lua check
+--- @alias Shape { kind: 'circle', radius: number }|{ kind: 'square', side: number }
 
-| Result   | Output                                                                     |
-| -------- | -------------------------------------------------------------------------- |
-| a string | The string as Lua source, laid out as [`nvl fmt`](#fmt) does, between the comment lines below. |
-| a table  | `return <table>`: a [constant module](#constant-modules), with sorted keys. |
-
-Every output starts with a `-- Generated by nvl build from <script>. Do not
-edit.` line. A `-- stylua: ignore start` line follows it, and the output ends
-with `-- stylua: ignore end`. So in a project that uses stylua, stylua leaves
-the output as `build` formatted it, and `stylua --check` and `build --check`
-agree.
-
-A table may hold strings, numbers, booleans, and other tables, under string
-or number keys, and no table twice on one path. `build` fails, and names the
-script, when a script raises an error, returns another type, or returns Lua
-that does not parse.
-
-Commit the outputs, so that a plain `git clone` has them. When you delete a
-script, delete its output too.
-
-`build` also writes the development files of the
-[virtual modules](#virtual-modules). It prints each file it writes, or
-`build outputs are up to date`.
-
-`--check` writes nothing. It fails, with one `<file> is stale: run nvl build`
-line per file, when an output differs from what its script returns.
-CI runs it to make sure the committed outputs are current.
-
-[`bundle`](#bundle) and [`install`](#install) run `build` first.
-`install --frozen` fails instead of writing an output, so CI finds an output
-that nobody committed.
-
-A build script may require the [built-in module](#built-in-modules) `nvl.types`. Its
-`generate()` writes a types module; see [Types](#types).
-
-### `bundle`
-
-```text
-Usage: nvl bundle [<entry>] [options]
-
-Options:
-  --root <dir>       Source root to scan (default: lua)
-  --out <file>       Output bundle (default: dist/<entry>.lua, or
-                     dist/<package>.lua for a registry)
-  --exclude <glob>   Skip paths matching <glob> (repeatable)
-  --bin              Make an executable (needs <entry>)
-  --define <k>=<v>   Replace each read of the global name or dotted path <k>
-                     with the Lua expression <v> (repeatable)
-  --force            Bundle even with local overrides or stray files in vendor/
-  -h, --help         Show this help
+--- @param shape Shape
+--- @return number
+const width = shape -> shape.kind == 'circle' ? shape.radius * 2 : shape.side
 ```
 
-`<entry>` names the module that requiring the bundle returns:
+#### Callbacks with several calls
 
-| Command                      | The bundle returns                                  |
-| ---------------------------- | --------------------------------------------------- |
-| `nvl bundle demo`    | `demo`'s value, as `require 'demo'` would.          |
-| `nvl bundle`         | A [registry](#generated-bundle) of every module.    |
-| `nvl bundle cli --bin`| `cli`'s value, in an executable file.               |
+A union of function types with the same returns is one function that has to take
+each of those calls. An example is a callback that gets an error or a result:
 
-With an entry, the bundle leaves out each module that the entry cannot reach
-through linked requires.
+```lua check
+--- @param path string
+--- @param cb fun(err: string)|fun(err: nil, text: string)
+const read = |path, cb| -> do
+  const file, problem = io.open(path)
+  if !file then return cb(problem) end
+  cb(nil, file:read '*a')
+end
 
-`<entry>` is a [module id](#module-ids), not a file path, so `myplugin.core`
-means `lua/myplugin/core.lua`, or `lua/myplugin/core/init.lua` when the first
-file does not exist. With no `<entry>`, the default output is named after the
-one package under `--root`, such as `dist/demo.lua` for `lua/demo/`. A root with
-several packages needs `--out`. The command scans `--root`, writes one file,
-and prints a summary such as `bundled 2 modules into dist/demo.lua (returns
-demo)` or `(registry)`.
-
-| Option             | Behavior                                                          |
-| ------------------ | ----------------------------------------------------------------- |
-| `--root <dir>`     | Changes the directory that is scanned. The default is `lua`.      |
-| `--out <file>`     | Changes the generated file.                                       |
-| `--exclude <glob>` | Skips matching files. Repeat the option to add more globs.        |
-| `--bin`            | Adds a shebang and a modeline, and makes the file executable.     |
-| `--define <k>=<v>` | Replaces reads of `<k>` with `<v>`; see [Defines](#defines).      |
-| `--force`          | Bundles even with local overrides or stray files in `vendor/`.    |
-| `-h`, `--help`     | Prints the `bundle` usage without bundling anything.              |
-
-`bundle` runs [`build`](#build) first, so the bundle holds fresh build
-outputs, and it leaves the build scripts themselves out.
-
-`bundle` also leaves out the [dev dependencies](#dev-dependencies) listed in the
-current directory's `nvelope.json`, so a release contains what a
-consumer's vendored copy contains. `-C <dir>` bundles the project in `<dir>`.
-
-`bundle` refuses to run while `vendor/` holds a file the lock does not record,
-i.e. a file the next `install` would delete, and it names each one. An example
-is a vendor folder that a merge brought back: the tree no longer matches its
-lock, so a bundle of it would ship code that no dependency accounts for. Run
-`nvl install` to delete the files, then bundle again. A tree with neither
-`nvelope.json` nor `nvelope.lock.json` does not use nvelope, so its `vendor/`
-is its own and `bundle` does not check it. Pass `--force` to bundle anyway.
-
-`bundle` also refuses to run while
-[`nvelope.local.json`](#local-overrides-nvelopelocaljson) overrides a
-dependency, because the vendored files then hold code that the lock does not
-record. Pass `--force` to bundle the overridden tree.
-
-#### Defines
-
-`--define <key>=<value>` replaces every read of `<key>` in every bundled
-module, vendored bundles included, with `<value>`:
-
-```sh
-nvl bundle myplugin --define '__DEV__=false' --define 'vim.g.myplugin_env="production"'
+read('notes.txt', |err, text| -> do
+  if err then return print(err) end
+  print(#text)
+end)
 ```
 
-- `<key>` is a global name or a dotted path of plain names, such as `__DEV__`
-  or `vim.g.myplugin_env`. It cannot start with `require`, `pcall`, or
-  `xpcall`.
-- `<value>` is one Lua expression on one line, written as it should appear,
-  so a string needs its own quotes. The option splits on the first `=`, so a
-  value may contain `=`.
-- A read means the key as an expression. Strings, comments, table keys such as
-  `{ k = 1 }`, and field names such as `t.k` are left alone.
-- When two keys match, the longer one wins: with `vim.g` and `vim.g.x` both
-  defined, `vim.g.x` is replaced whole.
-- A value that is indexed or called is wrapped in parentheses, so
-  `vim.g.env:upper()` becomes `("production"):upper()`.
-- A module that declares the key's first name itself, as a local, a parameter,
-  a loop variable, or a local function, keeps all of its reads of that key.
-- A key written across several lines is replaced too. Every replacement keeps
-  the module's line numbers: the missing line breaks go before it, and a value
-  that starts a statement after another statement is preceded by `;`.
-- A module that cannot be parsed keeps all of its reads.
-- A key that matches nothing is ignored.
+A test of `err` says what `text` is, and a test of `text` says what `err` is.
+Three things are errors: a call that is not in the list, such as `cb(nil)`, a
+callback that takes only some of the calls, such as one whose parameter is
+`err: string`, and a use of `text` without a test. A callback may pass both
+values on, as in `cb(err, text)`, to a function that takes the same calls.
 
-The bundle fails when a key or value is malformed, when a key is given twice,
-or when a module assigns to a defined key or to a field reached through it,
-such as `vim.g.env = 'x'`, `vim.g.env.y = 1`, or `function vim.g.env() end`.
-
-#### Dead-code removal
-
-Every bundle removes the branches of `if` and `while` statements whose
-conditions have a fixed value, such as the literals that `--define` inserts.
-A condition has a fixed value when it is built from `true`, `false`, `nil`,
-numbers, strings, parentheses, `not`, `==`, and `~=`, or when the left side of
-`and` or `or` decides the result, as in `false and f()`. Any other condition
-is kept as written.
-
-| Source                                          | Bundle                        |
-| ----------------------------------------------- | ----------------------------- |
-| `if false then A end`, `while false do A end`   | `do end`                      |
-| `if true then A else B end`                     | `do A end`                    |
-| `if false then A elseif x then B end`           | `if x then B end`             |
-| `if x then A elseif true then B else C end`     | `if x then A else B end`      |
-
-A kept branch stays a block, so its locals, `return`, and labels behave as
-before. Removed text is replaced with line breaks, so later lines keep their
-numbers. A `require` in a removed branch is not linked, but its module is
-still bundled.
-
-#### Constant modules
-
-A module whose whole body is `return` and a literal table is a constant
-module. Each read of one of its scalar fields, through a local bound to its
-`require`, is replaced with the value:
+A class that has `@overload` lines and no fields means the same:
 
 ```lua
--- lua/my/limits.lua
-return { max = 10, name = 'my' }
-
--- lua/my/init.lua
-local limits = require 'my.limits'
-print(limits.max) -- the bundle has print(10)
+--- @class myplugin.ReadCallback
+--- @overload fun(err: string)
+--- @overload fun(err: nil, text: string)
 ```
 
-A literal table holds strings, numbers, booleans, `nil`, negative numbers,
-and other literal tables, under literal keys. A read of a table field stays a
-read. The bundle fails on a read of a field the table does not have, such as
-`my.limits has no field min`, and on an assignment through the local, such as
-`cannot assign to my.limits, a module of constants`. The replacements happen
-before [dead-code removal](#dead-code-removal), so `if limits.debug then`
-can drop a branch. Data that a [build script](#build) returns is a constant
-module.
+In a union, functions with different returns stay alternatives: the value is one
+of them.
 
-### `publish`
+#### Tables and fields
 
-```text
-Usage: nvl publish [<version>] [options]
+Any key of a map can be missing, so each read of a `table<K, V>` needs a test for nil. This
+is also true when the keys have names, as in `table<'left'|'right', string>`. For a table
+that has them all, write `{ left: string, right: string }` or a class: its constructor needs
+each field, and its values need no test.
 
-Options:
-  --line <branch>  Commit to this branch
-  --dry-run        Show the plan, and publish nothing
-  -y, --yes        Skip the question and the editor
+A table without an annotation has the fields that its own file gives it. A field
+that another file adds is known only in that other file, so declare it where the
+table is made. An example is a module with `M.on_done = nil --- @type fun()?`, which
+a spec then sets.
+
+A field that has an annotation where it is first assigned keeps that type. This
+applies to a function with `@param` too, and in every file. An example is a spec
+that replaces a function of a module: the replacement must fit the annotation, its
+parameters get their types from it, and other calls keep the annotated type:
+
+```lua
+--- @param items string[]
+--- @param on_choice fun(item?: string)
+function M.pick(items, on_choice) on_choice(items[1]) end
+
+-- In a spec:
+menu.pick = |items, on_choice| -> on_choice(items[2])
+menu.pick = 3 -- assign-type-mismatch
 ```
 
-`publish` commits what the users of the project get to a **line**: a branch that holds
-only such commits. An example is a project whose source is on `src`: `nvl publish v0.3.0`
-adds a commit to `main`, which is what plugin managers install.
+A table of a library, such as `vim.o`, has only the fields that the library declares. A
+write to another field, such as `vim.o.shiftwith = 2`, is an `inject-field` error.
 
-A release holds the files that git tracks, as they are in the working directory now, with
-these changes:
+A misspelled field is an error in a table that goes directly to a place with a declared type,
+and in a variable that code uses only once, to pass its new table on:
 
-- Each Lua file is Lua 5.1, as in a [bundle](#generated-bundle), so every Neovim build
-  loads it. What Lua 5.1 cannot express, such as `goto` or `1LL`, stops the release, and
-  the error names the place.
-- It has the outputs of the [build scripts](#build), which `publish` runs itself, and the
-  runtime dependencies in `vendor/`.
-- The virtual module [`build`](#build-1) gives the version, the commit of the source, and
-  the mode `production`.
-- It has no `spec/`, no `*.build.lua`, no hidden file or folder, no dev dependency, and no
-  git submodule.
+```lua check
+const options = { relative = 'editor', width = 9, height = 1, row = 0, col = 0, titel = 'x' }
+vim.api.nvim_open_win(0, false, options) -- expect: inject-field (no field `titel`)
+```
 
-`publish` in `nvelope.json` holds the settings, and both are optional:
+`_G` holds each global that Lua, Neovim, and the libraries declare. A new global has the type
+that the file itself gives it, such as `_G.count = 1`. A global that only another file sets is
+`unknown`, so test or cast it before you use it.
+
+#### Values that come later
+
+A type without nil says that each read gives a value. So a variable that is declared
+without a value needs one on each path before code reads it:
+
+```lua check
+const is_open = vim.o.wrap
+local icon --- @type string
+if is_open then icon = '-' end
+print(icon) -- expect: use-before-assign
+```
+
+Assign the variable on the other path too, or write `string?`. A function can read a
+variable that gets its value later. It is an error when no code assigns the variable, and
+when a call runs the function before the variable has a value. That is also so for a callback
+that the call runs at once.
+
+The same is true for an object. A constructor can set the fields after `setmetatable`, but
+each required field needs a value before the constructor returns the object:
+
+```lua check
+--- @class myplugin.Window
+--- @field buf integer
+--- @field title string
+const Window = {}
+Window.__index = Window
+
+--- @param title? string
+--- @return myplugin.Window
+function Window.new(title)
+  const self = setmetatable({}, Window)
+  self.buf = vim.api.nvim_create_buf(false, true)
+  if title then self.title = title end
+  return self -- expect: missing-fields (it needs `title`)
+end
+```
+
+A method that sets the fields counts too, such as `self:reset()` before the `return`. A
+method that reads a field without a value yet is an error where the constructor calls it. So is
+a call that gives the unfinished table to a function that reads the field. An
+object that does not go into a new variable first, as in `return setmetatable({}, Window)`,
+needs all its fields in the table.
+
+The table of the class itself, `Window` here, has no constructor. It has a declared field only
+after code gives it one, so `print(Window.title)` is an error in this example. A field that
+code always reads through the class, such as a default, belongs in its table:
+`const Window = { width = 80 }`.
+
+#### Child classes
+
+An object of a child class can go wherever its parent can. So each field that both declare
+has to fit the type of the parent, and a method has to take each argument that the method of
+the parent takes:
+
+```lua check
+--- @class myplugin.Shape
+const Shape = {}
+Shape.__index = Shape
+function Shape:draw() end
+
+--- @class myplugin.Circle: myplugin.Shape
+const Circle = setmetatable({}, { __index = Shape })
+Circle.__index = Circle
+--- @param color string
+function Circle:draw(color) print(color) end -- expect: override-type-mismatch
+```
+
+An optional parameter, `color? string`, is correct here. A function without `self`, such as
+`Circle.new`, belongs to one class, so it can differ.
+
+A plain table can stand for an object only when it has the methods of the class too. So
+`draw { color = 'red' }` is an error for a class with methods, and `setmetatable` makes the
+object.
+
+The annotation alone gives an object no methods. An object finds only what the `__index` of its
+class leads to, so without `Circle.__index = Circle`, or without the `setmetatable` that leads
+to `Shape`, `setmetatable({}, Circle)` is an error. The class also has to define each
+`@operator` that it declares, such as `__add`, and a class table that code calls needs a
+`__call`. Each of them has to return what the class says.
+
+#### What a function proves
+
+A call proves what the body of the function tested. An example is a function that raises an
+error, and one that returns a boolean:
+
+```lua check
+--- @param value string?
+local function must(value) assert(value, 'missing') end
+
+--- @param value unknown
+const is_text = value -> type(value) == 'string'
+
+--- @param name string?
+--- @param size string|integer
+return function(name, size)
+  must(name)
+  print(#name)
+  if is_text(size) then return #size end
+  return size + 1
+end
+```
+
+1. `must(name)` returns only when `name` is not nil, so `#name` is fine after it.
+2. A true result of `is_text(size)` proves that `size` is a string. A false one proves that it
+   is not, so `size + 1` is fine at the end.
+3. A false result says nothing about an `unknown` value, because no type means "not a string".
+
+The check finds this only for a function of the project that is not a method, does not call
+itself, and does not assign to the parameter.
+
+`--- @return_cast value T` says the same by hand, for a function that the check cannot read. When
+the function returns true, the argument for `value` is a `T`, which can be a type parameter:
+
+```lua check
+--- @generic T
+--- @param value unknown
+--- @param class T
+--- @return boolean
+--- @return_cast value T
+return |value, class| -> getmetatable(value) == class
+```
+
+The tag replaces what the body proves. When the body shows another type, the tag is an error
+(`cast-type-mismatch`). When the body shows less, [`unchecked-cast`](#unchecked-casts) finds it.
+
+#### Functions that suspend
+
+A function suspends when it can call `coroutine.yield` before it returns. An
+example is a function that calls `vim.async.sleep`. Other code runs during that
+time, so after the call `nvl check` forgets what it knew about fields, and about
+variables that another function assigns:
+
+```lua check
+--- @param box { name?: string }
+return function(box)
+  if !box.name then return end
+  vim.async.sleep(10)
+  print(#box.name) -- expect: need-check-nil
+end
+```
+
+It also forgets them after a function whose purpose is to run other code, such as
+`coroutine.resume`, `vim.wait`, or `vim.api.nvim_exec_autocmds`. Most other
+functions of Neovim can trigger an autocommand too, and the check assumes that
+they change nothing.
+
+Four tags say what a function does when the check cannot see it:
+
+| Tag               | Meaning                                                             |
+| ----------------- | ------------------------------------------------------------------- |
+| `@runs_code`      | The function runs other code, so a call forgets the same facts.     |
+| `@shares_name <param>` | The argument names something for the whole session (`shared-name`). |
+| `@writes <param>` | The function changes that table, so its type has to fit exactly.    |
+| `@intrinsic <name>` | The function does the same as a function that the check knows.    |
+
+An example is a function that triggers an autocommand with a plain `vim.api` call:
+
+```lua
+--- @runs_code
+function M.close(win) vim.api.nvim_win_close(win, true) end
+```
+
+`@writes target or list` names two parameters: the function changes the first one
+that the call gives. `@intrinsic` is for a function that does the work of one that the check
+knows. After `if !M.is_empty(names)` with the function below, `names[1]` is not nil:
+
+```lua
+--- @intrinsic is_empty
+function M.is_empty(list) return next(list) == nil end
+```
+
+A function that wraps `assert` needs no tag, because
+[its body proves the same](#what-a-function-proves). The most useful names are `assert`, `is_empty` (a false result means that the list
+has a first item), `append` (as `table.insert`), `append_all` (as
+`vim.list_extend`), `deep_copy`, `shallow_copy`, `merge` (as `vim.tbl_extend`),
+`deep_merge` (as `vim.tbl_deep_extend`) and `sort` (as `table.sort`). Any other name
+is an error (`unknown-intrinsic`).
+
+A class with the same name as a global table adds fields to it. A plugin that
+calls a function that Vim script defines declares it that way:
+
+```lua
+--- @class vim.fn
+--- @field MyFunction fun(name: string): integer
+--- @field ['my#auto#load'] fun(): string
+```
+
+Without that, `vim.fn.MyFunction()` is an `undefined-field` error, the same as a
+misspelled name.
+
+In your own code, the check follows the calls to find which functions suspend. A
+library's function suspends when its annotation has `--- @async` or `async fun()`.
+A callback suspends its caller only when the function that gets it calls it
+directly, as `vim.tbl_map` does.
+
+- `not-yieldable` reports a function that suspends in a place whose type is a
+  plain `fun()`. An example is a callback of `vim.schedule` or `table.sort` that
+  calls `vim.async.sleep`. The place needs the type `async fun()`, or the
+  function has to start a task. A place with the type `function` takes both.
+- `missing-async` reports a function that suspends without `--- @async`, when
+  users of the project can reach it from the entry module. A function with
+  `--- @async` does not have to suspend.
+
+`coroutine.wrap` and `coroutine.resume` give what the body yields and returns:
+
+```lua check
+for name, size in coroutine.wrap(|| -> do coroutine.yield('a.txt', 10) end) do
+  print(name:upper(), size + 1)
+end
+```
+
+A call can also reach the end of the body, so outside a `for` loop its result may
+be nil. `coroutine.yield` gives what later calls send, when one local variable
+holds the coroutine and nothing else can resume it. Otherwise it gives `unknown`.
+
+#### Generic functions
+
+A call solves each type parameter from its arguments. When an argument is a function
+without annotations, its body says the rest. Here `R` is `vim.SystemCompleted`, because
+that is what `vim.system` gives `done`:
+
+```lua
+--- @generic R
+--- @param start fun(done: fun(value: R))
+--- @return R
+function M.await(start) end
+
+const result = M.await(done -> vim.system({ 'ls' }, {}, done))
+print(result.code + 1)
+```
+
+A direct call such as `done(5)` counts too, also in a function inside the body. When
+several calls give different types, `R` is any of them. When nothing gives a value, `R`
+is `unknown`. With `fun(...: R...)`, the call solves all the values that `done` gets.
+
+A function inside a table gets its types in the same way. The call first reads the fields
+without functions, and the functions with annotations, in any order. Here `items` says that
+`T` is `demo.Node`, so `label` needs no `@param`:
+
+```lua
+--- @class demo.View<T>
+--- @field items T[]
+--- @field label fun(item: T): string
+
+--- @generic T
+--- @param view demo.View<T>
+function M.show(view) end
+
+M.show { label = item -> item.name, items = nodes }
+```
+
+A generic function can itself be an argument. The call solves its type parameters too, so
+`h(List, { ... })` checks the table against the props of `List`, where `List` gets a
+`morph.Ctx<demo.View<T>>`.
+
+What a function takes counts only when no value says more. A `fun(item: { name: string })`
+that gets the items of a `demo.Node[]` leaves `T` as `demo.Node`.
+
+A `setmetatable` with a constructor and a generic class makes an object in the same way. The
+fields of the constructor say what the type parameters of the class are:
+
+```lua
+--- @generic T
+--- @param value T
+--- @return demo.Box<T>
+function Box.new(value) return setmetatable({ value = value }, Box) end
+```
+
+When no field says it, the place of the object can. An example is a task that has no result
+yet: `const task = setmetatable({}, Task) --- @type demo.Task<R>`. Without either, it is
+an object of the class's own `Task<R>`.
+
+#### Rules about how the code is written
+
+These rules need no types. They report:
+
+- `goto` statements and labels (`no-goto`)
+- an `else` after branches that all return (`else-after-return`)
+- an `if` that wraps a whole function body (`if-wraps-function-body`)
+- blocks nested more than 4 deep (`nesting-depth`)
+- locals that are never read, except names that start with `_` (`unused-local`)
+- globals that neither LuaJIT nor a [library](#libraries) has (`undefined-global`)
+- a `require` of a module that does not exist (`unresolved-require`), see below
+- names that every vendored copy of a library would share (`shared-name`)
+- functions in the project's tables that nothing uses (`unused-function`), see
+  below
+- type names in LuaCATS annotations that nothing declares (`undefined-type`)
+- types in LuaCATS annotations that cannot be read (`invalid-type`)
+- a class with a field, or an alias, that has another type in another file
+  (`duplicate-type`), see below
+- each `any` in a LuaCATS annotation (`explicit-any`), see [Values of type `any`](#values-of-type-any)
+- each variable that is `any` although no annotation says so (`implicit-any`), see
+  below
+- a `@param` or `@writes` whose name the function does not have
+  (`undefined-doc-param`), and a second `@param` for one name
+  (`duplicate-doc-param`)
+- a key that a table constructor writes twice, so that the first value is lost
+  (`duplicate-index`)
+- a local that hides another local of the same function (`redefined-local`), see below
+- code after a statement that never ends or always leaves, such as `return`, `error()`,
+  or a `while true` without a `break` (`unreachable-code`)
+- a `@cast` or `@as` to the type that the value already has (`redundant-cast`)
+- a `@cast`, `@as`, or `@return_cast` that the code does not prove (`unchecked-cast`), which is
+  off by default, see [Unchecked casts](#unchecked-casts)
+- a `@diagnostic` comment that turns off nothing (`unused-disable`), see below
+
+`undefined-type` knows the classes, aliases, and enums of the project, of its
+`vendor/`, and of its [libraries](#libraries), and the types that emmylua builds
+in. A type parameter, such as `T` in `@generic T`, counts as declared in its
+whole file.
+
+`unresolved-require` looks in `lua/`, in the root of the project, and in its
+[libraries](#libraries). It says nothing about `pcall(require, 'name')`, which is how code
+asks for a module that a user may not have, nor about a name that the code computes. To
+find the plugins that you installed, see [Installed plugins](#installed-plugins).
+
+`duplicate-type` is a warning, because the check uses only one of the two types. An
+example is a copy of a dependency's types that is older than the dependency. Several
+files can still add fields to one class. The warning names the first field that differs,
+and it says nothing about two files in `vendor/`.
+
+`redefined-local` allows three cases. A name can start with `_`. The new value can read
+the variable that it hides, as `local opts = opts ?? {}` does. A local can also hide one
+of an outer function, because a function that another Neovim runs has to declare its
+names again.
+
+#### Unchecked casts
+
+A cast is a claim that nothing tests. An example is `local port = raw --[[@as integer]]`: when
+`raw` is `'80'`, the code goes on with a wrong value. `unchecked-cast` finds each such claim. It
+is off by default, so turn it on in [`nvelope.json`](#levels):
 
 ```json
-{ "name": "myplugin", "publish": { "line": "master", "exclude": ["screenshots/**"] } }
+{ "diagnostics": { "unchecked-cast": "warning" } }
 ```
 
-- `line` names the branch of the newest release. It is `main` without this setting.
-- `exclude` lists [globs](#bundle) of more files to leave out.
+It says nothing about a cast to a wider type, such as from `string` to `string?`. A cast to
+`unknown` claims nothing either.
 
-The key also says that git needs nothing that `nvl` makes, so a project can write
-`"publish": {}`. See [Files that git ignores](#files-that-git-ignores).
+[`types.check`](#types) tests the value instead, so `types.check(raw, 'integer')` raises an error
+for `'80'`. [`--fix`](#fixes) writes that check for a cast to `nil`, a boolean, a number, a
+string, a literal such as `'n'`, or a union of those:
 
-#### Lines
+| Before | After |
+| ------ | ----- |
+| `raw --[[@as integer]]` | `types.check(raw, 'integer')` |
+| `--- @cast mode 'n'\|'v'` | `types.check(mode, "'n'\|'v'")` |
 
-| Command | Line | The commit follows |
-| --- | --- | --- |
-| `nvl publish v0.3.0`, the newest version | `main`, or the one in the settings | its newest commit |
-| `nvl publish v0.2.14`, when `v0.3.0` exists | `v0.2` | its newest commit, or `v0.2.13` when the line is new |
-| `nvl publish v1.0.0-beta.1 --line next` | `next` | its newest commit, or that of `main` when the line is new |
-| `nvl publish --line next` | `next` | the same. The commit gets no tag |
+A fixed cast that was wrong raises an error when the code runs, so run the tests after the fix.
+An example is a cast to `'buf'` of a value that is `'buffer'` on an older Neovim.
 
-A pre-release must name its line, so it never reaches `main` by mistake. `--line` works
-with any version. Each commit holds every file, so the commit it follows changes nothing
-in it: that commit only decides what `git log` and `git diff` show.
+`--fix` leaves these casts for you:
 
-When the remote has a newer commit of the line than your branch, `publish` follows that
-one. It reads what git fetched last, and does not use the network.
+- A cast to a table type. A check of a table reads every field on each call, which can be slow.
+- A cast to a function type or to a type parameter. A check cannot see the parameters of a
+  function, and a type parameter has no meaning when the code runs.
+- A `@cast` with `+` or `-`. Test the value instead, as in `if name then`.
+- A cast of a call that returns more values, because the check would drop them.
+- A cast outside `lua/`, or in a project that does not have exactly one [types module](#types).
 
-#### What it does
+The fix adds `local types = require '<module>'` below the first `require` lines when the file
+does not load the module. It does not when another variable of the file has the name `types`.
 
-1. It prints the line, the source, and the size of the change. It warns about untracked
-   files, which do not ship, and about [local overrides](#local-overrides-nvelopelocaljson),
-   which do.
-2. It asks. `--dry-run` ends here, and `--yes` answers.
-3. It opens your git editor on the message, with the subject of each commit of the source
-   since the last release. An empty message stops the release. `--yes` takes the message as
-   it is.
-4. It makes the commit, the tag `<version>`, and the tag `src/<version>` on the commit of
-   the source. The message ends with `Source: <commit>`, which also says when the source
-   had uncommitted changes.
-5. It prints the `git push` command. It never pushes.
+#### Rules that use the types
 
-`publish` changes no file and does not switch branches. It fails, and changes nothing,
-when the version exists, when the line already has a newer one, when the line is checked
-out, or when `vendor/` does not match the lock.
+These rules find code that runs, but cannot be right:
+
+- `never-equal` reports an `==` or a `~=` whose two sides have no value in common. An
+  example is `mode == 'nn'` where `mode` is `'n'|'v'`. A comparison with nil is never
+  reported, because a caller without types can still pass nil.
+- `never-true` reports an `or` whose left side is always false or nil, so that the result is
+  always the right side. An example is `ok and nil or message`: it never gives nil. Write an
+  `if` in its place. A left side with a `not`, as in `not name or name == ''`, is never
+  reported, because it can test for a nil that the type does not have. `--fix` leaves the
+  code alone, because only its author knows what it was to give.
+- `undefined-field` reports an index of a value that may be a boolean, a number, or a
+  function, because Lua raises an error for it. An example is `node.name` where `node` is
+  `Node|false`. A `?.` skips only nil, so `node?.name` is reported too, and
+  `node and node.name` is not. A table that lacks the field gives nil, so in a union of
+  tables one table with the field is enough.
+- `operand-type-mismatch` also reports an order comparison that fails when it runs, such
+  as `1 < '2'`.
+- `zero-step` reports a `for` loop whose step is 0.
+- `lost-variable` reports a variable from outside in a function that goes to `string.dump`,
+  because the variable is nil when the dumped function runs. The rule follows a function
+  through each parameter that its callee dumps, so it covers `nvim:run(|| -> buf)`
+  in a spec. Pass the value as an argument: `nvim:run(buf -> buf, buf)`.
+  Code that dumps a function which it kept in a table or a variable first is not covered.
+- `gave-up` reports a file whose check takes far more work than that of any real file. It is
+  a bug in nvl, not in your code, so please report it with the file. `nvl check` still checks
+  the other files. What it says about files that use this one can be wrong.
+- `use-before-assign` reports a read of a variable or a field that may not have a value
+  yet, although its type has no nil. See [Values that come later](#values-that-come-later).
+- `override-type-mismatch` reports a field or a method of a child class that does not fit
+  the one of its parent. See [Child classes](#child-classes).
+- `require-cycle` reports modules that load each other, and shows the way, such as
+  `a` → `b` → `a`. Lua raises an error for such a loop. Move one `require` into the
+  function that uses it. A `require` in a function runs later, so it is not part of a loop.
+- `unbalanced-assignments` reports more variables than values, when a call ends the list
+  and returns too few.
+- `access-invisible` reports a use of a private or a protected field in a file that may
+  not use it. A `@private`, `@package`, or `@field private` field belongs to the files that
+  declare its class. A `@protected` one belongs also to the files that declare a child
+  class. The rule covers the files below `lua/`, so a spec may look inside.
+- `deprecated` reports each use of a field whose definition has `--- @deprecated`, and
+  shows the text of that tag.
+- `discard-returns` reports a call that drops the results of a `--- @nodiscard` function.
+
+#### Values of type `any`
+
+`explicit-any` reports `any` because nothing checks a value of that type: code
+can read each field of it and pass it to each function. Write the real type. When
+the code cannot know the type, write `unknown`. It takes each value too, but code
+must test or cast the value before it uses it:
+
+```lua check
+--- @param value unknown
+--- @return string?
+const name_of = value -> type(value) == 'string' ? value : nil
+```
+
+`implicit-any` reports the same type where nobody wrote it. An example is
+`const names = vim.fn.readdir(dir)`, because Neovim declares that function to
+return `any`. The report is at the variable, a loop variable included, that gets
+the value first. Values that come out of that variable give no second report. A
+variable that nothing reads gives none. A parameter without a type in a function
+type, such as `item` in `fun(item)`, is `any` too. Write the type above the
+variable, or cast the value:
+
+```lua
+--- @type string[]
+const names = vim.fn.readdir(dir)
+
+for _, path in ipairs(vim.fn.glob('*.lua', false, true) --[[@as string[] ]]) do
+  print(path)
+end
+```
+
+`dofile 'spec/util.lua'` has the type of what that file returns when the project
+has the file. A path is relative to the root of the project.
+
+The rule reads only what the project's annotations write. It does not report a
+value that is `any` because a library says so.
+
+#### Names that copies share
+
+Each plugin that vendors a library loads its own copy, and all the copies run
+in one Neovim session. So `shared-name` reports a global written through `_G`,
+an augroup, or a namespace whose name is a fixed string. An example is
+`nvim_create_augroup('mylib', {})`: the second copy to load clears the
+handlers of the first. The id of an anonymous namespace is unique in the
+session, so it makes a name for each copy:
+
+```lua check
+const ns = vim.api.nvim_create_namespace ''
+const group = vim.api.nvim_create_augroup('mylib.' .. ns, {})
+```
+
+The rule checks only files under `lua/`, and only in a project without a
+`plugin/` folder. A project with that folder is a plugin that a user installs,
+so only one copy of it runs.
+
+#### Unused functions
+
+`unused-function` uses the types. It reports a function such as `M.old` or
+`Doc:close` when no code of the project reads it, or when only other unused
+functions do. Two functions with one name are told apart by the type they are
+read from. The rule keeps:
+
+- what the entry module, `lua/<name>.lua` or `lua/<name>/init.lua`, returns, and
+  the methods of each type that its functions give or take, except names that
+  start with `_` and functions marked `@private`
+- each function that a computed key or a `pairs` loop can read
+- each function whose name is read from a value of an unknown type, such as `any`
+- metamethods, `check` in a `health.lua`, and names in a string that calls
+  `require`
+
+A read in a spec counts. Code outside the project does not, so a module other
+than the entry that your users require by name needs a
+`--- @diagnostic disable-next-line: unused-function` comment on each function
+that only they call.
+
+#### Comments that turn off a finding
+
+`unused-disable` reports each code in a `--- @diagnostic` comment that hides no
+finding, because such a comment would hide a later mistake. It also reports an
+`enable` that ends no `disable`, and an action that does not exist. It skips the
+outputs of build scripts. Some findings exist only on some versions of Neovim. A
+comment for one of those also names `unused-disable`:
+
+```lua
+--- @diagnostic disable-next-line: undefined-field, unused-disable
+```
+
+Codes have commas between them, and the text after the last code can say why the
+comment is there. A comment inside a string or a `--[[ ]]` comment has no effect.
+
+The codes are those of `emmylua_check` where both report the same mistake, so
+one `--- @diagnostic disable-next-line: need-check-nil` comment serves both.
+`duplicate-type`, `explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
+`never-equal`, `never-true`, `not-yieldable`, `operand-type-mismatch`, `override-type-mismatch`,
+`require-cycle`, `unmet-expect`, `use-before-assign`, `zero-step`, `gave-up`, `lost-variable`, and the codes of the rules about how the code is written exist only here. Of those rules, `duplicate-index`,
+`duplicate-doc-param`, `redefined-local`, and `unreachable-code` have the names that emmylua
+gives them.
+
+#### Lua in Markdown
+
+`check` also reads the fenced `lua` blocks of the project's `.md` files, which it looks for in the
+same folders. The word after `lua` says how:
+
+| Block starts with | What `check` does |
+| ----------------- | ----------------- |
+| ` ```lua `         | Reports syntax errors. |
+| ` ```lua check `   | Checks the block as a file of its own, with the rules for types and for style. |
+| ` ```lua nocheck ` | Skips the block. |
+
+A finding has the line and the column of the Markdown file. A block can be in a list, and it can
+start with `~~~`. `check` does not see a block in a quote, whose lines start with `>`.
+
+A block with `check` can require the modules of the project, and use its types and its
+[libraries](#libraries). It shares nothing with other blocks, and a class that it declares does not
+exist in the project. The rules about what the rest of the project uses do not apply, such as
+`unused-function`, and `unused-local` does not either, because an example can define what it never
+uses. `--- @diagnostic` comments work.
+
+`-- expect: <code>` at the end of a line says that the line has this finding, and hides it. Several
+codes have commas between them, and text after the last code can say why:
+
+```lua check
+--- @type string[]
+const names = {}
+print(names[1]:upper()) -- expect: need-check-nil (the list is empty)
+```
+
+When the line has no such finding, `check` reports `unmet-expect`, which is an error.
+
+[`lsp`](#lsp) and [`fmt`](#fmt) do not read Markdown, and `--fix` does not change it.
+
+#### Output and exit status
+
+A file with a syntax error gets only that finding (`syntax`).
+
+Each finding is one line on stdout. The summary line goes to stderr, so `:make`
+with `makeprg` set to `nvl check` adds only findings to the quickfix list. An
+example is a project with one unused local:
+
+```text
+lua/myplugin/init.lua:1:7: warning: unused-local: 'unused' is never read
+0 errors, 1 warning in 3 files
+```
+
+The output has color when it goes to a terminal. `NO_COLOR=1` turns the color off, and
+`CLICOLOR_FORCE=1` turns it on everywhere, here and in [`test`](#test).
+
+Each finding is an error or a warning. An error says that the program may do the
+wrong thing, or that the checker cannot tell. A warning is about code that works
+but needs a cleanup. These codes are warnings, and all others are errors:
+
+- `else-after-return`, `if-wraps-function-body`, `nesting-depth`, and `no-goto`
+- `unused-local`, `unused-function`, `unused-disable`, `redefined-local`, and
+  `unreachable-code`
+- `access-invisible`, `deprecated`, `discard-returns`, and `never-true`
+- `explicit-any`, `implicit-any`, `redundant-cast`, and `missing-async`
+- `duplicate-type`
+
+`unchecked-cast` is off.
+
+A project can give a code [another level](#levels).
+
+`check` exits with status 1 when it finds an error, and with status 0 otherwise.
+With `--fail-on-warnings`, it exits with status 1 for a warning too. A project
+that wants no warnings sets the option in its `lint` script, so CI fails on them:
+
+```json
+{ "scripts": { "lint": "nvl check --fail-on-warnings" } }
+```
+
+#### Levels
+
+A project can change the level of a code. `diagnostics` in
+[`nvelope.json`](#manifest-nvelopejson) maps the code to `"error"`, `"warning"`, or `"off"`:
+
+```json
+{
+  "diagnostics": {
+    "deprecated": "error",
+    "missing-param-type": "warning",
+    "nesting-depth": "off"
+  }
+}
+```
+
+A code that is not listed keeps its default level. The levels hold for `check`, for
+[`lsp`](#lsp), and for the Lua blocks in Markdown. Only the project's own `nvelope.json` counts,
+not that of a dependency.
+
+`"off"` hides the findings of the code, and changes nothing else:
+
+- The types stay the same. With `need-check-nil` off, hover still shows `string?` for `names[1]`.
+- A `--- @diagnostic` or `-- expect:` comment that names the code still counts as used.
+- `--fix` leaves the code alone.
+- The summary line says how many codes are off, as in `0 errors, 0 warnings in 3 files (2 codes off)`.
+
+`syntax` and `gave-up` keep their level, because they say that the rest of a file was not
+checked. A level for one of them is an error in `nvelope.json`, and so is an unknown code.
+
+With `--fail-on-warnings`, each warning fails the check, whatever made it a warning. To fail only
+on some warnings, leave the option out, and make those codes errors.
+
+#### Fixes
+
+`nvl check --fix` changes the code of the findings that have only one right fix,
+and that a fix cannot make behave differently. The exception is
+[`unchecked-cast`](#unchecked-casts), whose fix tests what the cast only claimed. It is off by
+default, and the others are warnings:
+
+| Code                     | Fix                                                       |
+| ------------------------ | --------------------------------------------------------- |
+| `redundant-cast`         | Removes the cast.                                         |
+| `unchecked-cast`         | Writes a `types.check` in place of the cast.              |
+| `unused-disable`         | Removes the codes that hide nothing, or the whole comment. |
+| `missing-async`          | Adds `--- @async` to the function's comment.              |
+| `else-after-return`      | Removes the `else`, and moves its body out of the `if`.   |
+| `if-wraps-function-body` | Inverts the condition, returns early, and unwraps the body. |
+
+An `else` stays when code follows its `if` in the same block, because a local of
+its body could then hide a name that this code reads. An order comparison such as
+`a < b` becomes `not (a < b)`, because `a >= b` is also false when a value is NaN.
+Lengths and written numbers are never NaN, so `#list > 0` becomes `#list <= 0`.
+
+It formats each file that it changes, as [`nvl fmt`](#fmt) does. It skips findings
+that a `--- @diagnostic` comment turns off, files with a syntax error, and the
+outputs of build scripts. Then it checks again, fixes what the first fixes
+uncovered, and lists what is left:
+
+```text
+fixed 2 findings
+lua/myplugin/init.lua:8:3: error: undefined-global: 'undefined_thing' is not a known global
+1 error, 0 warnings in 1 file
+```
+
+The exit status is about what is left.
+
+### `lsp`
+
+`lsp` is a language server for editors. It talks to the editor over stdin and
+stdout. The guide
+[Show findings in your editor](how-to.md#show-findings-in-your-editor) sets it
+up.
+
+It gives these things:
+
+- **Diagnostics.** They are the findings of [`check`](#check), with the same
+  codes and [levels](#levels). The server checks
+  the whole project when it starts, after each save, and when you have not typed for
+  200 ms. It reads the text that you have not saved, also of a new file that is not on
+  disk yet. An example is an edit that changes what `a.lua` returns: the server then also
+  reports the call in `b.lua` that no longer fits. While your unsaved text does not parse,
+  only the files that you edit get new diagnostics, because half-written code gives wrong
+  findings in the others. The server leaves a file with the finding `gave-up` alone until its text changes.
+- **Build outputs.** After each save, the server runs the [build scripts](#build) and writes their
+  outputs, so a new `types.check` works at once. When a script fails, it shows the error, and
+  shows it again only after another one.
+- **Hover.** It shows the type of the name under the cursor at that place in the
+  code. An example is `box.name`, a `string?` that is a `string` inside
+  `if box.name then`. A table lists up to 20 fields. A function also shows the
+  text of the comment above it. Hover reads the text that you have not saved, also
+  when a line is not complete. In an annotation, hover works on three things: a type
+  shows what it declares and the text above it, a name shows its type, such as the
+  one in `@param box`, `@cast box`, or `{ size: integer }`, and a tag such as `@cast` shows how to write it and what it means.
+- **Completion.** After a `.`, it offers the fields of the value before it. After a
+  `:`, it offers only the functions that take that value as their first argument.
+  Where a key can be in a table, it first offers the fields that the table can still
+  have, with the text of each `@field` line. An example is `{ title = 'x', | }` for a
+  parameter of the type `demo.Window`, which offers the fields of that class without
+  `title`. In the string of a `require`, or of a `pcall(require, 'name')`, it offers the
+  modules that the file can load, those of the project first. Only a file outside `lua/`, such as a spec, gets `nvl.test`
+  and the modules below the root. Anywhere else, and after those fields, it offers the
+  variables in scope and then the globals of Lua and Neovim. An example is `box.` on a
+  line of its own, which offers the fields of `box`, although the line is not complete. A
+  value of type `any` offers nothing.
+- **Signature help.** Between the `(` and the `)` of a call, it shows the parameters
+  and the returns of the function, and marks the parameter that the cursor is at. A
+  function with overloads shows each one, and starts at the first one that takes as
+  many arguments as the call has.
+- **Go to definition.** It goes to where a variable, a field, or a global is defined.
+  On the string in `require 'name'` or `pcall(require, 'name')`, it opens the module. In a comment, it goes to
+  the class or the alias under the cursor. `nvl` describes the functions of Lua
+  itself, such as `assert`, in a source that it carries, so the server opens a copy
+  of that source in `$XDG_CACHE_HOME/nvelope/lsp/`.
+- **Rename.** It gives a variable, a global, a field, or a type another name in every file of
+  the project, and in the comments that name it, such as `@param` and `@field`. A
+  method changes together with the ones that it overrides. It refuses when the new
+  name is already in use there, and when a definition is in a file that a person
+  does not edit, such as a vendored one. A type is a class, an alias, or an enum, and its
+  name changes in every annotation. Three names stay as they are: a field in a table type
+  inside a comment, such as `{ x: integer }`, a field of a table that only later becomes a
+  class, and the name of a type inside a string, such as `types.check(value, 'my.Box')`.
+  Run the check after a rename to find the first two. The editor changes the files but does not save them, so write
+  them with `:wall`.
+- **Formatting.** It formats the text that you have not saved, as [`nvl fmt`](#fmt) does.
+  It leaves a file alone that a tool writes, such as a vendored one. A syntax error stops
+  it, and the message says where the error is.
+- **Document symbols.** It lists the functions, the top-level variables and fields, and the
+  classes, aliases, and enums of a file. A class holds its declared fields, and a function
+  holds the functions inside it.
+- **Semantic tokens.** It tells the editor what each word is, so the colors are right also
+  where the parser of the editor does not know the syntax. An example is `const x = a ?? b`:
+  the server says that `const` is a keyword and `??` an operator. The types are `keyword`,
+  `operator`, `number`, `variable`, `parameter`, `property`, `function`, and `method`. In
+  annotations there are also `type` and `string`, and the text of a description has none.
+  In the code, the server leaves strings, comments, `nil`, `true`, and `false` to the editor.
+- **Highlight.** It finds the other places in the file that use the variable or the
+  field under the cursor, and tells reads from writes. Two uses of a field belong
+  together when they have a definition in common. An example is `a.size` and `b.size`
+  for two separate tables: each is a field of its own. The editor asks for this only
+  when you set it up, see
+  [Show findings in your editor](how-to.md#show-findings-in-your-editor).
+
+The server reads a file for these answers when you open it, and again when you
+stop typing. A hover before that is done waits for it. The first read of a session
+takes a few seconds. After that, the server reads again only what an edit changes,
+which takes about a tenth of a second for most files.
+
+The server is one process. It answers a hover between two files of a check of the
+whole project. It keeps the types of the project in memory, which takes less
+than 1 GB for a project of 150 files.
+
+The server uses one project folder: the first workspace folder that the editor
+gives, or else the current directory. It ignores files outside that folder.
+
+### `fmt`
+
+`fmt` formats every Lua file of the project in the current directory, except
+the files under `lua/<name>/vendor/`, hidden folders,
+[the folders that tools fill](#folders-that-tools-fill), and git
+submodules, and the outputs of build scripts, which `build` formats. The style
+has no settings. It is close to stylua's, but some lines break in other places,
+so use one of the two in a project.
+
+- A line has at most 100 columns, and an indent is 2 spaces. A name, string, or
+  comment that is longer than that does not break.
+- Strings use single quotes, unless double quotes need fewer escapes.
+- A call whose only argument is a string or a table has no parentheses, as in
+  `f 'x'`, unless an index or another call follows it.
+- A function or an `if` whose body is one short statement goes on one line when
+  it fits. A short function with a block follows the same rule, as in
+  `on(|| -> do close() end)`.
+- Each run of adjacent top-level `const x = require 'x'` or `local x = require 'x'`
+  statements is sorted by name. A blank line or a comment starts a new run.
+
+Three things carry over from the source: comments, blank lines (at most one in a
+row), and open tables. A table is open when its first field starts on a new
+line, and it keeps one field per line even when it fits on one:
+
+```lua
+const open = {
+  a = 1,
+}
+const closed = { a = 1 }
+```
+
+A `-- stylua: ignore` comment leaves the statement below it alone. The
+`-- stylua: ignore start` and `end` pair has no effect.
+
+`fmt` prints one line for each file it changes, and then a summary:
+
+```text
+formatted lua/myplugin/init.lua
+1 of 3 files changed
+```
+
+With `--check`, it writes nothing, lists the files that would change, and exits
+with status 1 when there are any. A file with a syntax error is left as it is
+and reported as `<file>:<line>:<column>: <message>`, and `fmt` then exits with
+status 1.
+
+`nvl fmt -` formats stdin to stdout, for an editor that formats a buffer. It
+returns a build output as it is. When stdin has a syntax error, it writes
+nothing to stdout, reports `nvl: stdin:<line>:<column>: <message>` on stderr,
+and exits with status 1. It does not accept `--check`.
+
+#### Folders that tools fill
+
+`fmt`, `check`, `build`, and `lsp` skip a folder with one of these names, wherever it is:
+
+| Folder          | What fills it |
+|-----------------|---------------|
+| `dist/`         | `nvl bundle`  |
+| `lua_modules/`  | LuaRocks      |
+| `node_modules/` | npm           |
+| `target/`       | Cargo         |
+| `venv/`         | Python        |
+
+They also skip each hidden folder, such as `.venv/`. Below `lua/`, only hidden folders and
+`vendor/` count, because there a folder is part of a module's name: `lua/myplug/target/init.lua`
+is the module `myplug.target`.
 
 ### `install`
 
@@ -524,730 +1278,6 @@ example is a dev dependency in a fresh clone, before `nvl install` restores it.
 A dependency that [`nvelope.local.json`](#local-overrides-nvelopelocaljson)
 replaces is labeled `(local)`, wherever it appears in the tree.
 
-### `fmt`
-
-`fmt` formats every Lua file of the project in the current directory, except
-the files under `lua/<name>/vendor/`, hidden folders,
-[the folders that tools fill](#folders-that-tools-fill), and git
-submodules, and the outputs of build scripts, which `build` formats. The style
-has no settings. It is close to stylua's, but some lines break in other places,
-so use one of the two in a project.
-
-- A line has at most 100 columns, and an indent is 2 spaces. A name, string, or
-  comment that is longer than that does not break.
-- Strings use single quotes, unless double quotes need fewer escapes.
-- A call whose only argument is a string or a table has no parentheses, as in
-  `f 'x'`, unless an index or another call follows it.
-- A function or an `if` whose body is one short statement goes on one line when
-  it fits. A short function with a block follows the same rule, as in
-  `on(|| -> do close() end)`.
-- Each run of adjacent top-level `local x = require 'x'` statements is sorted by
-  name. A blank line or a comment starts a new run.
-
-Three things carry over from the source: comments, blank lines (at most one in a
-row), and open tables. A table is open when its first field starts on a new
-line, and it keeps one field per line even when it fits on one:
-
-```lua
-local open = {
-  a = 1,
-}
-local closed = { a = 1 }
-```
-
-A `-- stylua: ignore` comment leaves the statement below it alone. The
-`-- stylua: ignore start` and `end` pair has no effect.
-
-`fmt` prints one line for each file it changes, and then a summary:
-
-```text
-formatted lua/myplugin/init.lua
-1 of 3 files changed
-```
-
-With `--check`, it writes nothing, lists the files that would change, and exits
-with status 1 when there are any. A file with a syntax error is left as it is
-and reported as `<file>:<line>:<column>: <message>`, and `fmt` then exits with
-status 1.
-
-`nvl fmt -` formats stdin to stdout, for an editor that formats a buffer. It
-returns a build output as it is. When stdin has a syntax error, it writes
-nothing to stdout, reports `nvl: stdin:<line>:<column>: <message>` on stderr,
-and exits with status 1. It does not accept `--check`.
-
-#### Folders that tools fill
-
-`fmt`, `check`, `build`, and `lsp` skip a folder with one of these names, wherever it is:
-
-| Folder          | What fills it |
-|-----------------|---------------|
-| `dist/`         | `nvl bundle`  |
-| `lua_modules/`  | LuaRocks      |
-| `node_modules/` | npm           |
-| `target/`       | Cargo         |
-| `venv/`         | Python        |
-
-They also skip each hidden folder, such as `.venv/`. Below `lua/`, only hidden folders and
-`vendor/` count, because there a folder is part of a module's name: `lua/myplug/target/init.lua`
-is the module `myplug.target`.
-
-### `check`
-
-`check` checks every Lua file of the project in the current directory, except
-the files under `lua/<name>/vendor/`, hidden folders,
-[the folders that tools fill](#folders-that-tools-fill), and git
-submodules. Those belong to dependencies, builds, and tools. It checks the types
-against the LuaCATS annotations of the project, of its `vendor/`, and of the
-[libraries](#libraries) that it runs in, such as Neovim. It takes no types from the
-other folders. To use those of a submodule, name its folder under `libs`. It also
-checks how the code is written. It is experimental. The `lint` script that [`init`](#init) writes runs it.
-
-`--fix` also [fixes](#fixes) the findings that need no judgment.
-
-The type rules are stricter than those of `emmylua_check`:
-
-- A value that may be nil needs a test before use. This includes list items and
-  table values, such as `list[1]`. `for i = 1, #list`, `ipairs`, and a test of
-  `#list` count as tests.
-- A test of one result says something about another only when the annotation
-  does. With `--- @return string? path` and `--- @return string? err`, `err` may
-  still be nil when `path` is nil. To say that a function gives one or the other,
-  write `--- @return_overload string` and `--- @return_overload nil, string`. The
-  same is true for a callback such as `fun(err: string?, data: string?)`: test
-  `data` itself, because at the end of a stream both are nil. To say that a
-  callback gets one or the other, [list its calls](#callbacks-with-several-calls).
-- A call can undo a test. After `if node.next then rename(node) end`, the
-  checker reads what `rename` assigns, and forgets `node.next` only when
-  `rename` may change it. A call to a function that it cannot read, such as a
-  callback, undoes the tests of all fields. Calls to `vim.*` undo none. This is
-  also true inside a condition: in `if node.next and rename(node) then`, the call
-  comes after the test. A write to `node[key]` undoes the tests of the fields that
-  `key` can name.
-- A parameter needs a type (`missing-param-type`). A function that is passed to
-  a call gets its types from that call, and a local function that is only ever
-  called gets them from its calls.
-- A value of type `unknown` needs a test before use (`need-check-unknown`).
-  `vim.json.decode` gives such a value, although Neovim's own annotation says
-  `any`. So does a Vim variable without a declared type, such as
-  `vim.g.my_option`, because any code can set it. To declare one, write
-  `--- @class vim.g` and `--- @field my_option? string` in a file of the project.
-- The result of `vim.tbl_extend` and `vim.tbl_deep_extend` has the fields of the
-  tables that it merges, when their types say which fields they have. An example is
-  `vim.tbl_extend('force', { size = 1 }, opts)`: when `opts.size` is a `string?`,
-  the new `size` is an `integer|string`. When a type does not say that, the
-  checker knows less about the result.
-- `table.sort` without a function needs items that Lua can compare with each other,
-  such as only numbers or only strings.
-- A table with a declared type does not go to a place that may put other values in
-  it. A `string[]` is no `(string|integer)[]`, because code that holds the wider
-  list may add an integer. This is so for an argument, an assignment, a field of a
-  constructor, a `return`, and the arguments of a class, such as `Queue<string>` for
-  `Queue<string|integer>`. Three things are allowed:
-  - A table without a declared type. After `local names = { 'a' }`, the list goes to a
-    `(string|integer)[]`, and `names` has that type from there on.
-  - A function whose body only reads the table, or that passes the check with your
-    table's own type for its parameter. The functions of Lua and Neovim only read,
-    except those that change a list, such as `table.insert`.
-  - A place that is `Readonly`. When only a function's type is known, as for a
-    callback, the checker expects it to write all that its parameter allows. If it only
-    reads the list, write `Readonly`, or the exact type.
-- The body of a function has to pass for each `@overload`. After
-  `--- @overload fun()`, each parameter can be nil in the body. Each `return` has to give
-  all the values of one `@return_overload`.
-- A write to a union has to fit each table that it can be, so `shape.kind = 'square'` is
-  an error for a `{ kind: 'circle', radius: number }|{ kind: 'square', side: number }`. A
-  write with a key such as `'width'|'height'` has to fit both fields.
-- A list can be shorter than what a call needs. In `shout(...)` and `shout(unpack(names))`,
-  each parameter gets a value or nil. The items of a tuple, such as `[string, string]`, are
-  certain.
-- The `...` of a local function without annotations holds what its calls in the file pass, as
-  each of its parameters does. For a function that others call, write the types, as in
-  `--- @param ... string`, or `A...` to pass on whatever a call gives.
-- A constructor may have a field that its class lacks only when a child class has it.
-- `Readonly<T>` is a table that nothing may write through that name, such as
-  `fun(list: Readonly<(string|integer)[]>)`. That callback accepts a `string[]`,
-  because it cannot add an integer to it. A write is an error (`readonly`), and
-  so is a call that can change the table, or that keeps it under a type without
-  `Readonly`. The tables inside are read-only too: an item of a
-  `Readonly<string[][]>` is a `Readonly<string[]>`. A `vim.deepcopy` of it can be
-  written. To see whether a function of the project changes the table, the checker
-  runs its body with that parameter as `Readonly`. It does not read the bodies of
-  vendored functions, so it does not report what they do to such a table.
-- A cast has to say more or less about the same value. `--[[@as string]]` on a
-  `string|integer` is fine, and `--[[@as string|boolean]]` is an error
-  (`cast-type-mismatch`). The same is true for `--- @cast name string`. A cast to the type that the value already has is a
-  warning (`redundant-cast`). A cast to `any` always fits,
-  but `explicit-any` warns about it.
-- The values of a constant `string.format` format have to fit its conversions,
-  such as a number for `%d`. A conversion that Lua does not know is
-  `invalid-format`.
-
-`Readonly` is nvelope's own, so emmylua reports it as an unknown type. Declare
-it once in a project to make the editor read it as the type inside it:
-
-```lua
---- @alias Readonly<T> T
-```
-
-A test of a tag narrows a union to the members with that tag, whatever the name
-of the field. An example is a list of shapes:
-
-```lua
---- @alias Shape { kind: 'circle', radius: number }|{ kind: 'square', side: number }
-
---- @param shape Shape
---- @return number
-local function width(shape)
-  if shape.kind == 'circle' then return shape.radius * 2 end
-  return shape.side
-end
-```
-
-#### Callbacks with several calls
-
-A union of function types with the same returns is one function that has to take
-each of those calls. An example is a callback that gets an error or a result:
-
-```lua
---- @param path string
---- @param cb fun(err: string)|fun(err: nil, text: string)
-local function read(path, cb)
-  local file, problem = io.open(path)
-  if not file then return cb(problem) end
-  cb(nil, file:read '*a')
-end
-
-read('notes.txt', function(err, text)
-  if err then return print(err) end
-  print(#text)
-end)
-```
-
-A test of `err` says what `text` is, and a test of `text` says what `err` is.
-Three things are errors: a call that is not in the list, such as `cb(nil)`, a
-callback that takes only some of the calls, such as one whose parameter is
-`err: string`, and a use of `text` without a test. A callback may pass both
-values on, as in `cb(err, text)`, to a function that takes the same calls.
-
-A class that has `@overload` lines and no fields means the same:
-
-```lua
---- @class myplugin.ReadCallback
---- @overload fun(err: string)
---- @overload fun(err: nil, text: string)
-```
-
-In a union, functions with different returns stay alternatives: the value is one
-of them.
-
-Any key of a map can be missing, so each read of a `table<K, V>` needs a test for nil. This
-is also true when the keys have names, as in `table<'left'|'right', string>`. For a table
-that has them all, write `{ left: string, right: string }` or a class: its constructor needs
-each field, and its values need no test.
-
-A table without an annotation has the fields that its own file gives it. A field
-that another file adds is known only in that other file, so declare it where the
-table is made. An example is a module with `M.on_done = nil --- @type fun()?`, which
-a spec then sets.
-
-A field that has an annotation where it is first assigned keeps that type. This
-applies to a function with `@param` too, and in every file. An example is a spec
-that replaces a function of a module: the replacement must fit the annotation, its
-parameters get their types from it, and other calls keep the annotated type:
-
-```lua
---- @param items string[]
---- @param on_choice fun(item?: string)
-function M.pick(items, on_choice) on_choice(items[1]) end
-
--- In a spec:
-menu.pick = function(items, on_choice) on_choice(items[2]) end
-menu.pick = 3 -- assign-type-mismatch
-```
-
-A table of a library, such as `vim.o`, has only the fields that the library declares. A
-write to another field, such as `vim.o.shiftwith = 2`, is an `inject-field` error.
-
-A misspelled field is an error in a table that goes directly to a place with a declared type,
-and in a variable that code uses only once, to pass its new table on:
-
-```lua
-local options = { relative = 'editor', width = 9, height = 1, row = 0, col = 0, titel = 'x' }
-vim.api.nvim_open_win(0, false, options) -- inject-field: no field `titel`
-```
-
-`_G` holds each global that Lua, Neovim, and the libraries declare. A new global has the type
-that the file itself gives it, such as `_G.count = 1`. A global that only another file sets is
-`unknown`, so test or cast it before you use it.
-
-#### Values that come later
-
-A type without nil says that each read gives a value. So a variable that is declared
-without a value needs one on each path before code reads it:
-
-```lua
-local icon --- @type string
-if is_open then icon = '-' end
-print(icon) -- use-before-assign
-```
-
-Assign the variable on the other path too, or write `string?`. A function can read a
-variable that gets its value later. It is an error when no code assigns the variable, and
-when a call runs the function before the variable has a value. That is also so for a callback
-that the call runs at once.
-
-The same is true for an object. A constructor can set the fields after `setmetatable`, but
-each required field needs a value before the constructor returns the object:
-
-```lua
---- @class myplugin.Window
---- @field buf integer
---- @field title string
-local Window = {}
-Window.__index = Window
-
---- @param title? string
---- @return myplugin.Window
-function Window.new(title)
-  local self = setmetatable({}, Window)
-  self.buf = vim.api.nvim_create_buf(false, true)
-  if title then self.title = title end
-  return self -- missing-fields: `myplugin.Window` needs `title`
-end
-```
-
-A method that sets the fields counts too, such as `self:reset()` before the `return`. A
-method that reads a field without a value yet is an error where the constructor calls it. So is
-a call that gives the unfinished table to a function that reads the field. An
-object that does not go into a new variable first, as in `return setmetatable({}, Window)`,
-needs all its fields in the table.
-
-The table of the class itself, `Window` here, has no constructor. It has a declared field only
-after code gives it one, so `print(Window.title)` is an error in this example. A field that
-code always reads through the class, such as a default, belongs in its table:
-`local Window = { width = 80 }`.
-
-#### Child classes
-
-An object of a child class can go wherever its parent can. So each field that both declare
-has to fit the type of the parent, and a method has to take each argument that the method of
-the parent takes:
-
-```lua
---- @class myplugin.Shape
-local Shape = {}
-Shape.__index = Shape
-function Shape:draw() end
-
---- @class myplugin.Circle: myplugin.Shape
-local Circle = setmetatable({}, { __index = Shape })
-Circle.__index = Circle
---- @param color string
-function Circle:draw(color) print(color) end -- override-type-mismatch
-```
-
-An optional parameter, `color? string`, is correct here. A function without `self`, such as
-`Circle.new`, belongs to one class, so it can differ.
-
-A plain table can stand for an object only when it has the methods of the class too. So
-`draw { color = 'red' }` is an error for a class with methods, and `setmetatable` makes the
-object.
-
-The annotation alone gives an object no methods. An object finds only what the `__index` of its
-class leads to, so without `Circle.__index = Circle`, or without the `setmetatable` that leads
-to `Shape`, `setmetatable({}, Circle)` is an error. The class also has to define each
-`@operator` that it declares, such as `__add`, and a class table that code calls needs a
-`__call`. Each of them has to return what the class says.
-
-#### Functions that suspend
-
-A function suspends when it can call `coroutine.yield` before it returns. An
-example is a function that calls `vim.async.sleep`. Other code runs during that
-time, so after the call `nvl check` forgets what it knew about fields, and about
-variables that another function assigns:
-
-```lua
-if not box.name then return end
-vim.async.sleep(10)
-print(#box.name) -- need-check-nil
-```
-
-It also forgets them after a function whose purpose is to run other code, such as
-`coroutine.resume`, `vim.wait`, or `vim.api.nvim_exec_autocmds`. Most other
-functions of Neovim can trigger an autocommand too, and the check assumes that
-they change nothing.
-
-Four tags say what a function does when the check cannot see it:
-
-| Tag               | Meaning                                                             |
-| ----------------- | ------------------------------------------------------------------- |
-| `@runs_code`      | The function runs other code, so a call forgets the same facts.     |
-| `@shares_name <param>` | The argument names something for the whole session (`shared-name`). |
-| `@writes <param>` | The function changes that table, so its type has to fit exactly.    |
-| `@intrinsic <name>` | The function does the same as a function that the check knows.    |
-
-An example is a function that triggers an autocommand with a plain `vim.api` call:
-
-```lua
---- @runs_code
-function M.close(win) vim.api.nvim_win_close(win, true) end
-```
-
-`@writes target or list` names two parameters: the function changes the first one
-that the call gives. `@intrinsic` is for a function that wraps one of the library's.
-After `M.must(name)` below, `name` is not nil:
-
-```lua
---- @intrinsic assert
-function M.must(value) return assert(value, 'missing') end
-```
-
-The most useful names are `assert`, `is_empty` (a false result means that the list
-has a first item), `append` (as `table.insert`), `append_all` (as
-`vim.list_extend`), `deep_copy`, `shallow_copy`, `merge` (as `vim.tbl_extend`),
-`deep_merge` (as `vim.tbl_deep_extend`) and `sort` (as `table.sort`). Any other name
-is an error (`unknown-intrinsic`).
-
-A class with the same name as a global table adds fields to it. A plugin that
-calls a function that Vim script defines declares it that way:
-
-```lua
---- @class vim.fn
---- @field MyFunction fun(name: string): integer
---- @field ['my#auto#load'] fun(): string
-```
-
-Without that, `vim.fn.MyFunction()` is an `undefined-field` error, the same as a
-misspelled name.
-
-In your own code, the check follows the calls to find which functions suspend. A
-library's function suspends when its annotation has `--- @async` or `async fun()`.
-A callback suspends its caller only when the function that gets it calls it
-directly, as `vim.tbl_map` does.
-
-- `not-yieldable` reports a function that suspends in a place whose type is a
-  plain `fun()`. An example is a callback of `vim.schedule` or `table.sort` that
-  calls `vim.async.sleep`. The place needs the type `async fun()`, or the
-  function has to start a task. A place with the type `function` takes both.
-- `missing-async` reports a function that suspends without `--- @async`, when
-  users of the project can reach it from the entry module. A function with
-  `--- @async` does not have to suspend.
-
-`coroutine.wrap` and `coroutine.resume` give what the body yields and returns:
-
-```lua
-for name, size in coroutine.wrap(function() coroutine.yield('a.txt', 10) end) do
-  print(name:upper(), size + 1)
-end
-```
-
-A call can also reach the end of the body, so outside a `for` loop its result may
-be nil. `coroutine.yield` gives what later calls send, when one local variable
-holds the coroutine and nothing else can resume it. Otherwise it gives `unknown`.
-
-#### Generic functions
-
-A call solves each type parameter from its arguments. When an argument is a function
-without annotations, its body says the rest. Here `R` is `vim.SystemCompleted`, because
-that is what `vim.system` gives `done`:
-
-```lua
---- @generic R
---- @param start fun(done: fun(value: R))
---- @return R
-function M.await(start) end
-
-local result = M.await(function(done) vim.system({ 'ls' }, {}, done) end)
-print(result.code + 1)
-```
-
-A direct call such as `done(5)` counts too, also in a function inside the body. When
-several calls give different types, `R` is any of them. When nothing gives a value, `R`
-is `unknown`. With `fun(...: R...)`, the call solves all the values that `done` gets.
-
-A function inside a table gets its types in the same way. The call first reads the fields
-without functions, and the functions with annotations, in any order. Here `items` says that
-`T` is `demo.Node`, so `label` needs no `@param`:
-
-```lua
---- @class demo.View<T>
---- @field items T[]
---- @field label fun(item: T): string
-
---- @generic T
---- @param view demo.View<T>
-function M.show(view) end
-
-M.show { label = item -> item.name, items = nodes }
-```
-
-A generic function can itself be an argument. The call solves its type parameters too, so
-`h(List, { ... })` checks the table against the props of `List`, where `List` gets a
-`morph.Ctx<demo.View<T>>`.
-
-What a function takes counts only when no value says more. A `fun(item: { name: string })`
-that gets the items of a `demo.Node[]` leaves `T` as `demo.Node`.
-
-A `setmetatable` with a constructor and a generic class makes an object in the same way. The
-fields of the constructor say what the type parameters of the class are:
-
-```lua
---- @generic T
---- @param value T
---- @return demo.Box<T>
-function Box.new(value) return setmetatable({ value = value }, Box) end
-```
-
-When no field says it, the place of the object can. An example is a task that has no result
-yet: `local task = setmetatable({}, Task) --- @type demo.Task<R>`. Without either, it is
-an object of the class's own `Task<R>`.
-
-The rules about how the code is written need no types. They report:
-
-- `goto` statements and labels (`no-goto`)
-- an `else` after branches that all return (`else-after-return`)
-- an `if` that wraps a whole function body (`if-wraps-function-body`)
-- blocks nested more than 4 deep (`nesting-depth`)
-- locals that are never read, except names that start with `_` (`unused-local`)
-- globals that neither LuaJIT nor a [library](#libraries) has (`undefined-global`)
-- a `require` of a module that does not exist (`unresolved-require`), see below
-- names that every vendored copy of a library would share (`shared-name`)
-- functions in the project's tables that nothing uses (`unused-function`), see
-  below
-- type names in LuaCATS annotations that nothing declares (`undefined-type`)
-- types in LuaCATS annotations that cannot be read (`invalid-type`)
-- a class with a field, or an alias, that has another type in another file
-  (`duplicate-type`), see below
-- each `any` in a LuaCATS annotation (`explicit-any`), see below
-- each variable that is `any` although no annotation says so (`implicit-any`), see
-  below
-- a `@param` or `@writes` whose name the function does not have
-  (`undefined-doc-param`), and a second `@param` for one name
-  (`duplicate-doc-param`)
-- a key that a table constructor writes twice, so that the first value is lost
-  (`duplicate-index`)
-- a local that hides another local of the same function (`redefined-local`), see below
-- code after a statement that never ends or always leaves, such as `return`, `error()`,
-  or a `while true` without a `break` (`unreachable-code`)
-- a `@cast` or `@as` to the type that the value already has (`redundant-cast`)
-- a `@diagnostic` comment that turns off nothing (`unused-disable`), see below
-
-`undefined-type` knows the classes, aliases, and enums of the project, of its
-`vendor/`, and of its [libraries](#libraries), and the types that emmylua builds
-in. A type parameter, such as `T` in `@generic T`, counts as declared in its
-whole file.
-
-`unresolved-require` looks in `lua/`, in the root of the project, and in its
-[libraries](#libraries). It says nothing about `pcall(require, 'name')`, which is how code
-asks for a module that a user may not have, nor about a name that the code computes. To
-find the plugins that you installed, see [Installed plugins](#installed-plugins).
-
-`duplicate-type` is a warning, because the check uses only one of the two types. An
-example is a copy of a dependency's types that is older than the dependency. Several
-files can still add fields to one class. The warning names the first field that differs,
-and it says nothing about two files in `vendor/`.
-
-`redefined-local` allows three cases. A name can start with `_`. The new value can read
-the variable that it hides, as `local opts = opts or {}` does. A local can also hide one
-of an outer function, because a function that another Neovim runs has to declare its
-names again.
-
-These rules use the types:
-
-- `never-equal` reports an `==` or a `~=` whose two sides have no value in common. An
-  example is `mode == 'nn'` where `mode` is `'n'|'v'`. A comparison with nil is never
-  reported, because a caller without types can still pass nil.
-- `never-true` reports an `or` whose left side is always false or nil, so that the result is
-  always the right side. An example is `ok and nil or message`: it never gives nil. Write an
-  `if` in its place. A left side with a `not`, as in `not name or name == ''`, is never
-  reported, because it can test for a nil that the type does not have. `--fix` leaves the
-  code alone, because only its author knows what it was to give.
-- `undefined-field` reports an index of a value that may be a boolean, a number, or a
-  function, because Lua raises an error for it. An example is `node.name` where `node` is
-  `Node|false`. A `?.` skips only nil, so `node?.name` is reported too, and
-  `node and node.name` is not. A table that lacks the field gives nil, so in a union of
-  tables one table with the field is enough.
-- `operand-type-mismatch` also reports an order comparison that fails when it runs, such
-  as `1 < '2'`.
-- `zero-step` reports a `for` loop whose step is 0.
-- `lost-variable` reports a variable from outside in a function that goes to `string.dump`,
-  because the variable is nil when the dumped function runs. The rule follows a function
-  through each parameter that its callee dumps, so it covers `nvim:run(function() return buf end)`
-  in a spec. Pass the value as an argument: `nvim:run(function(buf) return buf end, buf)`.
-  Code that dumps a function which it kept in a table or a variable first is not covered.
-- `gave-up` reports a file whose check takes far more work than that of any real file. It is
-  a bug in nvl, not in your code, so please report it with the file. `nvl check` still checks
-  the other files. What it says about files that use this one can be wrong.
-- `use-before-assign` reports a read of a variable or a field that may not have a value
-  yet, although its type has no nil. See [Values that come later](#values-that-come-later).
-- `override-type-mismatch` reports a field or a method of a child class that does not fit
-  the one of its parent. See [Child classes](#child-classes).
-- `require-cycle` reports modules that load each other, and shows the way, such as
-  `a` → `b` → `a`. Lua raises an error for such a loop. Move one `require` into the
-  function that uses it. A `require` in a function runs later, so it is not part of a loop.
-- `unbalanced-assignments` reports more variables than values, when a call ends the list
-  and returns too few.
-- `access-invisible` reports a use of a private or a protected field in a file that may
-  not use it. A `@private`, `@package`, or `@field private` field belongs to the files that
-  declare its class. A `@protected` one belongs also to the files that declare a child
-  class. The rule covers the files below `lua/`, so a spec may look inside.
-- `deprecated` reports each use of a field whose definition has `--- @deprecated`, and
-  shows the text of that tag.
-- `discard-returns` reports a call that drops the results of a `--- @nodiscard` function.
-
-`explicit-any` reports `any` because nothing checks a value of that type: code
-can read each field of it and pass it to each function. Write the real type. When
-the code cannot know the type, write `unknown`. It takes each value too, but code
-must test or cast the value before it uses it:
-
-```lua
---- @param value unknown
---- @return string?
-local function name_of(value)
-  if type(value) == 'string' then return value end
-end
-```
-
-`implicit-any` reports the same type where nobody wrote it. An example is
-`local names = vim.fn.readdir(dir)`, because Neovim declares that function to
-return `any`. The report is at the variable, a loop variable included, that gets
-the value first. Values that come out of that variable give no second report. A
-variable that nothing reads gives none. A parameter without a type in a function
-type, such as `item` in `fun(item)`, is `any` too. Write the type above the
-variable, or cast the value:
-
-```lua
---- @type string[]
-local names = vim.fn.readdir(dir)
-
-for _, path in ipairs(vim.fn.glob('*.lua', false, true) --[[@as string[] ]]) do
-  print(path)
-end
-```
-
-`dofile 'spec/util.lua'` has the type of what that file returns when the project
-has the file. A path is relative to the root of the project.
-
-The rule reads only what the project's annotations write. It does not report a
-value that is `any` because a library says so.
-
-Each plugin that vendors a library loads its own copy, and all the copies run
-in one Neovim session. So `shared-name` reports a global written through `_G`,
-an augroup, or a namespace whose name is a fixed string. An example is
-`nvim_create_augroup('mylib', {})`: the second copy to load clears the
-handlers of the first. The id of an anonymous namespace is unique in the
-session, so it makes a name for each copy:
-
-```lua
-local ns = vim.api.nvim_create_namespace ''
-local group = vim.api.nvim_create_augroup('mylib.' .. ns, {})
-```
-
-The rule checks only files under `lua/`, and only in a project without a
-`plugin/` folder. A project with that folder is a plugin that a user installs,
-so only one copy of it runs.
-
-`unused-function` uses the types. It reports a function such as `M.old` or
-`Doc:close` when no code of the project reads it, or when only other unused
-functions do. Two functions with one name are told apart by the type they are
-read from. The rule keeps:
-
-- what the entry module, `lua/<name>.lua` or `lua/<name>/init.lua`, returns, and
-  the methods of each type that its functions give or take, except names that
-  start with `_` and functions marked `@private`
-- each function that a computed key or a `pairs` loop can read
-- each function whose name is read from a value of an unknown type, such as `any`
-- metamethods, `check` in a `health.lua`, and names in a string that calls
-  `require`
-
-A read in a spec counts. Code outside the project does not, so a module other
-than the entry that your users require by name needs a
-`--- @diagnostic disable-next-line: unused-function` comment on each function
-that only they call.
-
-A file with a syntax error gets only that finding (`syntax`).
-
-`unused-disable` reports each code in a `--- @diagnostic` comment that hides no
-finding, because such a comment would hide a later mistake. It also reports an
-`enable` that ends no `disable`, and an action that does not exist. It skips the
-outputs of build scripts. Some findings exist only on some versions of Neovim. A
-comment for one of those also names `unused-disable`:
-
-```lua
---- @diagnostic disable-next-line: undefined-field, unused-disable
-```
-
-Codes have commas between them, and the text after the last code can say why the
-comment is there. A comment inside a string or a `--[[ ]]` comment has no effect.
-
-The codes are those of `emmylua_check` where both report the same mistake, so
-one `--- @diagnostic disable-next-line: need-check-nil` comment serves both.
-`duplicate-type`, `explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
-`never-equal`, `never-true`, `not-yieldable`, `operand-type-mismatch`, `override-type-mismatch`,
-`require-cycle`, `use-before-assign`, `zero-step`, `gave-up`, `lost-variable`, and the codes of the rules about how the code is written exist only here. Of those rules, `duplicate-index`,
-`duplicate-doc-param`, `redefined-local`, and `unreachable-code` have the names that emmylua
-gives them.
-
-Each finding is one line on stdout, and a summary line follows. An example is a
-project with one unused local:
-
-```text
-lua/myplugin/init.lua:1:7: warning: unused-local: 'unused' is never read
-0 errors, 1 warning in 3 files
-```
-
-The output has color when it goes to a terminal. `NO_COLOR=1` turns the color off, and
-`CLICOLOR_FORCE=1` turns it on everywhere, here and in [`test`](#test).
-
-Each finding is an error or a warning. An error says that the program may do the
-wrong thing, or that the checker cannot tell. A warning is about code that works
-but needs a cleanup. These codes are warnings, and all others are errors:
-
-- `else-after-return`, `if-wraps-function-body`, `nesting-depth`, and `no-goto`
-- `unused-local`, `unused-function`, `unused-disable`, `redefined-local`, and
-  `unreachable-code`
-- `access-invisible`, `deprecated`, `discard-returns`, and `never-true`
-- `explicit-any`, `implicit-any`, `redundant-cast`, and `missing-async`
-
-`check` exits with status 1 when it finds an error, and with status 0 otherwise.
-With `--fail-on-warnings`, it exits with status 1 for a warning too. A project
-that wants no warnings sets the option in its `lint` script, so CI fails on them:
-
-```json
-{ "scripts": { "lint": "nvl check --fail-on-warnings" } }
-```
-
-#### Fixes
-
-`nvl check --fix` changes the code of the findings that have only one right fix,
-and that a fix cannot make behave differently. All of them are warnings:
-
-| Code                     | Fix                                                       |
-| ------------------------ | --------------------------------------------------------- |
-| `redundant-cast`         | Removes the cast.                                         |
-| `unused-disable`         | Removes the codes that hide nothing, or the whole comment. |
-| `missing-async`          | Adds `--- @async` to the function's comment.              |
-| `else-after-return`      | Removes the `else`, and moves its body out of the `if`.   |
-| `if-wraps-function-body` | Inverts the condition, returns early, and unwraps the body. |
-
-An `else` stays when code follows its `if` in the same block, because a local of
-its body could then hide a name that this code reads. An order comparison such as
-`a < b` becomes `not (a < b)`, because `a >= b` is also false when a value is NaN.
-Lengths and written numbers are never NaN, so `#list > 0` becomes `#list <= 0`.
-
-It formats each file that it changes, as [`nvl fmt`](#fmt) does. It skips findings
-that a `--- @diagnostic` comment turns off, files with a syntax error, and the
-outputs of build scripts. Then it checks again, fixes what the first fixes
-uncovered, and lists what is left:
-
-```text
-fixed 2 findings
-lua/myplugin/init.lua:8:3: error: undefined-global: 'undefined_thing' is not a known global
-1 error, 0 warnings in 1 file
-```
-
-The exit status is about what is left.
-
 ### `test`
 
 ```text
@@ -1272,13 +1302,15 @@ Options:
 runs `spec/`. The status is 0 when each case passed, and 1 when one failed or no file
 matched.
 
+`test` runs [`build`](#build) first, and prints each output that changed.
+
 The specs run where the project's code runs, by the same rule as a Lua file under
 [`run`](#run): `--neovim` first, then the host of `libs`, then the LuaJIT inside `nvl`.
 `--host 'nvim --clean -l'` names another command, whose words are split at spaces. A
 library that nvl does not know needs it.
 
 `--lower` is for a source with syntax that only the newest LuaJIT loads, such as
-`a?.b ?? c`. It runs the specs in a temporary copy of the project, whose Lua files are as
+`a?.b ?? c` (see [LuaJIT syntax](#luajit-syntax)). It runs the specs in a temporary copy of the project, whose Lua files are as
 [`publish`](#publish) makes them. A Neovim that a spec starts loads the same copy. The copy
 leaves out `.git` and [the folders that tools fill](#folders-that-tools-fill), and what a
 spec writes there goes away with it. Without `--lower`, the specs run on the source as it
@@ -1347,88 +1379,73 @@ such as one in an autocommand or a scheduled callback. A case that expects one s
 - `Nvim.script(path, args, opts)`, which runs a Lua file in the same Neovim, and returns
   its output and its status.
 
-### `lsp`
+### `run`
 
-`lsp` is a language server for editors. It talks to the editor over stdin and
-stdout, and it is experimental. The guide
-[Show findings in your editor](how-to.md#show-findings-in-your-editor) sets it
-up.
+```text
+Usage: nvl run [--neovim <versions>] [<script>|<file.lua>] [-- <args>]
+```
 
-It gives these things:
+`run` runs a script: a shell command under `scripts` in
+[`nvelope.json`](#manifest-nvelopejson). An example is this manifest, in which
+`nvl run test` builds the project and then runs its specs:
 
-- **Diagnostics.** They are the findings of [`check`](#check), with the same
-  codes, and each one is an error or a warning as it is there. The server checks
-  the whole project when it starts and after each save. An example is a save that
-  changes what `a.lua` returns: the server then also reports the call in `b.lua`
-  that no longer fits. While you type, the diagnostics stay those of the last
-  save. The server leaves a file with the finding `gave-up` alone until its text changes.
-- **Hover.** It shows the type of the name under the cursor at that place in the
-  code. An example is `box.name`, a `string?` that is a `string` inside
-  `if box.name then`. A table lists up to 20 fields. A function also shows the
-  text of the comment above it. Hover reads the text that you have not saved, also
-  when a line is not complete. In an annotation, hover works on three things: a type
-  shows what it declares and the text above it, a name shows its type, such as the
-  one in `@param box`, `@cast box`, or `{ size: integer }`, and a tag such as `@cast` shows how to write it and what it means.
-- **Completion.** After a `.`, it offers the fields of the value before it. After a
-  `:`, it offers only the functions that take that value as their first argument.
-  Where a key can be in a table, it first offers the fields that the table can still
-  have, with the text of each `@field` line. An example is `{ title = 'x', | }` for a
-  parameter of the type `demo.Window`, which offers the fields of that class without
-  `title`. In the string of a `require`, or of a `pcall(require, 'name')`, it offers the
-  modules that the file can load, those of the project first. Only a file outside `lua/`, such as a spec, gets `nvl.test`
-  and the modules below the root. Anywhere else, and after those fields, it offers the
-  variables in scope and then the globals of Lua and Neovim. An example is `box.` on a
-  line of its own, which offers the fields of `box`, although the line is not complete. A
-  value of type `any` offers nothing.
-- **Signature help.** Between the `(` and the `)` of a call, it shows the parameters
-  and the returns of the function, and marks the parameter that the cursor is at. A
-  function with overloads shows each one, and starts at the first one that takes as
-  many arguments as the call has.
-- **Go to definition.** It goes to where a variable, a field, or a global is defined.
-  On the string in `require 'name'` or `pcall(require, 'name')`, it opens the module. In a comment, it goes to
-  the class or the alias under the cursor. `nvl` describes the functions of Lua
-  itself, such as `assert`, in a source that it carries, so the server opens a copy
-  of that source in `$XDG_CACHE_HOME/nvelope/lsp/`.
-- **Rename.** It gives a variable, a global, a field, or a type another name in every file of
-  the project, and in the comments that name it, such as `@param` and `@field`. A
-  method changes together with the ones that it overrides. It refuses when the new
-  name is already in use there, and when a definition is in a file that a person
-  does not edit, such as a vendored one. A type is a class, an alias, or an enum, and its
-  name changes in every annotation. Three names stay as they are: a field in a table type
-  inside a comment, such as `{ x: integer }`, a field of a table that only later becomes a
-  class, and the name of a type inside a string, such as `types.check(value, 'my.Box')`.
-  Run the check after a rename to find the first two. The editor changes the files but does not save them, so write
-  them with `:wall`.
-- **Formatting.** It formats the text that you have not saved, as [`nvl fmt`](#fmt) does.
-  It leaves a file alone that a tool writes, such as a vendored one. A syntax error stops
-  it, and the message says where the error is.
-- **Document symbols.** It lists the functions, the top-level variables and fields, and the
-  classes, aliases, and enums of a file. A class holds its declared fields, and a function
-  holds the functions inside it.
-- **Semantic tokens.** It tells the editor what each word is, so the colors are right also
-  where the parser of the editor does not know the syntax. An example is `const x = a ?? b`:
-  the server says that `const` is a keyword and `??` an operator. The types are `keyword`,
-  `operator`, `number`, `variable`, `parameter`, `property`, `function`, and `method`. In
-  annotations there are also `type` and `string`, and the text of a description has none.
-  In the code, the server leaves strings, comments, `nil`, `true`, and `false` to the editor.
-- **Highlight.** It finds the other places in the file that use the variable or the
-  field under the cursor, and tells reads from writes. Two uses of a field belong
-  together when they have a definition in common. An example is `a.size` and `b.size`
-  for two separate tables: each is a field of its own. The editor asks for this only
-  when you set it up, see
-  [Show findings in your editor](how-to.md#show-findings-in-your-editor).
+```json
+{
+  "name": "myplugin",
+  "scripts": {
+    "test": "nvl test",
+    "test:all": "nvl run --neovim 0.10.4,0.11.7,nightly test"
+  }
+}
+```
 
-The server reads a file for these answers when you open it, and again when you
-stop typing. A hover before that is done waits for it. The first read of a session
-takes a few seconds. After that, the server reads again only what an edit changes,
-which takes about a tenth of a second for most files.
+The command runs through `sh -c` in the project folder, and `run` exits with
+its status. When a signal ends the command, the status is 128 plus the
+signal's number, as in a shell. Without `<script>`, `run` lists the scripts.
 
-The server is one process. It answers a hover between two files of a check of the
-whole project. It keeps the types of the project in memory, which takes less
-than 1 GB for a project of 150 files.
+`<args>` are added to the end of the command, each as one word. So
+`nvl run test -- --filter 'two words'` passes the filter to the test runner,
+the last command of the script above.
 
-The server uses one project folder: the first workspace folder that the editor
-gives, or else the current directory. It ignores files outside that folder.
+A name that is no script and ends in `.lua` is a Lua file, as in
+`nvl run tools/show.lua -- a b`. It runs where the project's code runs:
+
+| The project or the option        | The file runs in                             |
+| -------------------------------- | -------------------------------------------- |
+| `--neovim <versions>`            | `nvim --clean -l`, on each of these versions |
+| `libs` in the manifest has `neovim` | `nvim --clean -l`, with the `nvim` on `PATH` |
+| no `libs`                        | the LuaJIT inside `nvl`                      |
+
+The file gets `<args>` in `arg` and `...`, and it can require the project's modules,
+because `run` puts `lua/` in `LUA_PATH`.
+
+A script or a Lua file gets the environment of `nvl`, with two differences:
+
+- `nvl` is the copy that runs the script, so a script that runs `nvl` never mixes
+  two versions.
+- `VIMRUNTIME` is the runtime of the Neovim that the script runs on.
+
+nvl does not put other tools on `PATH`. When mise installs them and your shell
+does not activate mise, use `mise exec -- nvl run <script>`.
+
+`--neovim <version>` runs the script on another Neovim, which nvl installs first,
+as [`nvl nvim exec`](#nvim) does. Several versions, separated by commas, run
+one after another. nvl checks and installs all of them before it runs the
+script. A version that fails does not stop the others. `run` then names each one
+that failed, and exits with status 1:
+
+```text
+nvl: test failed on Neovim 0.10.4, nightly
+```
+
+A fresh clone lacks the git-ignored dev dependencies, so `run` stops before the
+script when a dependency has no vendored file:
+
+```text
+nvl: not installed: test; run `nvl install`
+```
+
+nvl never reads the scripts of a dependency, so `nvl install` cannot run them.
 
 ### `nvim`
 
@@ -1485,73 +1502,279 @@ cannot be read, for example offline, nvl warns and uses the installed nightly.
 `GITHUB_TOKEN` is set, nvl sends it to the GitHub API, which allows more
 requests than an anonymous client gets.
 
-### `run`
+### `build`
 
 ```text
-Usage: nvl run [--neovim <versions>] [<script>|<file.lua>] [-- <args>]
+Usage: nvl build [options]
+
+Options:
+  --check            Fail when an output is stale, and write nothing
+  -h, --help         Show this help
 ```
 
-`run` runs a script: a shell command under `scripts` in
-[`nvelope.json`](#manifest-nvelopejson). An example is this manifest, in which
-`nvl run test` builds the project and then runs its specs:
+A build script is a file named `<module>.build.lua` under the project. `build`
+runs each one and writes its result to `<module>.lua` beside it. An example
+is `lua/my/colors.build.lua`, which writes `lua/my/colors.lua`.
+
+A script is a plain Lua chunk. It runs in the LuaJIT inside `nvl`, with
+the project directory as its working directory, and it can `require` the project's own
+modules. Each script has a Lua state of its own, without the `vim` module. It receives
+no arguments. It returns one of these:
+
+| Result   | Output                                                                     |
+| -------- | -------------------------------------------------------------------------- |
+| a string | The string as Lua source, laid out as [`nvl fmt`](#fmt) does, between the comment lines below. |
+| a table  | `return <table>`: a [constant module](#constant-modules), with sorted keys. |
+
+Every output starts with a `-- Generated by nvl build from <script>. Do not
+edit.` line. A `-- stylua: ignore start` line follows it, and the output ends
+with `-- stylua: ignore end`. So in a project that uses stylua, stylua leaves
+the output as `build` formatted it, and `stylua --check` and `build --check`
+agree.
+
+A table may hold strings, numbers, booleans, and other tables, under string
+or number keys, and no table twice on one path. `build` fails, and names the
+script, when a script raises an error, returns another type, or returns Lua
+that does not parse.
+
+Commit the outputs, so that a plain `git clone` has them, unless the project has a
+[`publish`](#publish) key. When you delete a
+script, delete its output too.
+
+`build` also writes the development files of the
+[virtual modules](#virtual-modules). It prints each file it writes, or
+`build outputs are up to date`.
+
+`--check` writes nothing. It fails, with one `<file> is stale: run nvl build`
+line per file, when an output differs from what its script returns.
+CI runs it to make sure the committed outputs are current.
+
+[`test`](#test), [`publish`](#publish), [`bundle`](#bundle), and [`install`](#install) run `build` first.
+[`lsp`](#lsp) runs it after each save, and so does [`check --fix`](#fixes) before and after it changes
+the code. `check` runs the scripts too, but writes nothing.
+`install --frozen` fails instead of writing an output, so CI finds an output
+that nobody committed.
+
+A build script may require the [built-in module](#built-in-modules) `nvl.types`. Its
+`generate()` writes a types module; see [Types](#types).
+
+### `publish`
+
+```text
+Usage: nvl publish [<version>] [options]
+
+Options:
+  --line <branch>  Commit to this branch
+  --dry-run        Show the plan, and publish nothing
+  -y, --yes        Skip the question and the editor
+```
+
+`publish` commits what the users of the project get to a **line**: a branch that holds
+only such commits. An example is a project whose source is on `src`: `nvl publish v0.3.0`
+adds a commit to `main`, which is what plugin managers install.
+
+A release holds the files that git tracks, as they are in the working directory now, with
+these changes:
+
+- Each Lua file is Lua 5.1, so every Neovim build loads it. The newer
+  [LuaJIT syntax](#luajit-syntax) is lowered. What Lua 5.1 cannot express, such as `goto` or `1LL`, stops the release, and
+  the error names the place.
+- It has the outputs of the [build scripts](#build), which `publish` runs itself, and the
+  runtime dependencies in `vendor/`.
+- The virtual module [`build`](#build-1) gives the version, the commit of the source, and
+  the mode `production`.
+- It has no `spec/`, no `*.build.lua`, no hidden file or folder, no dev dependency, and no
+  git submodule.
+
+`publish` in `nvelope.json` holds the settings, and both are optional:
 
 ```json
-{
-  "name": "myplugin",
-  "scripts": {
-    "test": "nvl build && nvl test",
-    "test:all": "nvl run --neovim 0.10.4,0.11.7,nightly test"
-  }
-}
+{ "name": "myplugin", "publish": { "line": "master", "exclude": ["screenshots/**"] } }
 ```
 
-The command runs through `sh -c` in the project folder, and `run` exits with
-its status. When a signal ends the command, the status is 128 plus the
-signal's number, as in a shell. Without `<script>`, `run` lists the scripts.
+- `line` names the branch of the newest release. It is `main` without this setting.
+- `exclude` lists [globs](#bundle) of more files to leave out.
 
-`<args>` are added to the end of the command, each as one word. So
-`nvl run test -- --filter 'two words'` passes the filter to the test runner,
-the last command of the script above.
+The key also says that git needs nothing that `nvl` makes, so a project can write
+`"publish": {}`. See [Files that git ignores](#files-that-git-ignores).
 
-A name that is no script and ends in `.lua` is a Lua file, as in
-`nvl run tools/show.lua -- a b`. It runs where the project's code runs:
+#### Lines
 
-| The project or the option        | The file runs in                             |
-| -------------------------------- | -------------------------------------------- |
-| `--neovim <versions>`            | `nvim --clean -l`, on each of these versions |
-| `libs` in the manifest has `neovim` | `nvim --clean -l`, with the `nvim` on `PATH` |
-| no `libs`                        | the LuaJIT inside `nvl`                      |
+| Command | Line | The commit follows |
+| --- | --- | --- |
+| `nvl publish v0.3.0`, the newest version | `main`, or the one in the settings | its newest commit |
+| `nvl publish v0.2.14`, when `v0.3.0` exists | `v0.2` | its newest commit, or `v0.2.13` when the line is new |
+| `nvl publish v1.0.0-beta.1 --line next` | `next` | its newest commit, or that of `main` when the line is new |
+| `nvl publish --line next` | `next` | the same. The commit gets no tag |
 
-The file gets `<args>` in `arg` and `...`, and it can require the project's modules,
-because `run` puts `lua/` in `LUA_PATH`.
+A pre-release must name its line, so it never reaches `main` by mistake. `--line` works
+with any version. Each commit holds every file, so the commit it follows changes nothing
+in it: that commit only decides what `git log` and `git diff` show.
 
-A script or a Lua file gets the environment of `nvl`, with two differences:
+When the remote has a newer commit of the line than your branch, `publish` follows that
+one. It reads what git fetched last, and does not use the network.
 
-- `nvl` is the copy that runs the script, so a script that runs `nvl` never mixes
-  two versions.
-- `VIMRUNTIME` is the runtime of the Neovim that the script runs on.
+#### What it does
 
-nvl does not put other tools on `PATH`. When mise installs them and your shell
-does not activate mise, use `mise exec -- nvl run <script>`.
+1. It prints the line, the source, and the size of the change. It warns about untracked
+   files, which do not ship, and about [local overrides](#local-overrides-nvelopelocaljson),
+   which do.
+2. It asks. `--dry-run` ends here, and `--yes` answers.
+3. It opens your git editor on the message, with the subject of each commit of the source
+   since the last release. An empty message stops the release. `--yes` takes the message as
+   it is.
+4. It makes the commit, the tag `<version>`, and the tag `src/<version>` on the commit of
+   the source. The message ends with `Source: <commit>`, which also says when the source
+   had uncommitted changes.
+5. It prints the `git push` command. It never pushes.
 
-`--neovim <version>` runs the script on another Neovim, which nvl installs first,
-as [`nvl nvim exec`](#nvim) does. Several versions, separated by commas, run
-one after another. nvl checks and installs all of them before it runs the
-script. A version that fails does not stop the others. `run` then names each one
-that failed, and exits with status 1:
+`publish` changes no file and does not switch branches. It fails, and changes nothing,
+when the version exists, when the line already has a newer one, when the line is checked
+out, or when `vendor/` does not match the lock.
+
+### `bundle`
 
 ```text
-nvl: test failed on Neovim 0.10.4, nightly
+Usage: nvl bundle [<entry>] [options]
+
+Options:
+  --root <dir>       Source root to scan (default: lua)
+  --out <file>       Output bundle (default: dist/<entry>.lua, or
+                     dist/<package>.lua for a registry)
+  --exclude <glob>   Skip paths matching <glob> (repeatable)
+  --bin              Make an executable (needs <entry>)
+  --define <k>=<v>   Replace each read of the global name or dotted path <k>
+                     with the Lua expression <v> (repeatable)
+  --force            Bundle even with local overrides or stray files in vendor/
+  -h, --help         Show this help
 ```
 
-A fresh clone lacks the git-ignored dev dependencies, so `run` stops before the
-script when a dependency has no vendored file:
+`<entry>` names the module that requiring the bundle returns:
 
-```text
-nvl: not installed: test; run `nvl install`
+| Command                      | The bundle returns                                  |
+| ---------------------------- | --------------------------------------------------- |
+| `nvl bundle demo`    | `demo`'s value, as `require 'demo'` would.          |
+| `nvl bundle`         | A [registry](#generated-bundle) of every module.    |
+| `nvl bundle cli --bin`| `cli`'s value, in an executable file.               |
+
+With an entry, the bundle leaves out each module that the entry cannot reach
+through linked requires.
+
+`<entry>` is a [module id](#module-ids), not a file path, so `myplugin.core`
+means `lua/myplugin/core.lua`, or `lua/myplugin/core/init.lua` when the first
+file does not exist. With no `<entry>`, the default output is named after the
+one package under `--root`, such as `dist/demo.lua` for `lua/demo/`. A root with
+several packages needs `--out`. The command scans `--root`, writes one file,
+and prints a summary such as `bundled 2 modules into dist/demo.lua (returns
+demo)` or `(registry)`.
+
+| Option             | Behavior                                                          |
+| ------------------ | ----------------------------------------------------------------- |
+| `--root <dir>`     | Changes the directory that is scanned. The default is `lua`.      |
+| `--out <file>`     | Changes the generated file.                                       |
+| `--exclude <glob>` | Skips matching files. Repeat the option to add more globs.        |
+| `--bin`            | Adds a shebang and a modeline, and makes the file executable.     |
+| `--define <k>=<v>` | Replaces reads of `<k>` with `<v>`; see [Defines](#defines).      |
+| `--force`          | Bundles even with local overrides or stray files in `vendor/`.    |
+| `-h`, `--help`     | Prints the `bundle` usage without bundling anything.              |
+
+`bundle` runs [`build`](#build) first, so the bundle holds fresh build
+outputs, and it leaves the build scripts themselves out.
+
+`bundle` also leaves out the [dev dependencies](#dev-dependencies) listed in the
+current directory's `nvelope.json`, so a bundle contains what a
+consumer's vendored copy contains. `-C <dir>` bundles the project in `<dir>`.
+
+`bundle` refuses to run while `vendor/` holds a file the lock does not record,
+i.e. a file the next `install` would delete, and it names each one. An example
+is a vendor folder that a merge brought back: the tree no longer matches its
+lock, so a bundle of it would ship code that no dependency accounts for. Run
+`nvl install` to delete the files, then bundle again. A tree with neither
+`nvelope.json` nor `nvelope.lock.json` does not use nvelope, so its `vendor/`
+is its own and `bundle` does not check it. Pass `--force` to bundle anyway.
+
+`bundle` also refuses to run while
+[`nvelope.local.json`](#local-overrides-nvelopelocaljson) overrides a
+dependency, because the vendored files then hold code that the lock does not
+record. Pass `--force` to bundle the overridden tree.
+
+#### Defines
+
+`--define <key>=<value>` replaces every read of `<key>` in every bundled
+module, vendored bundles included, with `<value>`:
+
+```sh
+nvl bundle myplugin --define '__DEV__=false' --define 'vim.g.myplugin_env="production"'
 ```
 
-nvl never reads the scripts of a dependency, so `nvl install` cannot run them.
+- `<key>` is a global name or a dotted path of plain names, such as `__DEV__`
+  or `vim.g.myplugin_env`. It cannot start with `require`, `pcall`, or
+  `xpcall`.
+- `<value>` is one Lua expression on one line, written as it should appear,
+  so a string needs its own quotes. The option splits on the first `=`, so a
+  value may contain `=`.
+- A read means the key as an expression. Strings, comments, table keys such as
+  `{ k = 1 }`, and field names such as `t.k` are left alone.
+- When two keys match, the longer one wins: with `vim.g` and `vim.g.x` both
+  defined, `vim.g.x` is replaced whole.
+- A value that is indexed or called is wrapped in parentheses, so
+  `vim.g.env:upper()` becomes `("production"):upper()`.
+- A module that declares the key's first name itself, as a local, a parameter,
+  a loop variable, or a local function, keeps all of its reads of that key.
+- A key written across several lines is replaced too. Every replacement keeps
+  the module's line numbers: the missing line breaks go before it, and a value
+  that starts a statement after another statement is preceded by `;`.
+- A module that cannot be parsed keeps all of its reads.
+- A key that matches nothing is ignored.
+
+The bundle fails when a key or value is malformed, when a key is given twice,
+or when a module assigns to a defined key or to a field reached through it,
+such as `vim.g.env = 'x'`, `vim.g.env.y = 1`, or `function vim.g.env() end`.
+
+#### Dead-code removal
+
+Every bundle removes the branches of `if` and `while` statements whose
+conditions have a fixed value, such as the literals that `--define` inserts.
+A condition has a fixed value when it is built from `true`, `false`, `nil`,
+numbers, strings, parentheses, `not`, `==`, and `~=`, or when the left side of
+`and` or `or` decides the result, as in `false and f()`. Any other condition
+is kept as written.
+
+| Source                                          | Bundle                        |
+| ----------------------------------------------- | ----------------------------- |
+| `if false then A end`, `while false do A end`   | `do end`                      |
+| `if true then A else B end`                     | `do A end`                    |
+| `if false then A elseif x then B end`           | `if x then B end`             |
+| `if x then A elseif true then B else C end`     | `if x then A else B end`      |
+
+A kept branch stays a block, so its locals, `return`, and labels behave as
+before. Removed text is replaced with line breaks, so later lines keep their
+numbers. A `require` in a removed branch is not linked, but its module is
+still bundled.
+
+#### Constant modules
+
+A module whose whole body is `return` and a literal table is a constant
+module. Each read of one of its scalar fields, through a local bound to its
+`require`, is replaced with the value:
+
+```lua nocheck
+-- lua/my/limits.lua
+return { max = 10, name = 'my' }
+
+-- lua/my/init.lua
+const limits = require 'my.limits'
+print(limits.max) -- the bundle has print(10)
+```
+
+A literal table holds strings, numbers, booleans, `nil`, negative numbers,
+and other literal tables, under literal keys. A read of a table field stays a
+read. The bundle fails on a read of a field the table does not have, such as
+`my.limits has no field min`, and on an assignment through the local, such as
+`cannot assign to my.limits, a module of constants`. The replacements happen
+before [dead-code removal](#dead-code-removal), so `if limits.debug then`
+can drop a branch. Data that a [build script](#build) returns is a constant
+module.
 
 ### `skill`
 
@@ -1592,200 +1815,6 @@ their version:
 `https://github.com/jrop/nvelope.nvim/releases/latest/download`, with another
 `https://`, `http://`, or `file://` address, such as that of a mirror.
 
-## Dependencies
-
-Every dependency is a git repository, built from source by the installed
-nvelope. A manifest entry is a string or an object.
-
-**A string** is a repository with an optional ref:
-
-| String                    | Clones                                         |
-| ------------------------- | ---------------------------------------------- |
-| `owner/repo[@<ref>]`      | `https://github.com/owner/repo`                |
-| `../path[@<ref>]`         | The folder at that path from the project       |
-| `<git url>[@<ref>]`       | Any URL or path git can clone, as written      |
-
-A path that starts with `./` or `../` is relative to the project. The manifest
-and lock keep it as written, so it works on any machine that has the same
-folders side by side. An example is `../dep.nvim@main` in a project whose
-checkout sits beside `dep.nvim`. Like any dependency, it is built from a
-commit, so uncommitted changes in that folder are not vendored.
-
-The ref is an `@` in the **last path segment** only. An example is
-`git@host:me/dep.nvim@v1.0.0`: the first `@` belongs to the location, and the
-ref is `v1.0.0`.
-
-The first `install` decides what kind of ref it is, and the lock records the
-answer, so later syncs need no remote:
-
-| The ref is                         | It is treated as | `update` moves it to       |
-| ---------------------------------- | ---------------- | -------------------------- |
-| A full commit SHA (40 or 64 hex)   | a rev            | nowhere; it stays pinned   |
-| A tag on the remote                | a tag            | the newest stable tag      |
-| Otherwise, a branch on the remote  | a branch         | the branch's current head  |
-
-A tag wins over a branch of the same name, as it does in git. A ref that is
-neither fails with `<ref> is neither a tag nor a branch of <url>`. The
-manifest keeps the string as written, except that `update` replaces a tag
-with the newer one.
-
-**An object** is the same dependency with build settings. `install` writes
-one whenever `<entry>`, `--root`, or `--exclude` was given:
-
-```json
-{ "repo": "owner/dep.nvim", "ref": "main", "entry": "dep.core", "root": "src", "exclude": ["**/_test/**"] }
-```
-
-| Field      | Meaning                                                                       |
-| ---------- | ----------------------------------------------------------------------------- |
-| `repo`     | Required. The same forms as a string, without the ref.                        |
-| `ref`      | A tag, branch, or SHA, resolved as above. With none, the newest stable tag is used and recorded. |
-| `entry`    | The module the bundle returns, as `bundle <entry>`. Without it, a registry.    |
-| `root`     | The source root in the repository, as `bundle --root`. The default is `lua`.   |
-| `exclude`  | Globs to skip, as `bundle --exclude`.                                         |
-
-"Newest stable tag" means the highest tag named exactly `vX.Y.Z` or `X.Y.Z`,
-so `v0.10.0` is newer than `v0.2.0`. A pre-release such as `v0.11.0-rc1` is
-skipped, and so is any other name that holds a version, such as
-`artifact-v1.0.0`.
-
-### How a dependency is built
-
-A dependency is built from a checkout of its commit, build scripts included,
-with the entry's `entry`, `root`, and `exclude`, which mean what they mean for
-[`bundle`](#bundle). So no `entry` means a registry. Of the dependency's own
-`nvelope.json`, only `name` and its two dependency sections are read: its
-runtime dependencies are built too, and its dev dependencies are left out.
-Every build setting comes from the consumer's entry. A repository without the
-file is built as it is, so any Lua repository can be vendored, whether or not
-it uses nvelope.
-
-A dependency's checkout can also name the file `nvim-bundle.json`, and its
-lock `nvim-bundle.lock.json`, because nvelope had that name before and an old
-tag keeps its files.
-
-Every vendored file silences its diagnostics. See
-[Why vendored files silence their diagnostics](explanation.md#why-vendored-files-silence-their-diagnostics).
-
-The default alias is the first segment of `entry`, else the one package under
-the root. An example is `entry = "plenary.async"`, which vendors as
-`vendor/plenary.lua`; `--as` picks another name.
-
-### Vendored files
-
-`install` writes one registry file per module, so two dependencies that vendor
-the same library at one commit share its files on disk and one instance in
-memory. An example is two plugins that both vendor `canvas.nvim` at one
-commit: the project's registry holds canvas's modules once.
-
-The layout has two parts:
-
-1. **`lua/<name>/vendor/<folder>/<path>`** holds one module, at
-   its path below the dependency's source root. `<folder>` names where the
-   source came from: the repository URL without its scheme, one folder per
-   segment, with `@` and the commit's first 12 hex digits after the last
-   one. A URL without a host, such as `file:///src/dep`, starts with its
-   scheme instead (`file/src/dep@…`). In every folder and file name, `.`
-   becomes `+`, because `require` reads `.` as `/`, and any other character
-   outside `[A-Za-z0-9_-]` is percent-encoded. An example is
-   `https://github.com/jrop/img.nvim` at `701d339208b7…`, whose `lua/img.lua`
-   is `vendor/github+com/jrop/img+nvim@701d339208b7/img.lua`.
-2. **`lua/<name>/vendor/<alias>.lua`** is a shim. With an entry, it returns
-   the entry's registry module. Without one, it returns
-   `<folder>/@index.lua`, a table of loaders, as a registry bundle does. A
-   shim executed as the script, e.g. with
-   `nvim -l lua/<name>/vendor/<alias>.lua`, runs the entry's registry file as
-   the script, and that file prepends `./lua` to `package.path`, and in Neovim
-   also `.` to `runtimepath`, so a run from the project's root can find the rest
-   of the registry. `luajit` runs a shim in the same way.
-
-A registry module's requires of other modules name their registry files,
-e.g. `require '<name>.vendor.github+com.jrop.img+nvim@701d339208b7.img.util'`.
-The name follows the module id, so `dep/init.lua` is required as `….dep`,
-unless a `dep.lua` shadows it.
-
-A registry file keeps the module's code on the source file's own lines, so an
-error names the line of `lua/img.lua` that raised it. Its loader sits on the
-first line, before the module's first line. It caches the module in
-`package.loaded` under `nvelope/2:<url>@<commit>:<path>`, so two
-registries that hold the same module share its instance. Only the script
-receives `arg`; every other module receives an empty table.
-
-The dependency's own `nvelope.json` decides what it vendors. Each of its
-runtime dependencies is built from source at the commit its lock records, and
-its own vendored copies are left out of its build. An example is a dependency
-that vendors `inner`: `install` builds `inner` from source, so the registry holds `inner`'s modules, and the
-dependency's `require '<its name>.vendor.inner'` links to them.
-
-The lock records the sha256 of every file of each dependency, its shim
-included. `install` with no spec checks those hashes, and restores a
-dependency whose files were edited or deleted. A restore rebuilds the locked
-commit and accepts the output, so a newer nvelope can restore a dependency
-that an older one built. Every command that changes
-`vendor/` deletes each file there that the lock does not record, besides
-`vendor/.gitignore`, and the folders that this leaves empty.
-
-A shim is a file named after its alias, and every registry file lives in a
-folder named after its repository, so the two share `vendor/` without
-colliding.
-
-### Dev dependencies
-
-A dev dependency is a dependency that a project needs only while it is
-developed, such as a test runner. It is vendored like any other, to
-`lua/<name>/vendor/<alias>.lua`, and `remove`, `update`, `outdated`, and
-`install` with no spec treat it the same way. Builds tell the two apart: no
-build of the project includes its dev dependencies.
-
-An example is guard.nvim, which lists `test` under `dev_dependencies`:
-
-1. guard's checkout holds `lua/guard/vendor/test.lua` once it is installed, so
-   its own specs can require it.
-2. `nvl bundle` in guard's checkout leaves that file out.
-3. `nvl install jrop/guard.nvim` in another project reads guard's
-   manifest and leaves the file out too, so that project's `vendor/guard.lua`
-   contains no test runner.
-
-Only the dev dependencies under the build's root are left out, because a file
-outside the root is never bundled. A library module that requires its own dev
-dependency keeps a host `require`, which fails in a consumer as any missing
-module does; listing a dependency as dev is a promise that the library does
-not use it.
-
-#### Files that git ignores
-
-In a project with a [`publish`](#publish) key, `vendor/.gitignore` ignores the whole folder,
-and itself. Users get those files from a release, and `nvl install` restores them in a
-clone. The outputs of build scripts are beside your own files, so add them to the
-`.gitignore` of the project yourself. `install` names each one that is not there yet.
-
-Any other project commits what its users need, and only the dev dependencies stay out of
-git:
-
-A dev dependency is only for developing the project, so git ignores its files,
-and each developer and CI job restores them with `nvl install`. Every command
-that changes `vendor/` writes `lua/<name>/vendor/.gitignore`, which lists each
-dev dependency's shim and the registry files that only dev dependencies reach,
-one path per line, anchored to `vendor/`. The list never holds the generated
-[virtual module](#virtual-modules) files under `nvl/`, because the source
-requires them at run time:
-
-```text
-# Written by `nvl install`: the files only development uses.
-/github+com/jrop/test+nvim@ad7f531c963a/test/assert.lua
-/github+com/jrop/test+nvim@ad7f531c963a/test/cli.lua
-…
-/test.lua
-```
-
-A file that a runtime dependency also reaches stays tracked. An example is a
-library that both `test` and a runtime dependency vendor at one commit: its
-registry files are not listed, because the plugin needs them at run time.
-
-The list lives in `vendor/`, which nvelope owns, so it never touches the
-project's own `.gitignore`. Folder names hold commits, so the list changes with
-every update, and nvelope rewrites it rather than relying on a pattern.
-
 ## Manifest: `nvelope.json`
 
 ```json
@@ -1810,6 +1839,7 @@ every update, and nvelope rewrites it rather than relying on a pattern.
 | `name`             | The module root, i.e., `lua/<name>/`. Inferred from `lua/` when missing.   |
 | `dependencies`     | Alias → [dependency](#dependencies). The alias names `vendor/<alias>.lua`. |
 | `dev_dependencies` | The same, for [dev dependencies](#dev-dependencies). Omitted when empty.   |
+| `diagnostics`      | Code → [level](#levels), for [`check`](#check) and [`lsp`](#lsp).          |
 | `libs`             | The [libraries](#libraries) that the project runs in. Without it, `check` knows only LuaJIT. |
 | `publish`          | The settings of [`nvl publish`](#publish). With this key, git ignores all of `vendor/`. |
 | `scripts`          | Script name → shell command, for [`nvl run`](#run).                        |
@@ -1820,6 +1850,22 @@ same `vendor/<alias>.lua`. An object entry accepts only `repo`, `ref`, `entry`,
 `root`, and `exclude`.
 Other top-level keys are kept as they are. A JSON `null` counts as a missing
 field.
+
+### Schema
+
+Each release has a JSON Schema of this file, `nvelope.schema.json`. `init` writes its address in
+the first line, and an older project can add the line by hand:
+
+```json
+{ "$schema": "https://github.com/jrop/nvelope.nvim/releases/latest/download/nvelope.schema.json" }
+```
+
+An editor with a language server for JSON then completes the fields and the codes, and explains
+them on hover. It also marks a top-level key that the schema does not have, which `nvl` accepts.
+`nvl` never reads the schema.
+
+The address is that of the latest release. When your project uses an older `nvl`, the editor can
+offer a code that this `nvl` reports as an `unexpected key`.
 
 The commands rewrite the file with sorted keys and two-space indentation, so a
 one-dependency change is a one-line diff.
@@ -1835,7 +1881,7 @@ libraries whose names [`check`](#check) and [`lsp`](#lsp) know:
 ```
 
 Without `libs`, the check knows only the library of LuaJIT, so `vim` is an
-`undefined-global` error, and the build has no [`check_json`](#type-checks)
+`undefined-global` error, and the build has no [`check_json`](#types)
 to write. An entry is one of these:
 
 | Entry            | Library                                                                     |
@@ -1985,128 +2031,250 @@ by hand and run `nvl install`. `bundle` and `install --frozen` refuse to run
 while an override is in place. Pass `--force` to `nvl bundle` to bundle the
 overridden tree. `nvl init` adds the file to `.gitignore`.
 
-## Module ids
+## Dependencies
 
-Every `.lua` file below the source root becomes a module. The id is derived by
-removing the `.lua` suffix and replacing directory separators with dots:
+Every dependency is a git repository, built from source by the installed
+nvelope. A manifest entry is a string or an object.
 
-| File                                                        | Module id       |
-| ----------------------------------------------------------- | --------------- |
-| `lua/myplugin.lua`                                          | `myplugin`      |
-| `lua/myplugin/core.lua`                                     | `myplugin.core` |
-| `lua/myplugin/init.lua`                                     | `myplugin`      |
-| `lua/myplugin/init.lua` when `lua/myplugin.lua` also exists | `myplugin.init` |
-| `lua/init.lua`                                              | `init`          |
+**A string** is a repository with an optional ref:
 
-`lua/foo.lua` shadows `lua/foo/init.lua` for `require 'foo'`, so the directory's
-init file remains addressable as `foo.init`. A root `lua/init.lua` becomes
-`init` because there is no parent module name to attach it to.
+| String                    | Clones                                         |
+| ------------------------- | ---------------------------------------------- |
+| `owner/repo[@<ref>]`      | `https://github.com/owner/repo`                |
+| `../path[@<ref>]`         | The folder at that path from the project       |
+| `<git url>[@<ref>]`       | Any URL or path git can clone, as written      |
 
-Two files can map to the same id when dots are used in filenames. For example,
-`lua/a/b.lua` and `lua/a.b.lua` both become `a.b`. The bundler rejects that
-layout with `module id collision`.
+A path that starts with `./` or `../` is relative to the project. The manifest
+and lock keep it as written, so it works on any machine that has the same
+folders side by side. An example is `../dep.nvim@main` in a project whose
+checkout sits beside `dep.nvim`. Like any dependency, it is built from a
+commit, so uncommitted changes in that folder are not vendored.
 
-## Virtual modules
+The ref is an `@` in the **last path segment** only. An example is
+`git@host:me/dep.nvim@v1.0.0`: the first `@` belongs to the location, and the
+ref is `v1.0.0`.
 
-A module id of the form `<name>.vendor.nvl.<kind>` is reserved for nvelope.
-Nvelope supplies both its development implementation and its build-time
-evaluation. The virtual modules are `build` and `embed`. A project lists the ones
-that it uses in `nvelope.json`:
+The first `install` decides what kind of ref it is, and the lock records the
+answer, so later syncs need no remote:
+
+| The ref is                         | It is treated as | `update` moves it to       |
+| ---------------------------------- | ---------------- | -------------------------- |
+| A full commit SHA (40 or 64 hex)   | a rev            | nowhere; it stays pinned   |
+| A tag on the remote                | a tag            | the newest stable tag      |
+| Otherwise, a branch on the remote  | a branch         | the branch's current head  |
+
+A tag wins over a branch of the same name, as it does in git. A ref that is
+neither fails with `<ref> is neither a tag nor a branch of <url>`. The
+manifest keeps the string as written, except that `update` replaces a tag
+with the newer one.
+
+**An object** is the same dependency with build settings. `install` writes
+one whenever `<entry>`, `--root`, or `--exclude` was given:
 
 ```json
-{ "name": "myplugin", "virtual": ["embed"] }
+{ "repo": "owner/dep.nvim", "ref": "main", "entry": "dep.core", "root": "src", "exclude": ["**/_test/**"] }
 ```
 
-Development behavior for every module:
+| Field      | Meaning                                                                       |
+| ---------- | ----------------------------------------------------------------------------- |
+| `repo`     | Required. The same forms as a string, without the ref.                        |
+| `ref`      | A tag, branch, or SHA, resolved as above. With none, the newest stable tag is used and recorded. |
+| `entry`    | The module that a `require` of the dependency returns. Without it, a table of loaders. |
+| `root`     | The source root in the repository, as `bundle --root`. The default is `lua`.   |
+| `exclude`  | Globs to skip, as `bundle --exclude`.                                         |
 
-- `nvl install` writes `lua/<name>/vendor/nvl/<kind>.lua` for each listed module,
-  and deletes the file of one that is no longer listed.
-- `check` and `bundle` report a `require` of one that is not listed, and say what to
-  add.
-- Each file is a real development implementation, not a no-op.
-- Git tracks the files: `vendor/.gitignore` does not list them, so a fresh
-  clone runs without `nvl install`. In a project with a [`publish`](#publish) key, git
-  ignores them, and a release holds them.
-- `nvl install` restores a missing or edited file, and reports it as
-  `restored virtual module <kind>`. `install --frozen` fails on one instead.
-- `nvl bundle` skips the generated development files, and `nvl publish` puts the real
-  version and commit in the one of `build`.
+"Newest stable tag" means the highest tag named exactly `vX.Y.Z` or `X.Y.Z`,
+so `v0.10.0` is newer than `v0.2.0`. A pre-release such as `v0.11.0-rc1` is
+skipped, and so is any other name that holds a version, such as
+`artifact-v1.0.0`.
 
-### `build`
+### How a dependency is built
 
-`<name>.vendor.nvl.build` exposes build metadata:
+A dependency is built from a checkout of its commit, build scripts included,
+with the entry's `entry`, `root`, and `exclude`, which mean what they mean for
+[`bundle`](#bundle). So no `entry` means a registry. Of the dependency's own
+`nvelope.json`, only `name` and its two dependency sections are read: its
+runtime dependencies are built too, and its dev dependencies are left out.
+Every build setting comes from the consumer's entry. A repository without the
+file is built as it is, so any Lua repository can be vendored, whether or not
+it uses nvelope.
 
-```lua
-local build = require 'myplugin.vendor.nvl.build'
+A dependency's checkout can also name the file `nvim-bundle.json`, and its
+lock `nvim-bundle.lock.json`, because nvelope had that name before and an old
+tag keeps its files.
 
-return {
-  mode = build.mode,
-  version = build.version,
-  commit = build.commit,
-}
+Every vendored file silences its diagnostics. See
+[Why vendored files silence their diagnostics](explanation.md#why-vendored-files-silence-their-diagnostics).
+
+The default alias is the first segment of `entry`, else the one package under
+the root. An example is `entry = "plenary.async"`, which vendors as
+`vendor/plenary.lua`; `--as` picks another name.
+
+### Vendored files
+
+`install` writes one registry file per module, so two dependencies that vendor
+the same library at one commit share its files on disk and one instance in
+memory. An example is two plugins that both vendor `canvas.nvim` at one
+commit: the project's registry holds canvas's modules once.
+
+The layout has two parts:
+
+1. **`lua/<name>/vendor/<folder>/<path>`** holds one module, at
+   its path below the dependency's source root. `<folder>` names where the
+   source came from: the repository URL without its scheme, one folder per
+   segment, with `@` and the commit's first 12 hex digits after the last
+   one. A URL without a host, such as `file:///src/dep`, starts with its
+   scheme instead (`file/src/dep@…`). In every folder and file name, `.`
+   becomes `+`, because `require` reads `.` as `/`, and any other character
+   outside `[A-Za-z0-9_-]` is percent-encoded. An example is
+   `https://github.com/jrop/img.nvim` at `701d339208b7…`, whose `lua/img.lua`
+   is `vendor/github+com/jrop/img+nvim@701d339208b7/img.lua`.
+2. **`lua/<name>/vendor/<alias>.lua`** is a shim. With an entry, it returns
+   the entry's registry module. Without one, it returns
+   `<folder>/@index.lua`, a table of loaders, as a registry bundle does. A
+   shim executed as the script, e.g. with
+   `nvim -l lua/<name>/vendor/<alias>.lua`, runs the entry's registry file as
+   the script, and that file prepends `./lua` to `package.path`, and in Neovim
+   also `.` to `runtimepath`, so a run from the project's root can find the rest
+   of the registry. `luajit` runs a shim in the same way.
+
+A registry module's requires of other modules name their registry files,
+e.g. `require '<name>.vendor.github+com.jrop.img+nvim@701d339208b7.img.util'`.
+The name follows the module id, so `dep/init.lua` is required as `….dep`,
+unless a `dep.lua` shadows it.
+
+A registry file keeps the module's code on the source file's own lines, so an
+error names the line of `lua/img.lua` that raised it. Its loader sits on the
+first line, before the module's first line. It caches the module in
+`package.loaded` under `nvelope/2:<url>@<commit>:<path>`, so two
+registries that hold the same module share its instance. Only the script
+receives `arg`; every other module receives an empty table.
+
+The dependency's own `nvelope.json` decides what it vendors. Each of its
+runtime dependencies is built from source at the commit its lock records, and
+its own vendored copies are left out of its build. An example is a dependency
+that vendors `inner`: `install` builds `inner` from source, so the registry holds `inner`'s modules, and the
+dependency's `require '<its name>.vendor.inner'` links to them.
+
+The lock records the sha256 of every file of each dependency, its shim
+included. `install` with no spec checks those hashes, and restores a
+dependency whose files were edited or deleted. A restore rebuilds the locked
+commit and accepts the output, so a newer nvelope can restore a dependency
+that an older one built. Every command that changes
+`vendor/` deletes each file there that the lock does not record, besides
+`vendor/.gitignore`, and the folders that this leaves empty.
+
+A shim is a file named after its alias, and every registry file lives in a
+folder named after its repository, so the two share `vendor/` without
+colliding.
+
+### Dev dependencies
+
+A dev dependency is a dependency that a project needs only while it is
+developed, such as a test runner. It is vendored like any other, to
+`lua/<name>/vendor/<alias>.lua`, and `remove`, `update`, `outdated`, and
+`install` with no spec treat it the same way. Builds tell the two apart: no
+build of the project includes its dev dependencies.
+
+An example is guard.nvim, which lists `test` under `dev_dependencies`:
+
+1. guard's checkout holds `lua/guard/vendor/test.lua` once it is installed, so
+   its own specs can require it.
+2. `nvl publish` and `nvl bundle` in guard's checkout leave that file out.
+3. `nvl install jrop/guard.nvim` in another project reads guard's
+   manifest and leaves the file out too, so that project's `vendor/guard.lua`
+   contains no test runner.
+
+Only the dev dependencies under the build's root are left out, because a file
+outside the root is never bundled. A library module that requires its own dev
+dependency keeps a host `require`, which fails in a consumer as any missing
+module does; listing a dependency as dev is a promise that the library does
+not use it.
+
+#### Files that git ignores
+
+In a project with a [`publish`](#publish) key, `vendor/.gitignore` ignores the whole folder,
+and itself. Users get those files from a release, and `nvl install` restores them in a
+clone. The outputs of build scripts are beside your own files, so add them to the
+`.gitignore` of the project yourself. `install` names each one that is not there yet.
+
+Any other project commits what its users need, and only the dev dependencies stay out of
+git:
+
+A dev dependency is only for developing the project, so git ignores its files,
+and each developer and CI job restores them with `nvl install`. Every command
+that changes `vendor/` writes `lua/<name>/vendor/.gitignore`, which lists each
+dev dependency's shim and the registry files that only dev dependencies reach,
+one path per line, anchored to `vendor/`. The list never holds the generated
+[virtual module](#virtual-modules) files under `nvl/`, because the source
+requires them at run time:
+
+```text
+# Written by `nvl install`: the files only development uses.
+/github+com/jrop/test+nvim@ad7f531c963a/test/assert.lua
+/github+com/jrop/test+nvim@ad7f531c963a/test/cli.lua
+…
+/test.lua
 ```
 
-The development implementation reports `mode = 'development'`,
-`version = 'dev'`, and `commit = 'dev'`.
+A file that a runtime dependency also reaches stays tracked. An example is a
+library that both `test` and a runtime dependency vendor at one commit: its
+registry files are not listed, because the plugin needs them at run time.
 
-A production build reports `mode = 'production'`. It runs
-`git describe --tags --always --dirty` from the project root for `version`,
-and removes a leading `v` before a digit, so tag `v0.2.0` reports `0.2.0`.
-It reads the full current commit SHA for `commit`. Outside a git repository,
-it reports `version = '0.0.0'` and `commit = 'unknown'`.
+The list lives in `vendor/`, which nvelope owns, so it never touches the
+project's own `.gitignore`. Folder names hold commits, so the list changes with
+every update, and nvelope rewrites it rather than relying on a pattern.
 
-A bundle holds the production module as a
-[constant module](#constant-modules), so each read of `mode`, `version`, and
-`commit` becomes a string literal before dead-code removal. A branch such as
-`if build.mode == 'production' then ... end` therefore disappears from a
-production bundle. The bundle fails when the binding reads an unknown field,
-as in `myplugin.vendor.nvl.build has no field arch`, or assigns to a field.
+## LuaJIT syntax
 
-### `embed`
+nvelope reads Lua 5.1 and the syntax that LuaJIT adds to it. `check`, `fmt`, and `lsp` need no
+setting for it. Which program can run it depends on its LuaJIT:
 
-`<name>.vendor.nvl.embed` makes a file available to source code:
+| The code runs in                                                   | The newest syntax |
+| ------------------------------------------------------------------ | ----------------- |
+| Neovim 0.13 or newer, with LuaJIT                                  | works             |
+| Neovim 0.12 or older                                               | needs lowering    |
+| the LuaJIT inside `nvl`: a build script, and a spec or a file of a project without a host in `libs` | works |
 
-```lua
-local embed = require 'myplugin.vendor.nvl.embed'
-local query = embed.text('queries/highlights.scm')
-```
+**Lowering** writes the same code in Lua 5.1, the language that every Neovim build loads.
+[`publish`](#publish), [`bundle`](#bundle), and [`install`](#install) lower what they write,
+and [`test --lower`](#test) lowers a temporary copy. These parts are lowered:
 
-`embed.text(path)` takes one literal string path, relative to the project
-root. The project root is the folder holding the nearest `nvelope.json` above
-the source root, or the parent of a source root named `lua` when there is no
-manifest, or the source root itself otherwise.
+| Syntax                                          | Example                      | Becomes |
+| ----------------------------------------------- | ---------------------------- | ------- |
+| Safe navigation                                 | `a?.b.c`                     | `((a ~= nil or nil) and a.b.c)` |
+| Default for nil                                 | `a ?? 80`                    | `(a == nil and 80 or a)` |
+| Ternary                                         | `ok ? 1 : 2`                 | an expression with the same value |
+| Short functions                                 | `x -> x + 1`, `\|x, y\| -> x * y`, `\|x\| -> do … end` | `function(x) return x + 1 end` |
+| Constants                                       | `const width = 80`           | `local width = 80` |
+| Compound assignment                             | `x += 1`                     | `x = x + (1)` |
+| `continue`                                      | `if done then continue end`  | a `break` out of an inner block |
+| Operators from C                                | `&&`, `\|\|`, `!=`, `!`    | `and`, `or`, `~=`, `not` |
+| Bitwise operators                               | `a & b`, `a << 2`            | calls of the `bit` module, which every Neovim build has |
+| Numbers and escapes                             | `0b101`, `1_000`, `\x`, `\z`, `\u{}` | the same value in Lua 5.1 |
 
-The development implementation returns the file contents from disk.
+The rest of the module keeps the layout its author gave it. Lowering can put an expression that
+spans several lines on fewer lines.
 
-Build and install behavior:
+`?.` and `??` have the short forms above only after a local. The `??` form also needs a
+default that is `false` or can only be true, such as a number, a string, or a table. Any other
+left side or default, such as `t.x ?? 80` or `a ?? f()`, becomes a function that is called at
+once. So does a call that gives several values, as in `local a, b = t?.f()`, or that is a
+statement. One function takes a whole chain with its default, such as
+`opts?.ui?.width ?? 80`. It costs more in a loop that runs often, so give the value a name
+first: `const x = t.x`.
 
-- The build transform follows a local binding such as
-  `local embed = require 'myplugin.vendor.nvl.embed'`.
-- `embed.text('literal')` becomes a Lua string literal with the file contents,
-  encoded on one line so line numbers stay intact.
-- The build fails when the file is missing, the path is not a literal string,
-  or the local binding calls a method other than `text`.
-- Calls inside a branch removed by dead-code elimination do not read assets.
-- Installed dependencies are evaluated the same way,
-  so a consumer never needs their asset files at runtime.
+A `const` name cannot be declared or assigned again anywhere below it in its scope, not even as a
+parameter. A `local` that hides another `local` still works.
 
-## Built-in modules
+`?.` also goes before an index, a call, and a method: `list?.[1]`, `done?.()`, and
+`name?.:upper()`. It skips the rest of the chain only for nil.
 
-A module id that starts with `nvl.` names a module inside `nvl`. It exists only while
-`nvl` runs the code, so it has no file, and a plugin's own code cannot use it. `check`
-knows the types of each one, and reports a `require` of one in any other place. `bundle`
-fails on it.
+In a ternary, put parentheses around a method call before the `:`, as in
+`loud ? (name:upper()) : name`. Without them, LuaJIT reads the `:` as part of the call.
 
-| Module            | Exists in                                          | Supplies                                     |
-| ----------------- | -------------------------------------------------- | -------------------------------------------- |
-| `nvl.types`       | a build script                                     | `generate()`; see [Types](#types)            |
-| `nvl.test`        | a spec                                             | the cases and the assertions; see [`test`](#test) |
-| `nvl.test.neovim` | a spec of a project with `neovim` in `libs`        | `Nvim` and `drain`; see [`test`](#test)      |
-
-Lua that runs in the LuaJIT inside `nvl` can use LuaJIT's extended syntax, such as `?.`,
-`continue`, and `x += 1`. This holds for a build script, a spec, a Lua file under
-[`nvl run`](#run), and each module that one of them requires. In Neovim, the LuaJIT of that
-Neovim decides.
+Lua 5.1 has no form for `goto`, labels, 64-bit integers (`1LL`), and imaginary numbers (`1i`).
+A command that lowers code stops at one, and names the place.
 
 ## Types
 
@@ -2130,25 +2298,38 @@ that a check names. Code then requires the module:
 --- @field mode? 'n'|'v'
 --- @field keys table<string, fun()>
 
-local types = require 'myplugin.types'
+const types = require 'myplugin.types'
 
 function M.setup(opts)
-  opts = types.check(opts, 'myplugin.Opts')
+  const checked = types.check(opts, 'myplugin.Opts')
+  vim.keymap.set(checked.mode ?? 'n', 'gz', M.open)
 end
 ```
 
 `types.check(value, name, what)` returns `value` itself when it matches.
 Otherwise it raises an error that lists each mismatch. It also raises when
-the module holds no class or alias `name`. For the editor, `check` returns the
-type that `name` names.
+the module does not hold the type `name`. For the editor, `check` returns the
+type that `name` names. `name` can be any type that a check can test, such as
+`'string'`, `'string[]?'`, or `'myplugin.Opts|integer'`.
+
+For `nvl check`, the argument has that type after the call too, so a check can
+stand alone:
+
+```lua
+--- @param opts unknown
+function M.setup(opts)
+  types.check(opts, 'myplugin.Opts')
+  vim.keymap.set(opts.mode ?? 'n', 'gz', M.open)
+end
+```
 
 To get a result in place of an error, call it through `pcall`:
-`local ok, err = pcall(types.check, value, 'myplugin.Opts')`. `nvl build`
+`const ok, err = pcall(types.check, value, 'myplugin.Opts')`. `nvl build`
 finds the name in this form too. The message then has no location,
 because `pcall` is the caller.
 
 `nvl build` must see the name in each check. A variable can hold the function,
-as in `local check = types.check`, and `pcall` or `xpcall` can call it. Any other
+as in `const check = types.check`, and `pcall` or `xpcall` can call it. Any other
 use, such as passing `types.check` to a function of your own, fails the build,
 and the error gives its line.
 
@@ -2233,8 +2414,8 @@ a generic class or alias, any class modifier other than `(exact)`,
 and a generic type other than `table<K, V>`. A table whose fields come from its
 constructor, with no `@field` lines, has no fields to check.
 
-The types module is generated Lua: the combinators that `nvl` carries, then one entry per class or alias that a literal
-`check` name reaches, written as the combinator calls that make its checker:
+The types module is generated Lua: the combinators that `nvl` carries, then one entry per type that a literal
+`check` name writes or reaches, written as the combinator calls that make its checker:
 
 ```lua
 entries['myplugin.Opts'] = t.record('myplugin.Opts', {
@@ -2304,7 +2485,7 @@ allowed, and `expects` describes an allowed value in the error:
 ```lua
 --- @alias myplugin.Port integer
 
-types.refine('myplugin.Port', function(n) return n >= 1 and n <= 65535 end, 'a port in 1..65535')
+types.refine('myplugin.Port', n -> n >= 1 && n <= 65535, 'a port in 1..65535')
 
 --- @class (exact) myplugin.Opts
 --- @field port? myplugin.Port
@@ -2336,27 +2517,133 @@ The build reads `refine` calls as it reads checks: the name must be a string
 literal, and an unknown name fails the build with the file and line of the
 call. A name that only `refine` names gets a checker too.
 
+## Built-in modules
+
+A module id that starts with `nvl.` names a module inside `nvl`. It exists only while
+`nvl` runs the code, so it has no file, and a plugin's own code cannot use it. `check`
+knows the types of each one, and reports a `require` of one in any other place. `bundle`
+fails on it.
+
+| Module            | Exists in                                          | Supplies                                     |
+| ----------------- | -------------------------------------------------- | -------------------------------------------- |
+| `nvl.types`       | a build script                                     | `generate()`; see [Types](#types)            |
+| `nvl.test`        | a spec                                             | the cases and the assertions; see [`test`](#test) |
+| `nvl.test.neovim` | a spec of a project with `neovim` in `libs`        | `Nvim` and `drain`; see [`test`](#test)      |
+
+Code that runs in the LuaJIT inside `nvl` can use the newest [LuaJIT syntax](#luajit-syntax).
+
+## Virtual modules
+
+A module id of the form `<name>.vendor.nvl.<kind>` is reserved for nvelope.
+Nvelope supplies both its development implementation and its build-time
+evaluation. The virtual modules are `build` and `embed`. A project lists the ones
+that it uses in `nvelope.json`:
+
+```json
+{ "name": "myplugin", "virtual": ["embed"] }
+```
+
+Development behavior for every module:
+
+- `nvl install` writes `lua/<name>/vendor/nvl/<kind>.lua` for each listed module,
+  and deletes the file of one that is no longer listed.
+- `check` and `bundle` report a `require` of one that is not listed, and say what to
+  add.
+- Each file is a real development implementation, not a no-op.
+- Git tracks the files: `vendor/.gitignore` does not list them, so a fresh
+  clone runs without `nvl install`. In a project with a [`publish`](#publish) key, git
+  ignores them, and a release holds them.
+- `nvl install` restores a missing or edited file, and reports it as
+  `restored virtual module <kind>`. `install --frozen` fails on one instead.
+- `nvl bundle` skips the generated development files, and `nvl publish` puts the real
+  version and commit in the one of `build`.
+
+### `build`
+
+`<name>.vendor.nvl.build` exposes build metadata:
+
+```lua
+const build = require 'myplugin.vendor.nvl.build'
+
+return {
+  mode = build.mode,
+  version = build.version,
+  commit = build.commit,
+}
+```
+
+The development implementation reports `mode = 'development'`,
+`version = 'dev'`, and `commit = 'dev'`.
+
+A production build reports `mode = 'production'`. It runs
+`git describe --tags --always --dirty` from the project root for `version`,
+and removes a leading `v` before a digit, so tag `v0.2.0` reports `0.2.0`.
+It reads the full current commit SHA for `commit`. Outside a git repository,
+it reports `version = '0.0.0'` and `commit = 'unknown'`.
+
+A bundle holds the production module as a
+[constant module](#constant-modules), so each read of `mode`, `version`, and
+`commit` becomes a string literal before dead-code removal. A branch such as
+`if build.mode == 'production' then ... end` therefore disappears from a
+production bundle. The bundle fails when the binding reads an unknown field,
+as in `myplugin.vendor.nvl.build has no field arch`, or assigns to a field.
+
+### `embed`
+
+`<name>.vendor.nvl.embed` makes a file available to source code:
+
+```lua
+const embed = require 'myplugin.vendor.nvl.embed'
+const query = embed.text 'queries/highlights.scm'
+```
+
+`embed.text(path)` takes one literal string path, relative to the project
+root. The project root is the folder holding the nearest `nvelope.json` above
+the source root, or the parent of a source root named `lua` when there is no
+manifest, or the source root itself otherwise.
+
+The development implementation returns the file contents from disk.
+
+Build and install behavior:
+
+- The build transform follows a local binding such as
+  `const embed = require 'myplugin.vendor.nvl.embed'`.
+- `embed.text('literal')` becomes a Lua string literal with the file contents,
+  encoded on one line so line numbers stay intact.
+- The build fails when the file is missing, the path is not a literal string,
+  or the local binding calls a method other than `text`.
+- Calls inside a branch removed by dead-code elimination do not read assets.
+- Installed dependencies are evaluated the same way,
+  so a consumer never needs their asset files at runtime.
+
+## Module ids
+
+Every `.lua` file below the source root becomes a module. The id is derived by
+removing the `.lua` suffix and replacing directory separators with dots:
+
+| File                                                        | Module id       |
+| ----------------------------------------------------------- | --------------- |
+| `lua/myplugin.lua`                                          | `myplugin`      |
+| `lua/myplugin/core.lua`                                     | `myplugin.core` |
+| `lua/myplugin/init.lua`                                     | `myplugin`      |
+| `lua/myplugin/init.lua` when `lua/myplugin.lua` also exists | `myplugin.init` |
+| `lua/init.lua`                                              | `init`          |
+
+`lua/foo.lua` shadows `lua/foo/init.lua` for `require 'foo'`, so the directory's
+init file remains addressable as `foo.init`. A root `lua/init.lua` becomes
+`init` because there is no parent module name to attach it to.
+
+Two files can map to the same id when dots are used in filenames. For example,
+`lua/a/b.lua` and `lua/a.b.lua` both become `a.b`. The bundler rejects that
+layout with `module id collision`.
+
 ## Generated bundle
 
 The generated file defines a module table named `__mods` and returns either the
 named module's value or, with no module, a registry table keyed by module id.
 
-- Every module is written as Lua 5.1, the language every Neovim build loads,
-  in a build and in a vendored dependency alike. LuaJIT's extension syntax is
-  lowered: `continue`, compound assignment (`x += 1`), arrow functions,
-  ternaries, `??`, `?.`, `&&`, `||`, `!=`, `!`, bitwise operators (to the
-  `bit` module, which every Neovim build has), `const`, binary literals,
-  number underscores, and the `\x`, `\z`, and `\u{}` escapes. The rest of the
-  module keeps the layout its author gave it. Lowering can put an expression that
-  spans several lines on fewer lines.
-  After a local, `?.` and `??` become a plain `and`: `a?.b.c` is written as
-  `((a ~= nil or nil) and a.b.c)`, and `a ?? 80` as `(a == nil and 80 or a)`. The
-  `??` form needs a default that is `false` or can only be true, such as a number, a
-  string, or a table. Any other left side or default, such as `t.x ?? 80` or
-  `a ?? f()`, becomes a function that is called at once. So does a call that gives
-  several values, as in `local a, b = t?.f()`, or that is a statement. One function takes a
-  whole chain with its default, such as `opts?.ui?.width ?? 80`. It costs more in a
-  loop that runs often, so give the value a name first: `local x = t.x`.
+- Every module is written as Lua 5.1, the language every Neovim build loads. See
+  [LuaJIT syntax](#luajit-syntax).
 - Each module is stored as a function named after a hash of its code,
   `__mods._<hash>`, where `<hash>` is 32 hex digits. Identical modules of one
   package share one function; see
@@ -2377,15 +2664,15 @@ named module's value or, with no module, a registry table keyed by module id.
   [Why a file executed again shares its modules](explanation.md#why-a-file-executed-again-shares-its-modules).
 - A require cycle raises `loop or previous error loading module '<name>'`.
 - A bundle that returns a module evaluates that module, and only what it
-  statically requires, when it is required. Installing `build myplugin`'s
+  statically requires, when it is required. Installing `bundle myplugin`'s
   output as `lua/myplugin.lua` makes `require 'myplugin'` behave as it did for
   the source tree.
 - A registry contains one loader per bundled module:
 
   ```lua
-  local bundle = require 'myplugin'
-  local myplugin = bundle['myplugin']()
-  local core = bundle['myplugin.core']()
+  const bundle = require 'myplugin'
+  const myplugin = bundle['myplugin']()
+  const core = bundle['myplugin.core']()
   ```
 
 - The registry is lazy: creating it evaluates no modules, and calling a loader

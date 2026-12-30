@@ -7,6 +7,7 @@ mod casts;
 mod comments;
 mod coroutines;
 mod generics;
+mod globals;
 mod incremental;
 mod inheritance;
 mod library;
@@ -17,6 +18,7 @@ mod misses;
 mod nil;
 mod operators;
 mod project;
+mod proofs;
 mod random_edits;
 mod reachable;
 mod readonly;
@@ -28,7 +30,7 @@ mod unset;
 mod untyped;
 mod unused;
 
-use nvelope::check::{Checker, Finding, with_deep_stack};
+use nvelope::check::{Checker, Code, Finding, with_deep_stack};
 use nvelope::files::{TemporaryFolder, write};
 use std::path::Path;
 

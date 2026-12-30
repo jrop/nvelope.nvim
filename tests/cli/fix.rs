@@ -27,7 +27,9 @@ return function(name)
 end
 "
     );
-    assert_eq!(output.ok(), "fixed 2 findings\n0 errors, 0 warnings in 1 file\n");
+    assert_eq!(output.code, Some(0), "{output:#?}");
+    assert_eq!(output.stdout, "fixed 2 findings\n");
+    assert_eq!(output.stderr, "0 errors, 0 warnings in 1 file\n");
 }
 
 #[test]
@@ -156,9 +158,9 @@ end
     assert_eq!(
         output.stdout,
         "fixed 2 findings\n\
-         lua/myplug/init.lua:8:3: error: undefined-global: 'undefined_thing' is not a known global\n\
-         1 error, 0 warnings in 1 file\n"
+         lua/myplug/init.lua:8:3: error: undefined-global: 'undefined_thing' is not a known global\n"
     );
+    assert_eq!(output.stderr, "1 error, 0 warnings in 1 file\n");
     assert_eq!(output.code, Some(1));
 }
 
@@ -173,14 +175,16 @@ end
 ";
     let (fixed, output) = fix(source);
     assert_eq!(fixed, source);
-    assert_eq!(output.stdout, "0 errors, 0 warnings in 1 file\n");
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.stderr, "0 errors, 0 warnings in 1 file\n");
 }
 
 #[test]
 fn does_not_edit_what_a_build_script_writes() {
-    let output = "--- @param name string\nreturn function(name) return name --[[@as string]] end\n";
-    let project =
-        Project::new(&[("lua/myplug/made.build.lua", "return \"return 1\"\n"), ("lua/myplug/made.lua", output)]);
+    let script = "return '--- @param name string\\nreturn function(name) return name --[[@as string]] end'\n";
+    let project = Project::new(&[("lua/myplug/made.build.lua", script)]);
+    project.nvl(&["build"]).ok();
+    let output = project.read("lua/myplug/made.lua");
     let report = project.nvl(&["check", "--fix"]).stdout;
     assert_eq!(project.read("lua/myplug/made.lua"), output);
     contains(&report, "redundant-cast");
@@ -209,5 +213,114 @@ return M
         .replace("--- @param", "--- @async\n--- @param")
         .replace("function M.wait", "--- @async\nfunction M.wait");
     assert_eq!(fixed, wanted);
-    assert_eq!(output.stdout, "fixed 2 findings\n0 errors, 0 warnings in 1 file\n");
+    assert_eq!(output.stdout, "fixed 2 findings\n");
+    assert_eq!(output.stderr, "0 errors, 0 warnings in 1 file\n");
+}
+
+/// Fixes `source` in a project that has a types module and reports casts which nothing proves.
+fn fix_casts(source: &str) -> (Project, Output) {
+    let project = Project::new(&[
+        ("nvelope.json", r#"{ "name": "myplug", "diagnostics": { "unchecked-cast": "warning" } }"#),
+        ("lua/myplug/types.build.lua", "return require('nvl.types').generate()\n"),
+        ("lua/myplug/init.lua", source),
+    ]);
+    let output = project.nvl(&["check", "--fix"]);
+    (project, output)
+}
+
+#[test]
+fn turns_a_cast_that_nothing_proves_into_a_check() {
+    let (project, output) = fix_casts("\
+-- What the plugin does.
+local M = {}
+
+--- @alias myplug.Mode 'n'|'v'
+
+--- @param raw unknown
+--- @param mode unknown
+--- @return string, myplug.Mode?
+function M.name(raw, mode)
+  local letter = 'a' .. (raw --[[@as string]])
+  --- @cast mode myplug.Mode?
+  return letter, mode
+end
+
+--- @param raw unknown
+--- @return 'a'|'b'
+function M.letter(raw) return raw --[[@as 'a'|'b']] end
+
+return M
+");
+    assert_eq!(
+        project.read("lua/myplug/init.lua"),
+        "\
+local types = require 'myplug.types'
+-- What the plugin does.
+local M = {}
+
+--- @alias myplug.Mode 'n'|'v'
+
+--- @param raw unknown
+--- @param mode unknown
+--- @return string, myplug.Mode?
+function M.name(raw, mode)
+  local letter = 'a' .. (types.check(raw, 'string'))
+  types.check(mode, 'myplug.Mode?')
+  return letter, mode
+end
+
+--- @param raw unknown
+--- @return 'a'|'b'
+function M.letter(raw) return types.check(raw, \"'a'|'b'\") end
+
+return M
+"
+    );
+    contains(&output.stdout, "fixed 3 findings");
+    contains(&output.stderr, "0 errors, 0 warnings");
+    assert_eq!(project.lua("return require('myplug').name('b', 'n')"), json!("ab"));
+    let error = project.lua("return select(2, pcall(require('myplug').letter, 'c'))");
+    contains(error.as_str().unwrap(), "expected 'a'|'b', got \"c\"");
+    assert!(!project.nvl(&["check"]).stderr.contains("stale"));
+}
+
+#[test]
+fn puts_the_types_module_below_the_first_requires_or_uses_the_name_that_it_has() {
+    let body = "--- @param raw unknown\nreturn function(raw) return other, raw --[[@as string]] end\n";
+    let fixed = |head: &str| {
+        let (project, _) = fix_casts(&format!("{head}{body}"));
+        project.write("lua/myplug/other.lua", "return 1\n");
+        project.read("lua/myplug/init.lua")
+    };
+    contains(
+        &fixed("local other = require 'myplug.other' -- One.\n"),
+        "local other = require 'myplug.other' -- One.\nlocal types = require 'myplug.types'\n",
+    );
+    let named = fixed("local t = require 'myplug.types'\nlocal other = 1\n");
+    contains(&named, "return other, t.check(raw, 'string') end");
+    assert!(!named.contains("local types"), "{named}");
+}
+
+#[test]
+fn keeps_a_cast_that_a_check_could_change_the_meaning_of() {
+    let source = "\
+--- @class myplug.Opts
+--- @field name string
+
+--- @param raw unknown
+--- @param get fun(): unknown, integer
+--- @param types integer
+--- @param other unknown
+return function(raw, get, types, other)
+  --- @cast raw string
+  (print)(raw, types)
+  local opts = other --[[@as myplug.Opts]]
+  local call = other --[[@as fun()]]
+  print(opts, call)
+  return get() --[[@as string]]
+end
+";
+    let (project, output) = fix_casts(source);
+    assert_eq!(project.read("lua/myplug/init.lua"), source);
+    contains(&output.stderr, "0 errors, 4 warnings");
 }

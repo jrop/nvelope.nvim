@@ -1,14 +1,13 @@
 //! The types of expressions.
 use super::calls::is_function;
-use crate::check::Checker;
+use crate::check::{Checker, Code};
 use crate::check::place::Place;
 use crate::check::program::constant;
-use crate::check::relate::Lookup;
 use crate::check::state::{Branches, Dead, State};
 use crate::check::types::{Pack, Type, key_text};
 use crate::literal::Key;
 use crate::parser::{BindingId, Edit, Kind, NodeId, Op, Tree};
-use crate::types::syntax;
+use crate::types::docs::InlineCast;
 
 /// What a class calls the operator, as in `@operator add` and `__add`.
 fn arithmetic_name(op: Op) -> Option<&'static str> {
@@ -55,24 +54,25 @@ impl Checker {
         format!("cannot cast `{}` to `{}`", self.show(from), self.show(to))
     }
 
-    fn check_cast(&self, node: NodeId, from: &Type, to: &Type, comment: usize) {
+    fn check_cast(&self, node: NodeId, from: &Type, to: &Type, cast: &InlineCast, is_only: bool) {
         let file = self.current();
         if from == to {
-            let span = file.docs.comments[comment].span;
+            let span = file.docs.comments[cast.comment].span;
             let fix = || Some(vec![Edit { start: span.start, end: span.end, text: b" ".to_vec() }]);
             let message = || format!("the value already has the type `{}`", self.show(to));
-            return self.report_at(file.tree().span(node), "redundant-cast", message, fix);
+            return self.report_at(file.tree().span(node), Code::RedundantCast, message, fix);
         }
         if !self.may_cast(from, to) {
-            self.report(node, "cast-type-mismatch", || self.cast_mismatch(from, to));
+            return self.report(node, Code::CastTypeMismatch, || self.cast_mismatch(from, to));
         }
+        let fix = || self.check_after(node, to, cast).filter(|_| is_only);
+        self.check_claim(file.tree().span(node), from, to, fix);
     }
 
-    /// The type and the comment of the cast that follows `node`.
-    fn cast_after(&self, node: NodeId) -> Option<(syntax::Type, usize)> {
+    /// The cast that follows `node`.
+    fn cast_after(&self, node: NodeId) -> Option<InlineCast> {
         let file = self.current();
-        let cast = file.docs.casts.get(&(file.tree().span(node).end as usize))?;
-        Some((cast.value.clone(), cast.comment))
+        file.docs.casts.get(&(file.tree().span(node).end as usize)).cloned()
     }
 
     pub(super) fn has_cast(&self, node: NodeId) -> bool {
@@ -105,10 +105,10 @@ impl Checker {
         // operand takes the cast.
         let is_operator = matches!(kind, Kind::Binary { .. } | Kind::Unary { .. } | Kind::Conditional { .. });
         let cast = if is_operator { None } else { self.cast_after(node) };
-        let cast = cast.map(|(to, comment)| (self.resolve(&to, &self.frame().vars), comment));
+        let cast = cast.map(|cast| (self.resolve(&cast.value, &self.frame().vars), cast));
         let want = want.filter(|_| cast.is_none()).and_then(|want| self.wanted_at(node, want));
         let (result, branches) = self.evaluate(node, want.as_ref(), is_test);
-        if want.is_some_and(|want| is_function(file.tree(), node) && self.is_open(&want)) {
+        if want.is_some_and(|want| is_function(file.tree(), node) && self.has_unsolved(&want)) {
             self.learn_from_body(&result);
         }
         let result = self.force(&result);
@@ -120,8 +120,8 @@ impl Checker {
         if names_value {
             self.see(node, cast.as_ref().map_or(&result, |(to, _)| to));
         }
-        let Some((to, comment)) = cast else { return (result, branches) };
-        self.check_cast(node, &result, &to, comment);
+        let Some((to, cast)) = cast else { return (result, branches) };
+        self.check_cast(node, &result, &to, &cast, true);
         (to, branches)
     }
 
@@ -142,10 +142,12 @@ impl Checker {
         match file.tree().kind(node) {
             Kind::Call { .. } => {
                 let packs = self.call(node, want);
-                let Some((to, comment)) = cast else { return packs };
+                let Some(cast) = cast else { return packs };
                 // A cast says what the first value is, which rules out some alternatives.
-                let to = self.resolve(&to, &self.frame().vars);
-                self.check_cast(node, &self.at(&packs, 0), &to, comment);
+                let to = self.resolve(&cast.value, &self.frame().vars);
+                // A check gives one value, so it would drop the others.
+                let is_only = packs.iter().all(|pack| pack.rest.is_none() && pack.items.len() <= 1);
+                self.check_cast(node, &self.at(&packs, 0), &to, &cast, is_only);
                 let mut out = Vec::new();
                 for mut pack in packs {
                     if self.overlap(&self.value_at(&pack, 0), &to) {
@@ -238,14 +240,14 @@ impl Checker {
                     None => self.make_shape(node),
                 }
             }
-            Kind::Function { body, .. } => {
+            Kind::Function { .. } | Kind::Arrow { .. } => {
+                let body = tree.function_body(node).expect("a function has a body");
                 // The comment above a line is about the first function on it.
                 let span = tree.span(node);
                 let line = &tree.source[(span.start + 1 - span.column) as usize..span.start as usize];
                 let doc = if has_function(line) { None } else { file.doc_at(span.line) };
-                self.closure(node, *body, doc.filter(|doc| doc.has_signature), want)
+                self.closure(node, body, doc.filter(|doc| doc.has_signature), want)
             }
-            Kind::Arrow { .. } => self.closure(node, node, None, want),
             _ => self.any(),
         };
         (t, None)
@@ -266,12 +268,12 @@ impl Checker {
     /// field has a value.
     pub(super) fn unset_field(&self, object: &Type, name: &Key, place: Place) -> Option<Type> {
         object.class()?;
-        self.if_unset(self.member_type(object, &Lookup::Name(name.clone()))?, place)
+        self.if_unset(self.member_type(object, &self.literal(name.clone()))?, place)
     }
 
     /// Reports the first read of a place that may not have a value yet.
     fn report_unset(&self, node: NodeId, place: Place, declared: &Type) {
-        self.report(node, "use-before-assign", || {
+        self.report(node, Code::UseBeforeAssign, || {
             format!("`{}` may not have a value yet, and its type has no nil", self.code(node))
         });
         self.know(place, declared.clone());
@@ -290,9 +292,10 @@ impl Checker {
             let known = self.unset(binding).or_else(|| self.fact(self.root(binding)));
             return known.unwrap_or_else(|| self.binding_type(binding));
         }
-        let name = file.tree().node_text(node);
-        let known = self.fact(self.global_place(name));
-        known.or_else(|| self.global(&String::from_utf8_lossy(name))).unwrap_or_else(|| self.any())
+        let text = file.tree().node_text(node);
+        let name = Key::String(text.to_vec());
+        let known = self.fact(self.global_place(&name)).or_else(|| self.global(&String::from_utf8_lossy(text)));
+        known.or_else(|| self.added_field(&self.namespace("_G"), &name)).unwrap_or_else(|| self.any())
     }
 }
 
@@ -306,10 +309,10 @@ fn tests_for_nil(tree: &Tree, node: NodeId) -> bool {
     }
 }
 
-/// Whether the word `function` is in a line.
+/// Whether the word `function` or the arrow of a short function is in a line.
 fn has_function(line: &[u8]) -> bool {
     let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
-    line.split(|byte| !is_word(byte)).any(|word| word == b"function")
+    line.split(|byte| !is_word(byte)).any(|word| word == b"function") || line.windows(2).any(|pair| pair == b"->")
 }
 
 /// Fields
@@ -317,14 +320,14 @@ impl Checker {
     /// `t` without nil, which it reports. `what` is what the code does with the value.
     pub(super) fn need(&self, node: NodeId, t: &Type, what: &str) -> Type {
         if t.is_unknown() {
-            self.report(node, "need-check-unknown", || format!("cannot {what} a value of type `unknown`"));
+            self.report(node, Code::NeedCheckUnknown, || format!("cannot {what} a value of type `unknown`"));
             self.forgive(node);
             return self.any();
         }
         if !self.has_nil(t) {
             return t.clone();
         }
-        self.report(node, "need-check-nil", || format!("`{}` may be nil", self.code(node)));
+        self.report(node, Code::NeedCheckNil, || format!("`{}` may be nil", self.code(node)));
         let rest = self.non_nil(t);
         if let Some(place) = self.place(node) {
             self.know(place, rest.clone());
@@ -357,29 +360,29 @@ impl Checker {
         String::from_utf8_lossy(&text).into_owned()
     }
 
-    pub(super) fn show_key(&self, key: &Lookup) -> String {
-        match key {
-            Lookup::Name(name) => key_text(name),
-            Lookup::Type(key) => format!("[{}]", self.show(key)),
+    pub(super) fn show_key(&self, key: &Type) -> String {
+        match key.literal() {
+            Some(name) => key_text(name),
+            None => format!("[{}]", self.show(key)),
         }
     }
 
     /// Reports a field that the current file may not use. `node` is the index that names it.
-    pub(super) fn check_access(&self, node: NodeId, object: &Type, key: &Lookup) {
-        let Lookup::Name(Key::String(name)) = key else {
+    pub(super) fn check_access(&self, node: NodeId, object: &Type, key: &Type) {
+        let Some(name) = key.string_literal() else {
             return;
         };
         if self.is_quiet() || !self.current().is_shipped || self.may_use(object, name) {
             return;
         }
-        self.report(node, "access-invisible", || {
+        self.report(node, Code::AccessInvisible, || {
             format!("`{}` is not for this file: a comment makes it private", self.show_key(key))
         });
     }
 
     /// Reports the alternatives of `object` that raise an error when Lua indexes them. A type
     /// with no other alternative lacks every field, which the read or the write reports.
-    pub(super) fn check_object(&self, node: NodeId, object: &Type, key: &Lookup) {
+    pub(super) fn check_object(&self, node: NodeId, object: &Type, key: &Type) {
         if !self.members(object).iter().any(Type::rejects_index) {
             return;
         }
@@ -389,7 +392,7 @@ impl Checker {
         }
         let file = self.current();
         let Kind::Index { left, .. } = file.tree().kind(node) else { unreachable!("the node is an index") };
-        self.report(node, "undefined-field", || {
+        self.report(node, Code::UndefinedField, || {
             let (code, bad) = (self.code(*left), self.show(&self.filter(object, Type::rejects_index)));
             format!("`{code}` may be `{bad}`, which has no field `{}`", self.show_key(key))
         });
@@ -399,10 +402,10 @@ impl Checker {
     }
 
     /// Reports a read of a field that this file may not use, or that nobody should.
-    pub(super) fn check_read(&self, node: NodeId, object: &Type, key: &Lookup) {
+    pub(super) fn check_read(&self, node: NodeId, object: &Type, key: &Type) {
         self.check_object(node, object, key);
         self.check_access(node, object, key);
-        let Lookup::Name(Key::String(name)) = key else {
+        let Some(name) = key.string_literal() else {
             return;
         };
         if self.is_quiet() || !self.current().is_own {
@@ -411,19 +414,19 @@ impl Checker {
         let Some(why) = self.deprecation(object, name) else {
             return;
         };
-        self.report(node, "deprecated", || {
+        self.report(node, Code::Deprecated, || {
             let why = if why.is_empty() { why } else { format!(": {why}") };
             format!("`{}` is deprecated{why}", self.show_key(key))
         });
     }
 
-    pub(super) fn read_member(&self, node: NodeId, t: &Type, key: &Lookup) -> Type {
+    pub(super) fn read_member(&self, node: NodeId, t: &Type, key: &Type) -> Type {
         if t.is_never() || t.is_any() {
             return t.clone();
         }
         let Some((found, is_indexed)) = self.member(t, key) else {
-            if t.shape().is_none() || matches!(key, Lookup::Name(_)) {
-                self.report(node, "undefined-field", || {
+            if t.shape().is_none() || key.literal().is_some() {
+                self.report(node, Code::UndefinedField, || {
                     format!("`{}` has no field `{}`", self.show(t), self.show_key(key))
                 });
             }
@@ -434,24 +437,24 @@ impl Checker {
 
     /// The key that an index names, and whether it can be nil. `read` gives the type of a key
     /// that the code computes.
-    fn read_key(&self, index: NodeId, read: impl FnOnce(NodeId) -> Type) -> (Lookup, bool) {
+    fn read_key(&self, index: NodeId, read: impl FnOnce(NodeId) -> Type) -> (Type, bool) {
         let file = self.current();
         let tree = file.tree();
         let Kind::Index { op, right, .. } = tree.kind(index) else { unreachable!("the node is an index") };
         if op.names_field() {
-            return (Lookup::Name(Key::String(tree.node_text(*right).to_vec())), false);
+            return (self.text_literal(tree.node_text(*right)), false);
         }
         if let Some(value) = constant(tree, *right) {
-            return (Lookup::Name(value), false);
+            return (self.literal(value), false);
         }
         let key = read(*right);
         let key = if key.is_unknown() { self.any() } else { key };
         let rest = self.non_nil(&key);
-        (Lookup::Type(if rest.is_never() { self.any() } else { rest }), self.has_nil(&key))
+        (if rest.is_never() { self.any() } else { rest }, self.has_nil(&key))
     }
 
-    /// What names the field that an index reads: a name, a value, or a type.
-    pub(super) fn key_of(&self, index: NodeId) -> Lookup {
+    /// The type of the key that an index reads. That of a name is a literal.
+    pub(super) fn key_of(&self, index: NodeId) -> Type {
         self.read_key(index, |key| self.look(key)).0
     }
 
@@ -491,7 +494,7 @@ impl Checker {
         true
     }
 
-    fn read_index(&self, node: NodeId, base: &Type, key: &Lookup, has_nil_key: bool) -> Type {
+    fn read_index(&self, node: NodeId, base: &Type, key: &Type, has_nil_key: bool) -> Type {
         let fact = self.place(node).and_then(|place| self.fact(place));
         // Reading with a nil key is allowed, and gives nil.
         let can_lack = has_nil_key && fact.is_none();
@@ -517,15 +520,15 @@ impl Checker {
         let (key, has_nil_key) = self.read_key(node, |key| self.expr(key, None));
         self.check_read(node, &base, &key);
         let mut result = self.read_index(node, &base, &key, has_nil_key);
-        if let (Lookup::Name(name), Some(place)) = (&key, self.place(node))
+        if let (Some(name), Some(place)) = (key.literal(), self.place(node))
             && let Some(declared) = self.unset_field(&base, name, place)
         {
             self.report_unset(node, place, &declared);
             result = declared;
         }
-        match &key {
-            Lookup::Type(key) if key.literal().is_none() => self.record_all(node, &base),
-            _ => self.record_read(node, &result),
+        match key.literal() {
+            None => self.record_all(node, &base),
+            Some(_) => self.record_read(node, &result),
         }
         result
     }
@@ -602,7 +605,7 @@ impl Checker {
         if self.is_sub(&t, wanted) {
             return t;
         }
-        self.report(node, "operand-type-mismatch", || {
+        self.report(node, Code::OperandTypeMismatch, || {
             format!("cannot {what} a value of type `{}`", self.show(&t))
         });
         self.any()
@@ -626,7 +629,7 @@ impl Checker {
                 || value.is_any()
                 || value.is_var();
             if !fits {
-                self.report(right, "operand-type-mismatch", || {
+                self.report(right, Code::OperandTypeMismatch, || {
                     format!("cannot take the length of `{}`", self.show(&value))
                 });
             }
@@ -652,7 +655,7 @@ impl Checker {
                 let (a, b) = (self.expr(left, None), self.expr(right, None));
                 // A test for nil can guard against an older Neovim, or a caller without types.
                 if !a.is_nil() && !b.is_nil() && !self.overlap(&a, &b) {
-                    self.report(left, "never-equal", || {
+                    self.report(left, Code::NeverEqual, || {
                         format!("`{}` and `{}` are never equal", self.show(&a), self.show(&b))
                     });
                 }
@@ -699,7 +702,7 @@ impl Checker {
         let b = self.operand(right, b, &basic.text, "compare");
         let both_are = |kind: &Type| self.is_sub(&a, kind) && self.is_sub(&b, kind);
         if !both_are(&basic.number) && !both_are(&basic.string) && !(a.is_var() && a == b) {
-            self.report(right, "operand-type-mismatch", || {
+            self.report(right, Code::OperandTypeMismatch, || {
                 format!("cannot compare `{}` with `{}`", self.show(&a), self.show(&b))
             });
         }
@@ -763,7 +766,7 @@ impl Checker {
             }
         };
         if op == Op::Or && !first.is_never() && self.truthy(&first).is_never() && !tests_for_nil(tree, left) {
-            self.report(left, "never-true", || {
+            self.report(left, Code::NeverTrue, || {
                 format!("this is always `{}`, so the `or` always gives its right side", self.show(&first))
             });
         }

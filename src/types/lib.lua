@@ -296,20 +296,22 @@ local function report(name, problems)
 end
 
 --- @param name string
+--- @param level integer
 --- @return nvelope.types.Checker
-local function resolve(name)
+local function resolve(name, level)
   local checker = M.entries[name]
   if checker then return checker end
-  error(("unknown class or alias '%s': run `nvl build` after adding a check"):format(name), 3)
+  error(("unknown class or alias '%s': run `nvl build` after adding a check"):format(name), level)
 end
 
 --- @param checker nvelope.types.Checker
 --- @param value unknown
 --- @param label string
-local function verify(checker, value, label)
+--- @param level integer
+local function verify(checker, value, label, level)
   local problems = {}
   checker.check(value, '', problems)
-  if #problems > 0 then error(report(label, problems), 3) end
+  if #problems > 0 then error(report(label, problems), level) end
 end
 
 --- How the host of the project decodes JSON, with null as nil. It raises when the text is not JSON.
@@ -333,29 +335,33 @@ end
 --- @param predicate nvelope.types.Predicate
 --- @param expects string
 function M.refine(name, predicate, expects)
-  resolve(name)
+  resolve(name, 3)
   M.refinements[name] = { predicate = predicate, expects = expects }
 end
 
---- `value`, or an error that lists each mismatch and starts with `what` or else
---- `name`.
+--- True, or an error that lists each mismatch and starts with `what` or else
+--- `name`. The project calls the function around this one.
+--- @generic T
 --- @param value unknown
---- @param name string
+--- @param name `T`
 --- @param what? string
---- @return unknown
+--- @return true
+--- @return_cast value T
 function M.check(value, name, what)
-  verify(resolve(name), value, what or name)
-  return value
+  verify(resolve(name, 4), value, what or name, 4)
+  return true
 end
 
---- `value`, when each item matches `name`.
+--- True, when each item of `value` matches `name`.
+--- @generic T
 --- @param value unknown
---- @param name string
+--- @param name `T`
 --- @param what? string
---- @return unknown[]
+--- @return true
+--- @return_cast value T[]
 function M.check_list(value, name, what)
-  verify(M.array(resolve(name)), value, what or name .. '[]')
-  return value --[[@as unknown[] ]]
+  verify(M.array(resolve(name, 4)), value, what or name .. '[]', 4)
+  return true
 end
 
 --- The JSON `text`, with null as nil, checked as `check` does.
@@ -365,9 +371,9 @@ end
 --- @param what? string
 --- @return unknown
 function M.check_json(decode, text, name, what)
-  local checker, label = resolve(name), what or name
+  local checker, label = resolve(name, 3), what or name
   local value = parse(decode, text, label)
-  verify(checker, value, label)
+  verify(checker, value, label, 3)
   return value
 end
 
@@ -378,9 +384,9 @@ end
 --- @param what? string
 --- @return unknown[]
 function M.check_json_list(decode, text, name, what)
-  local checker, label = M.array(resolve(name)), what or name .. '[]'
+  local checker, label = M.array(resolve(name, 3)), what or name .. '[]'
   local value = parse(decode, text, label)
-  verify(checker, value, label)
+  verify(checker, value, label, 3)
   return value --[[@as unknown[] ]]
 end
 

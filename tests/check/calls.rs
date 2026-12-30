@@ -138,6 +138,44 @@ end
 }
 
 #[test]
+fn a_comment_describes_a_short_function_like_any_other_function() {
+    expects(
+        r#"
+--- @param text string
+--- @return integer
+local size = text -> #text
+size(5) -- expect: param-type-mismatch
+--- @param text string
+--- @return integer
+const wrong = |text| -> text -- expect: return-type-mismatch
+--- @param text string
+const show = text -> do print(text:upper()) end
+show(5) -- expect: param-type-mismatch
+--- @param name string -- expect: undefined-doc-param
+--- @param text string
+const other = text -> text
+local M = {
+  --- @param text string
+  --- @return integer
+  size = text -> #text,
+}
+M.size(5) -- expect: param-type-mismatch
+--- @param text string
+--- @return integer
+M.length = text -> #text
+M.length(5) -- expect: param-type-mismatch
+--- @param text string
+--- @return fun(count: integer): string
+const repeated = text -> count -> text:rep(count)
+repeated('a')('b') -- expect: param-type-mismatch
+--- @param text string
+--- @return integer
+return text -> text, wrong, other -- expect: return-type-mismatch
+"#,
+    );
+}
+
+#[test]
 fn checks_what_a_short_function_returns() {
     expects(
         r#"

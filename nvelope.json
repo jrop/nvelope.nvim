@@ -1,4 +1,5 @@
 {
+  "$schema": "https://github.com/jrop/nvelope.nvim/releases/latest/download/nvelope.schema.json",
   "libs": [
     "neovim"
   ],

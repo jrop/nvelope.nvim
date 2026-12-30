@@ -1,13 +1,12 @@
 //! Statements, loops, and what comments say about them.
 use super::calls::is_function;
 use super::functions::Owner;
-use super::{Block, FieldName, field_parts};
-use crate::check::Checker;
+use super::{FieldName, Locals, field_parts};
+use crate::check::{Checker, Code};
 use crate::check::place::Place;
 use crate::check::program::{File, constant};
-use crate::check::relate::Lookup;
 use crate::check::state::{Branches, Change, Condition, Dead, State, Told};
-use crate::check::types::{Kind as TypeKind, Pack, Type, Vars};
+use crate::check::types::{Intrinsic, Kind as TypeKind, Pack, Type, Vars};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op, Tree};
 use crate::types::docs::{Doc, DocCast, without_comment};
@@ -30,7 +29,7 @@ impl Checker {
         let file = self.current();
         let fix = || Some(vec![without_comment(&file.docs.source, file.docs.comments[cast.comment].span)]);
         let message = || format!("`{}` already has the type `{}`", cast.name.name, self.show(t));
-        self.report_at(file.position(cast.name.start), "redundant-cast", message, fix);
+        self.report_at(file.position(cast.name.start), Code::RedundantCast, message, fix);
     }
 
     fn apply_casts(&self, statement: NodeId) {
@@ -66,7 +65,10 @@ impl Checker {
             let may_be = |from: &Type| self.may_cast(from, &result);
             if is_replaced && !may_be(&current) && !declared.as_ref().is_some_and(may_be) {
                 let message = || self.cast_mismatch(&current, &result);
-                self.report_at(file.position(cast.name.start), "cast-type-mismatch", message, || None);
+                self.report_at(file.position(cast.name.start), Code::CastTypeMismatch, message, || None);
+            } else {
+                let fix = || self.check_above(statement, &result, cast);
+                self.check_claim(file.position(cast.name.start), &current, &result, fix);
             }
             self.know(place, result);
         }
@@ -89,7 +91,7 @@ impl Checker {
     fn class_for(&self, doc: Option<&Doc>, values: &[NodeId]) -> Option<Type> {
         let class = doc?.classes.last()?;
         // A class comment above a `require` is about the file, not the variable.
-        if values.first().is_some_and(|value| self.call_to(*value, "require").is_some()) {
+        if values.first().is_some_and(|value| self.call_to(*value, Intrinsic::Require).is_some()) {
             return None;
         }
         let decl = self.declarations(&class.name).class.borrow().clone()?;
@@ -100,7 +102,8 @@ impl Checker {
     /// the ones in its constructor.
     fn lack_fields(&self, table: Place, class: &Type, given: &BTreeSet<Key>) {
         let decl = class.class().expect("only a class has a table");
-        let next = self.current().learned.tables.borrow().get(&decl.id).cloned().unwrap_or_default();
+        let file = self.current();
+        let next = file.learned.classes.borrow().get(&decl.id).and_then(|code| code.next.clone()).unwrap_or_default();
         let is_missing = |name: &Key| !given.contains(name) && !next.iter().any(|next| self.finds(next, name));
         let names: Vec<Key> = decl.declared.borrow().keys().cloned().collect();
         for name in names.iter().filter(|name| is_missing(name)) {
@@ -121,7 +124,7 @@ impl Checker {
         let file = self.current();
         let tree = file.tree();
         let mut table = tree.strip(value);
-        if let Some(arguments) = self.call_to(table, "setmetatable")
+        if let Some(arguments) = self.call_to(table, Intrinsic::Setmetatable)
             && let Some(target) = arguments.first()
         {
             if let Some(at) = arguments.get(1) {
@@ -141,7 +144,7 @@ impl Checker {
             let name = self.field_name(written);
             let is_declared = name.as_ref().is_some_and(|name| decl.declared.borrow().contains_key(name));
             let wanted = name.as_ref().filter(|_| is_declared);
-            let wanted = wanted.and_then(|name| self.member_type(class, &Lookup::Name(name.clone())));
+            let wanted = wanted.and_then(|name| self.member_type(class, &self.literal(name.clone())));
             let (t, is_stated) = self.field_value(table, *field, wanted.as_ref());
             if let FieldName::Named(key) = written {
                 self.see(key, &t);
@@ -151,7 +154,7 @@ impl Checker {
                 given.insert(name.clone());
             }
             if let Some(wanted) = wanted {
-                self.fit(value, &t, &wanted, "assign-type-mismatch", None);
+                self.fit(value, &t, &wanted, Code::AssignTypeMismatch, None);
             } else if let (Some(name), FieldName::Named(key) | FieldName::Computed(key)) = (name, written) {
                 self.add_member(decl, &name, &t, is_stated, key);
             }
@@ -170,7 +173,7 @@ impl Checker {
         };
         let callee = file.learned.names.borrow().get(left).cloned().filter(|_| !self.is_quiet());
         if callee.is_some_and(|callee| callee.function().is_some_and(|function| function.is_nodiscard)) {
-            self.report(call, "discard-returns", || "this call does nothing but return a value: use it".into());
+            self.report(call, Code::DiscardReturns, || "this call does nothing but return a value: use it".into());
         }
     }
 
@@ -179,7 +182,7 @@ impl Checker {
         let file = self.current();
         let has_label = rest.iter().any(|statement| matches!(file.tree().kind(*statement), Kind::Label { .. }));
         if !has_label && !self.is_quiet() {
-            self.report(rest[0], "unreachable-code", || {
+            self.report(rest[0], Code::UnreachableCode, || {
                 "no run gets here: the code above never ends, or leaves".into()
             });
         }
@@ -189,7 +192,7 @@ impl Checker {
         let (file, frame) = (self.current(), self.frame());
         let tree = file.tree();
         let outer = frame.names.borrow().clone();
-        *frame.names.borrow_mut() = Block::inside(&outer);
+        *frame.names.borrow_mut() = Locals::inside(&outer);
         let mut end = None;
         for (i, statement) in tree.statements(block).iter().enumerate() {
             // Neovim's stubs start with an error(), so that nobody requires them.
@@ -301,12 +304,9 @@ impl Checker {
 
     /// The function that an assignment's only value writes out, when a comment describes it.
     fn described_function(&self, doc: Option<&Doc>, values: &[NodeId]) -> Option<NodeId> {
-        let file = self.current();
         let [only] = values else { return None };
-        match file.tree().kind(*only) {
-            Kind::Function { body, .. } if doc.is_some_and(|doc| doc.has_signature) => Some(*body),
-            _ => None,
-        }
+        doc.filter(|doc| doc.has_signature)?;
+        self.current().tree().function_body(*only)
     }
 
     /// Reports the first of `targets` that is always nil, because the call that ends `values`
@@ -317,7 +317,7 @@ impl Checker {
         let gives = |i: usize| packs.iter().any(|pack| pack.rest.is_some() || pack.items.len() > i);
         let missing = (values.len()..targets.len()).find(|i| !gives(*i)).filter(|_| is_call);
         if let Some(i) = missing {
-            self.report(targets[i], "unbalanced-assignments", || {
+            self.report(targets[i], Code::UnbalancedAssignments, || {
                 format!("`{}` is always nil: the call has no result for it", file.text(targets[i]))
             });
         }
@@ -349,6 +349,11 @@ impl Checker {
             }
             _ => self.assigned_values(values, |i| declared.get(i).cloned()),
         };
+        if let [value] = values
+            && self.frame().proofs.borrow().contains_key(value)
+        {
+            told = Some(self.tell(&self.copy_state(), self.split(*value)));
+        }
         self.check_count_of_results(names, values, &packs);
         let mut places = Vec::new();
         for (i, name) in names.iter().enumerate() {
@@ -357,7 +362,7 @@ impl Checker {
             if let Some(wanted) = declared.get(i) {
                 self.change_info(binding, |info| info.declared = Some(wanted.clone()));
                 if let Some(value) = value_for(values, i) {
-                    self.fit(value, &t, wanted, "assign-type-mismatch", None);
+                    self.fit(value, &t, wanted, Code::AssignTypeMismatch, None);
                     t = self.assigned(&t, wanted);
                 }
             }
@@ -423,10 +428,10 @@ impl Checker {
             self.know(self.place_of_item(list, place), last);
         }
         let mut uses = Vec::new();
-        if is_operation(tree, value) || self.call_to(value, "type").is_some() {
+        if is_operation(tree, value) || self.call_to(value, Intrinsic::Type).is_some() {
             self.places_in(value, &mut uses);
         }
-        if !uses.is_empty() {
+        if !uses.is_empty() || told.is_some() {
             let condition = Rc::new(Condition { node: value, uses, told });
             self.add_change(Change::Means(place, condition));
         }
@@ -435,10 +440,10 @@ impl Checker {
     /// Notes that a new variable always holds this function.
     fn name_function(&self, made: &Type, binding: BindingId) {
         if !self.has_writes(binding)
-            && made.body().is_some()
             && let Some(mut function) = made.function_mut()
+            && let Some(closure) = &mut function.closure
         {
-            function.name_of = Some(binding);
+            closure.name_of = Some(binding);
         }
     }
 
@@ -453,8 +458,7 @@ impl Checker {
         {
             let mut function = made.function_mut().expect("a closure is a function");
             // The body can call the function itself.
-            let env = function.env.as_mut().expect("a closure has a place");
-            env.state.add(Change::Holds(place, made.clone()));
+            function.closure_mut().env.state.add(Change::Holds(place, made.clone()));
         }
         self.know(place, made.clone());
         self.see(name, &made);
@@ -472,7 +476,7 @@ impl Checker {
             TypeKind::Class(decl, _) => decl.declared.borrow().contains_key(&name),
             _ => false,
         };
-        if is_declared { self.member_type(base, &Lookup::Name(name)) } else { None }
+        if is_declared { self.member_type(base, &self.literal(name)) } else { None }
     }
 
     fn function_statement(&self, node: NodeId, target: NodeId, is_method: bool, body: NodeId) {
@@ -551,7 +555,7 @@ impl Checker {
             for (i, read) in types.iter().enumerate() {
                 let t = self.resolve(read, &frame.vars);
                 let value = values.get(i).copied().unwrap_or(node);
-                self.fit(value, &self.at(&packs, i), &t, "assign-type-mismatch", None);
+                self.fit(value, &self.at(&packs, i), &t, Code::AssignTypeMismatch, None);
                 for pack in &mut packs {
                     while pack.items.len() <= i {
                         pack.items.push(self.value_at(pack, pack.items.len()));
@@ -592,11 +596,21 @@ impl Checker {
     pub(super) fn return_statement(&self, node: NodeId, values: &[NodeId]) {
         let frame = self.frame();
         let want = frame.want.clone();
-        let packs = self.values(values, |i| want.as_ref().map(|want| self.at(want, i)));
+        let want_at = |i| want.as_ref().map(|want| self.at(want, i));
+        let is_operation = matches!(values, [value] if is_operation(self.current().tree(), *value));
+        let (packs, exit) = if is_operation {
+            let (t, exit) = self.test(values[0], want_at(0).as_ref());
+            (vec![Pack::of(vec![t])], exit)
+        } else {
+            let packs = self.values(values, want_at);
+            let state = || Branches { yes: self.copy_state(), no: self.copy_state() };
+            (packs, values.first().map_or_else(state, |value| self.split(*value)))
+        };
         if let Some(want) = want.filter(|want| !want.is_empty()) {
             self.check_return(node, values, &packs, &want);
         }
         values.iter().for_each(|value| self.check_is_complete(*value));
+        self.note_exit(node, &self.at(&packs, 0), exit);
         frame.found.borrow_mut().extend(packs);
         self.set_dead(Some(Dead::Stopped));
     }
@@ -617,7 +631,7 @@ impl Checker {
     }
 
     fn check_return(&self, node: NodeId, values: &[NodeId], packs: &[Pack], want: &[Pack]) {
-        const CODE: &str = "return-type-mismatch";
+        const CODE: Code = Code::ReturnTypeMismatch;
         let value_at = |i| value_for(values, i).unwrap_or(node);
         for pack in packs {
             let mut fits = None;
@@ -732,7 +746,7 @@ impl Checker {
         if let Some(step) = step
             && self.look(step).literal() == Some(&Key::Number(0.0))
         {
-            self.report(step, "zero-step", || "a loop with step 0 never ends, or never starts".into());
+            self.report(step, Code::ZeroStep, || "a loop with step 0 never ends, or never starts".into());
         }
         let enter = || {
             let binding = self.declared_by(name);
@@ -779,21 +793,20 @@ impl Checker {
         for member in self.members(&iterator) {
             let Some(function) = self.call_of(&member) else {
                 if !matches!(member.kind, TypeKind::Any | TypeKind::Function | TypeKind::Never) {
-                    self.report(iterated, "call-non-callable", || {
+                    self.report(iterated, Code::CallNonCallable, || {
                         format!("cannot iterate with a value of type `{}`", self.show(&member))
                     });
                 }
-                rets.push(Pack::open(self.any()));
+                rets.push(Pack::repeating(self.any()));
                 continue;
             };
-            let coroutine = function.function().and_then(|function| function.coroutine.clone());
             // Of a function that only a type describes, nothing says what else it does.
             if function.body().is_some() || self.suspends(&function, &mut HashSet::new()) {
                 called.push(function.clone());
             }
             let given = self.returns(&function);
             // The loop calls it with its state, which is nil here, and the last value.
-            if let Some(body) = coroutine {
+            if let Some(body) = function.coroutine() {
                 self.send(&body, &[self.nil(), self.at(&given, 0)]);
             }
             // A first value of nil ends the loop, so the body never sees those values.
@@ -803,7 +816,7 @@ impl Checker {
         }
         let enter = || {
             for function in &called {
-                self.after_call(Some(function), &[]);
+                self.after_call(Some(function), &[], false);
             }
             for (i, name) in names.iter().enumerate() {
                 let t = self.at(&rets, i);
@@ -813,7 +826,7 @@ impl Checker {
                 self.declare(binding, &t, true);
             }
             // In `for key in pairs(map)`, `map[key]` is the second value.
-            let target = self.call_to(iterated, "ipairs").or_else(|| self.call_to(iterated, "pairs"));
+            let target = self.call_to(iterated, Intrinsic::Ipairs).or_else(|| self.call_to(iterated, Intrinsic::Pairs));
             let map = target.and_then(|target| self.place(*target.first()?));
             if let Some(map) = map {
                 let key = self.root(self.declared_by(names[0]));

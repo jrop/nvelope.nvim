@@ -148,3 +148,25 @@ return {
 "
     );
 }
+
+#[test]
+fn check_warns_about_an_output_that_a_build_would_change_and_fix_builds_it() {
+    let project = Project::neovim(&[("lua/demo/words.build.lua", "return { 'a' }\n"), ("lua/demo/init.lua", "return {}\n")]);
+    let stale = "nvl: warning: lua/demo/words.lua is stale: run nvl build";
+    contains(&project.nvl(&["check"]).stderr, stale);
+    let fixed = project.nvl(&["check", "--fix"]);
+    contains(&fixed.stdout, "built lua/demo/words.lua");
+    assert!(!fixed.stderr.contains("stale"), "{}", fixed.stderr);
+    contains(&project.read("lua/demo/words.lua"), "'a'");
+    assert!(!project.nvl(&["check"]).stderr.contains("stale"));
+}
+
+#[test]
+fn check_goes_on_when_a_build_script_fails() {
+    let project = Project::neovim(&[("lua/demo/words.build.lua", "error 'no data'\n"), ("lua/demo/init.lua", "print(missing)\n")]);
+    for arguments in [&["check"][..], &["check", "--fix"]] {
+        let output = project.nvl(arguments);
+        contains(&output.stderr, "nvl: warning: lua/demo/words.build.lua failed: ");
+        contains(&output.stdout, "undefined-global");
+    }
+}

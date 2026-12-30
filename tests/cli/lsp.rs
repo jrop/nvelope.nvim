@@ -145,6 +145,18 @@ impl Client {
         message
     }
 
+    /// The next message that the server shows to the user.
+    #[track_caller]
+    fn message(&mut self) -> Json {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let message = self.receive(deadline, "a message to the user");
+            if message["method"] == "window/showMessage" {
+                return message["params"].clone();
+            }
+        }
+    }
+
     #[track_caller]
     fn request(&mut self, method: &str, params: Json) -> Json {
         self.ask(method, params).unwrap_or_else(|error| panic!("{method}: {error}"))
@@ -170,8 +182,13 @@ impl Client {
 
     fn open_file(&mut self, path: &str) {
         let text = self.project.read(path);
+        self.open_text(path, &text);
+    }
+
+    /// Opens a file with a text that need not be on disk.
+    fn open_text(&mut self, path: &str, text: &str) {
         let document = json!({ "uri": self.uri(path), "languageId": "lua", "version": 1, "text": text });
-        self.texts.insert(path.to_string(), text);
+        self.texts.insert(path.to_string(), text.to_string());
         self.notify("textDocument/didOpen", json!({ "textDocument": document }));
     }
 
@@ -188,8 +205,12 @@ impl Client {
         self.notify("textDocument/didSave", json!({ "textDocument": { "uri": self.uri(path) } }));
     }
 
-    /// The diagnostics of `INIT`, each as `<start>-<end> <severity> <code>`, from 0.
     fn shown(&self) -> Vec<String> {
+        self.shown_in(INIT)
+    }
+
+    /// The diagnostics of a file, each as `<start>-<end> <severity> <code>`, from 0.
+    fn shown_in(&self, path: &str) -> Vec<String> {
         let place = |place: &Json| format!("{}:{}", place["line"], place["character"]);
         let show = |one: &Json| {
             let severity = if one["severity"] == 1 { "ERROR" } else { "WARN" };
@@ -197,15 +218,20 @@ impl Client {
             let code = one["code"].as_str().unwrap();
             format!("{}-{} {severity} {code}", place(&range["start"]), place(&range["end"]))
         };
-        let found = self.diagnostics.get(&self.uri(INIT));
+        let found = self.diagnostics.get(&self.uri(path));
         found.map_or_else(Vec::new, |found| found.iter().map(show).collect())
     }
 
     #[track_caller]
     fn waits_until_shown(&mut self, wanted: &[&str]) {
+        self.waits_until_shown_in(INIT, wanted);
+    }
+
+    #[track_caller]
+    fn waits_until_shown_in(&mut self, path: &str, wanted: &[&str]) {
         let deadline = Instant::now() + TIMEOUT;
-        while self.shown() != wanted {
-            let message = format!("{wanted:?}, while it shows {:?}", self.shown());
+        while self.shown_in(path) != wanted {
+            let message = format!("{wanted:?}, while it shows {:?}", self.shown_in(path));
             self.receive(deadline, &message);
         }
     }
@@ -278,6 +304,94 @@ fn shows_the_findings_of_a_file_when_it_opens_and_again_when_it_is_saved() {
     client.waits_until_shown(&["0:6-0:13 ERROR undefined-global"]);
     client.save(INIT, "print(1)\n");
     client.waits_until_shown(&[]);
+}
+
+#[test]
+fn shows_findings_with_the_levels_of_the_manifest_and_follows_a_change_to_it() {
+    let manifest = |level: &str| json!({ "name": "demo", "diagnostics": { "unused-local": level } }).to_string();
+    let source = "local unused = 1\n";
+    let mut client = Client::open_project(Project::new(&[("nvelope.json", &manifest("error")), (INIT, source)]));
+    client.waits_until_shown(&["0:6-0:12 ERROR unused-local"]);
+    client.project.write("nvelope.json", &manifest("off"));
+    client.save(INIT, source);
+    client.waits_until_shown(&[]);
+}
+
+#[test]
+fn shows_the_findings_of_unsaved_text_in_every_file_that_it_changes() {
+    let other = "lua/demo/other.lua";
+    let mut client = Client::open(&[
+        (INIT, "local other = require 'demo.other'\nprint(other.count + 1)\n"),
+        (other, "return { count = 1 }\n"),
+    ]);
+    client.open_file(other);
+    client.change(other, "return { count = true }\n");
+    client.waits_until_shown(&["1:6-1:17 ERROR operand-type-mismatch"]);
+    client.change(other, "return { count = 2 }\n");
+    client.waits_until_shown(&[]);
+}
+
+/// `helper.go` looks unused while the file that uses it does not parse.
+#[test]
+fn leaves_other_files_alone_while_unsaved_text_does_not_parse() {
+    let helper = "lua/demo/helper.lua";
+    let used = "local M = {}\nfunction M.go() end\nreturn M\n";
+    let mut client =
+        Client::open(&[(INIT, "local helper = require 'demo.helper'\nhelper.go()\n"), (helper, used)]);
+    let broken = "local helper = require 'demo.helper'\nlocal x =\nhelper.go(\n";
+    client.change(INIT, broken);
+    client.waits_until_shown(&["3:0-3:0 ERROR syntax"]);
+    assert_eq!(client.shown_in(helper), [""; 0]);
+
+    client.open_file(helper);
+    client.change(helper, &format!("{used}print(missing)\n"));
+    client.waits_until_shown_in(helper, &["3:0-3:5 ERROR syntax"]);
+    client.change(helper, &format!("print(missing)\n{used}"));
+    client.waits_until_shown_in(helper, &["0:6-0:13 ERROR undefined-global", "2:9-2:13 WARN unused-function"]);
+    client.change(helper, used);
+    client.waits_until_shown_in(helper, &["1:9-1:13 WARN unused-function"]);
+
+    client.change(INIT, "local helper = require 'demo.helper'\nhelper.go()\n");
+    client.waits_until_shown(&[]);
+    client.waits_until_shown_in(helper, &[]);
+    client.save(INIT, broken);
+    client.waits_until_shown_in(helper, &["1:9-1:13 WARN unused-function"]);
+}
+
+#[test]
+fn shows_the_findings_of_the_file_on_disk_when_unsaved_text_goes_away() {
+    let mut client = Client::open(&[(INIT, "print(1)\n")]);
+    client.change(INIT, "print(missing)\n");
+    client.waits_until_shown(&["0:6-0:13 ERROR undefined-global"]);
+    client.notify("textDocument/didClose", json!({ "textDocument": { "uri": client.uri(INIT) } }));
+    client.waits_until_shown(&[]);
+}
+
+#[test]
+fn shows_the_findings_of_a_new_file_before_it_is_on_disk() {
+    let new = "lua/demo/new.lua";
+    let mut client = Client::open(&[(INIT, "print(1)\n")]);
+    client.open_text(new, "print(missing)\n");
+    client.waits_until_shown_in(new, &["0:6-0:13 ERROR undefined-global"]);
+    client.change(new, "--- @diagnostic disable-next-line: undefined-global\nprint(1)\n");
+    client.waits_until_shown_in(new, &["0:0-0:51 WARN unused-disable"]);
+    client.notify("textDocument/didClose", json!({ "textDocument": { "uri": client.uri(new) } }));
+    client.waits_until_shown_in(new, &[]);
+}
+
+/// A check skips these files on disk too.
+#[test]
+fn shows_no_findings_of_a_new_file_that_the_project_does_not_own() {
+    let mut client = Client::open(&[(INIT, "print(1)\n")]);
+    let others = [".hidden.lua", "dist/new.lua", "lua/demo/vendor/new.lua", "notes.txt"];
+    for path in others {
+        client.open_text(path, "print(missing)\n");
+    }
+    client.change(INIT, "print(missing)\n");
+    client.waits_until_shown(&["0:6-0:13 ERROR undefined-global"]);
+    for path in others {
+        assert!(client.shown_in(path).is_empty(), "{path}");
+    }
 }
 
 #[test]
@@ -2006,12 +2120,27 @@ fn warns_about_a_dependency_that_is_not_installed() {
     let project = Project::neovim(&[(INIT, "return {}\n")]);
     project.write("nvelope.json", r#"{ "name": "myplug", "dependencies": { "dep": "me/dep.nvim@v1" } }"#);
     let mut client = Client::open_project(project);
-    let deadline = Instant::now() + TIMEOUT;
-    let shown = loop {
-        let message = client.receive(deadline, "the warning");
-        if message["method"] == "window/showMessage" {
-            break message["params"].clone();
-        }
-    };
-    assert_eq!(shown, json!({ "type": 2, "message": "nvl: not installed: dep; run `nvl install`" }));
+    assert_eq!(client.message(), json!({ "type": 2, "message": "nvl: not installed: dep; run `nvl install`" }));
+}
+
+#[test]
+fn a_save_builds_the_modules_of_the_build_scripts() {
+    let script = "lua/demo/words.build.lua";
+    let source = "print(require('demo.words').b)\n";
+    let mut client = Client::open(&[(script, "return { a = 'a' }\n"), ("lua/demo/words.lua", "return { a = 'a' }\n"), (INIT, source)]);
+    client.waits_until_shown(&["0:6-0:29 ERROR undefined-field"]);
+    client.save(script, "return { b = 'b' }\n");
+    client.waits_until_shown(&[]);
+    contains(&client.project.read("lua/demo/words.lua"), "b = 'b'");
+}
+
+#[test]
+fn a_build_script_that_fails_on_a_save_is_told_once_until_it_fails_in_another_way() {
+    let script = "lua/demo/words.build.lua";
+    let mut client = Client::open(&[(INIT, "return {}\n")]);
+    for (source, error) in [("error 'first'\n", "first"), ("error 'second'\n", "second")] {
+        client.save(script, source);
+        contains(client.message()["message"].as_str().unwrap(), error);
+        client.save(INIT, "return {}\n");
+    }
 }
