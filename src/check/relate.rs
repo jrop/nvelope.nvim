@@ -1149,6 +1149,7 @@ impl Checker {
             }
         }
         self.flow().unsolved.borrow_mut().extend(copies.values().cloned());
+        vars.iter().for_each(|var| self.log("solve", || format!("{} is not known yet", self.show(var))));
         copies
     }
 
@@ -1187,6 +1188,7 @@ impl Checker {
             if !own.contains(&other) {
                 own.push(other.clone());
                 self.flow().added_limits.borrow_mut().push(AddedLimit { var: var.clone(), is_lower });
+                self.log("limit", || format!("{} goes into {}", self.show(a), self.show(b)));
             }
             across.clone()
         };
@@ -1199,6 +1201,7 @@ impl Checker {
     pub(super) fn remove_limits(&self, start: usize) {
         for AddedLimit { var, is_lower } in self.flow().added_limits.borrow_mut().drain(start..).rev() {
             let Kind::Var { limits, .. } = &var.kind else { unreachable!("only a type parameter has limits") };
+            self.log("undo", || format!("the last limit of {}", self.show(&var)));
             if let Some(Limits { lower, upper }) = limits.borrow_mut().as_mut() {
                 if is_lower { lower.pop() } else { upper.pop() };
             }
@@ -1335,6 +1338,7 @@ impl Checker {
                 *bound.borrow_mut() = Some(solved[var].clone());
             }
         }
+        self.log_solved("solved", vars.iter(), &solved);
         // The calls around this one may have limits in terms of these.
         for var in self.flow().unsolved.borrow().iter() {
             let Kind::Var { limits, .. } = &var.kind else { continue };

@@ -182,6 +182,10 @@ Each module says at its top what it is for. This list says what is not in one fi
   comment turns off. `examples.rs` checks each
   Lua block of a Markdown file as a text that stands in for the whole file, one at a time, so
   that no block sees another.
+- **`src/check/flow/log.rs`** - what `nvl log <file>` prints: how the checker goes through one
+  file. Only a debug build has it: `cargo run -- log <file>`. The checker calls `log` where it
+  finds something out, and gives the text as a closure, so other runs never make it. When you
+  add a kind of fact, log it there too.
 - **`src/check/std.lua`** and **`libs/`** - what the checker knows. `std.lua` holds the
   types of LuaJIT's library. A folder in `libs/` describes a host, such as Neovim, and the
   `libs` key of a project names the ones that it runs in. These files are plain Lua, which

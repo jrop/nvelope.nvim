@@ -489,6 +489,7 @@ impl Checker {
             };
             solved.insert(own.clone(), t);
         }
+        self.log_solved("settle", vars.values(), &solved);
         let waiting = self.flow().unsolved_fits.borrow_mut().split_off(start.fits);
         for Fit { node, got, want, code } in waiting {
             self.fit(node, &self.subst(&got, &solved), &self.subst(&want, &solved), code, None);

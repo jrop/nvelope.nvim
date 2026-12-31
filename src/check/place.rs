@@ -30,7 +30,7 @@ impl Step {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum PlaceKey {
-    Variable(u32),
+    Variable { file: u32, id: u32 },
     /// `_G`
     Globals,
     /// What the base holds under a key that the code writes out, such as `base['a b']`.
@@ -66,6 +66,8 @@ struct PlaceData {
 
 #[derive(Default)]
 pub struct Places {
+    /// The number of each file with variables, by its path. An edit does not change it.
+    files: HashMap<String, u32>,
     known: HashMap<PlaceKey, Place>,
     data: Vec<PlaceData>,
 }
@@ -81,7 +83,7 @@ impl Places {
             parts.extend(&self.data[part.0 as usize].parts);
         }
         let variable = match origin {
-            PlaceKey::Variable(id) => Some(id),
+            PlaceKey::Variable { id, .. } => Some(id),
             _ => None,
         };
         self.data.push(PlaceData { variable, base, step, parts });
@@ -89,8 +91,34 @@ impl Places {
         place
     }
 
-    pub fn variable(&mut self, id: u32) -> Place {
-        self.get(PlaceKey::Variable(id), None, None, None)
+    /// The place as code. `name_of` names a variable by its number.
+    pub fn show(&self, place: Place, name_of: &impl Fn(u32) -> String) -> String {
+        let show = |place: &Place| self.show(*place, name_of);
+        let (key, _) = self.known.iter().find(|(_, known)| **known == place).expect("each place has a key");
+        match key {
+            PlaceKey::Variable { id, .. } => name_of(*id),
+            PlaceKey::Globals => "_G".into(),
+            PlaceKey::Field(base, KeyBits::String(name)) => {
+                format!("{}.{}", show(base), String::from_utf8_lossy(name))
+            }
+            PlaceKey::Field(base, KeyBits::Number(bits)) => format!("{}[{}]", show(base), f64::from_bits(*bits)),
+            PlaceKey::Field(base, KeyBits::Boolean(value)) => format!("{}[{value}]", show(base)),
+            PlaceKey::Item(base, key) => format!("{}[{}]", show(base), show(key)),
+            PlaceKey::Last(base) => format!("{0}[#{0}]", show(base)),
+            PlaceKey::Length(list) => format!("#{}", show(list)),
+            PlaceKey::Offset(from, bits) => format!("{} + {}", show(from), f64::from_bits(*bits)),
+            PlaceKey::Presence(of) => format!("(presence of {})", show(of)),
+        }
+    }
+
+    pub fn file_number(&mut self, path: &str) -> u32 {
+        let next = self.files.len() as u32;
+        *self.files.entry(path.to_string()).or_insert(next)
+    }
+
+    /// Each file numbers its variables from zero, so a variable needs the number of its file too.
+    pub fn variable(&mut self, file: u32, id: u32) -> Place {
+        self.get(PlaceKey::Variable { file, id }, None, None, None)
     }
 
     /// A global is a field of `_G`, so `conf` and `_G.conf` are one place.

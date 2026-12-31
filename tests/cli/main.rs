@@ -13,6 +13,8 @@ mod fold;
 mod init;
 mod levels;
 mod libs;
+#[cfg(debug_assertions)]
+mod log;
 mod lsp;
 mod lower;
 mod markdown;

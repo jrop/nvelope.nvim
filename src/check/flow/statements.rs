@@ -254,6 +254,7 @@ impl Checker {
     fn statement(&self, node: NodeId) {
         let file = self.current();
         self.reach(&file, file.tree().span(node));
+        self.log_statement(node);
         match file.tree().kind(node) {
             Kind::Local { names, values, .. } => self.local(node, &names.items, &values.items),
             Kind::LocalFunction { name, body, .. } => self.local_function(node, *name, *body),
@@ -678,7 +679,7 @@ impl Checker {
             self.forget_assigned(node);
             // The next pass finds these again, and more exactly.
             let (found, gotos) = (self.frame().found.borrow().clone(), self.frame().gotos.borrow().clone());
-            self.quietly(|| self.run_pass(node, body, until, &enter));
+            self.log_in(|| "first pass | ".into(), || self.quietly(|| self.run_pass(node, body, until, &enter)));
             *self.frame().found.borrow_mut() = found;
             *self.frame().gotos.borrow_mut() = gotos;
         }
@@ -686,7 +687,7 @@ impl Checker {
         let changes = runs.passes.get(&node).expect("a pass ran");
         changes.iter().for_each(|change| after.add(change.clone()));
         self.swap_state(self.join(before, after));
-        self.run_pass(node, body, until, &enter);
+        self.log_in(|| "last pass | ".into(), || self.run_pass(node, body, until, &enter));
     }
 
     /// The first pass does not know yet what the body gives the variables that it assigns.

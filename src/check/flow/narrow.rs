@@ -565,8 +565,8 @@ impl Checker {
     /// What holds from here on when the value that said this is truthy, and when it is not.
     pub(super) fn branches_of(&self, told: &[Told; 2]) -> Branches {
         let after = self.copy_state();
-        let [yes, no] = told.each_ref().map(|told| {
-            self.believe(told);
+        let [yes, no] = [true, false].map(|yes| {
+            self.log_branch(|| "the value".into(), yes, || self.believe(&told[usize::from(!yes)]));
             self.swap_state(after.clone())
         });
         Branches { yes, no }
@@ -592,7 +592,9 @@ impl Checker {
             }
             self.copy_state()
         };
-        let branches = Branches { yes: branch(true), no: branch(false) };
+        let what = || format!("`{}`", self.code(node));
+        let yes = self.log_branch(what, true, || branch(true));
+        let branches = Branches { yes, no: self.log_branch(what, false, || branch(false)) };
         self.swap_state(after);
         branches
     }

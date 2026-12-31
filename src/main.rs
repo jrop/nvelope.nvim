@@ -54,6 +54,8 @@ enum Command {
     Ls(Ls),
     Fmt(Fmt),
     Check(Check),
+    #[cfg(debug_assertions)]
+    Log(Log),
     Test(Test),
     Lsp(Lsp),
     Nvim(Nvim),
@@ -608,6 +610,28 @@ impl Check {
     }
 }
 
+/// Print how check reads one file (only in a debug build)
+///
+/// Prints each statement in the order in which the checker reaches it, and what the
+/// checker finds out there: types, facts, and type parameters. The checker runs a file
+/// twice, a loop once or twice, and a function also in trials with other types.
+#[cfg(debug_assertions)]
+#[derive(Args)]
+#[command(override_usage = "nvl log <file>", verbatim_doc_comment)]
+struct Log {
+    #[arg(hide = true)]
+    file: Option<PathBuf>,
+}
+
+#[cfg(debug_assertions)]
+impl Log {
+    fn run(self) -> Result<Output> {
+        let file = required(self.file, "file", "log lua/myplugin/init.lua")?;
+        check::log(Path::new("."), &file)?;
+        Ok(Output::status(0))
+    }
+}
+
 /// Show what check finds in an editor
 ///
 /// Runs a language server on stdin and stdout. It shows what `nvl check` finds when
@@ -934,6 +958,8 @@ fn run() -> Result<Output> {
         Command::Ls(_) => deps::list().map(report),
         Command::Fmt(command) => command.run(),
         Command::Check(command) => command.run(),
+        #[cfg(debug_assertions)]
+        Command::Log(command) => command.run(),
         Command::Test(command) => command.run(),
         Command::Lsp(_) => Ok(Output::status(lsp::run()?)),
         Command::Nvim(command) => command.run(),

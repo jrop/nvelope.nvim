@@ -1,4 +1,4 @@
-use crate::expects;
+use crate::{expects, expects_with};
 
 #[test]
 fn checks_arguments_their_number_and_what_a_function_returns() {
@@ -347,5 +347,63 @@ return function(t, f, n)
   for item in n do print(item) end -- expect: call-non-callable
 end
 "#,
+    );
+}
+
+const FILL: &str = "
+local M = {}
+
+--- @param map table<string, integer>
+--- @param key string
+function M.fill(map, key) map[key] = 1 end
+
+--- @param map table<string, integer>
+--- @param key string
+function M.fill_later(map, key) M.fill(map, key) end
+
+return M
+";
+
+#[test]
+fn a_call_changes_no_variable_of_its_caller_that_has_the_same_number_in_another_file() {
+    for call in ["fill.fill(other, 'k')", "fill.fill_later(other, 'k')"] {
+        // The numbers of the variables follow from how many come before them.
+        for before in 0..8 {
+            let source = format!(
+                "{}local fill = require 'demo.fill'
+--- @param box table<string, string|integer>
+--- @param other table<string, integer>
+--- @return string
+return function(box, other)
+  box.name = 'x'
+  {call}
+  print(other)
+  return box.name:upper()
+end
+",
+                "print(function(_) end)\n".repeat(before)
+            );
+            expects_with(&source, &[("lua/demo/fill.lua", FILL)]);
+        }
+    }
+}
+
+#[test]
+fn a_call_in_the_same_file_changes_only_the_table_that_it_writes() {
+    expects(
+        "
+--- @param map table<string, integer>
+--- @param key string
+local function fill(map, key) map[key] = 1 end
+
+--- @param box table<string, string|integer>
+--- @param other table<string, integer>
+--- @return string
+return function(box, other)
+  box.name = 'x'
+  fill(other, 'k')
+  return box.name:upper()
+end
+",
     );
 }

@@ -189,6 +189,9 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   pass only on its author's computer (owner: jrop, 2026-12-28, consumer: jrop's
   configuration, where the check found two calls of a function that no longer exists).
 - A coding agent can ask nvelope how to use it (consumer: jrop's agents).
+- A maintainer sees how the check reads one file, step by step: each statement that it reaches,
+  what it finds out there, and what it tries. Only a debug build of nvelope has this (owner:
+  jrop, 2026-12-30, consumer: jrop, who learns how a type checker works from it).
 
 ## Engineering features
 

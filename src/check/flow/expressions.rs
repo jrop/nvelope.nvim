@@ -113,6 +113,7 @@ impl Checker {
     /// give what holds after each of its results. Otherwise `split` finds that.
     pub(super) fn run(&self, node: NodeId, want: Option<&Type>, is_test: bool) -> (Type, Option<Branches>) {
         let (t, branches) = self.run_and_cast(node, want, is_test);
+        self.log("type", || format!("`{}` is {}", self.code(node), self.show(&t)));
         self.frame().values.borrow_mut().insert(node, t.clone());
         (t, branches)
     }
@@ -401,7 +402,7 @@ impl Checker {
     }
 
     /// The code of `node` on one line, without its middle when it is long.
-    fn code(&self, node: NodeId) -> String {
+    pub(super) fn code(&self, node: NodeId) -> String {
         let file = self.current();
         let is_space = |byte: &u8| byte.is_ascii_whitespace() || *byte == 11;
         let mut text: Vec<u8> = Vec::new();

@@ -80,6 +80,7 @@ pub struct Checker {
     last_id: Cell<u32>,
     failure: RefCell<Option<Error>>,
     flow: RefCell<Rc<flow::Flow>>,
+    log: flow::Log,
     work: keeper::Work,
     most_steps: u64,
     /// The files that an earlier checker gave up, by path.
@@ -110,6 +111,7 @@ impl Checker {
             last_id: Cell::new(0),
             failure: RefCell::default(),
             flow: RefCell::default(),
+            log: flow::Log::default(),
             work: keeper::Work::default(),
             most_steps: keeper::MOST_STEPS,
             given_up: BTreeMap::new(),
@@ -366,6 +368,13 @@ fn quote(message: &str, draw: impl Fn(&str) -> String) -> String {
         rest = more;
     }
     out + rest
+}
+
+/// Prints how the check of one file of the project goes.
+#[cfg(debug_assertions)]
+pub fn log(root: &Path, path: &Path) -> Result<()> {
+    let path = files::absolute(path)?;
+    with_deep_stack(|| Keeper::new(root)?.ask(|checker| checker.check_and_log(&path)))
 }
 
 /// What a check found, and what it changed before.

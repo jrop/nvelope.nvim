@@ -164,6 +164,7 @@ impl Checker {
                 Subject::Around(place) => copy.closure_mut().env.state.add(Change::Holds(*place, t.clone())),
             }
         }
+        self.log("ask", || format!("what does a call of `{}` prove?", self.code(name)));
         let exits = self.try_body(copy).exits;
         let facts = |state: &State| -> Option<Facts> {
             let known = given.iter().filter_map(|(subject, t)| {

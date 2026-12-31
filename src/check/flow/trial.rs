@@ -116,6 +116,7 @@ impl Checker {
     /// allows.
     pub(super) fn check_overloads(&self, function: &Function) {
         for overload in &function.overloads {
+            self.log("ask", || format!("does the body work for a call as `{}`?", self.show(overload)));
             let call = overload.function().expect("an overload is a function").clone();
             let mut copy = function.clone();
             for (i, param) in copy.params.iter_mut().enumerate() {
@@ -157,7 +158,7 @@ impl Checker {
         let info = learned.info.replace(over);
         let shapes = learned.shapes.take();
         let outer = flow.trial.replace(Some(trial.clone()));
-        self.in_mode(Mode::Report, || self.run_body(&tried));
+        self.log_in(|| "trial | ".into(), || self.in_mode(Mode::Report, || self.run_body(&tried)));
         *learned.runs.borrow_mut() = runs;
         *learned.info.borrow_mut() = info;
         *learned.shapes.borrow_mut() = shapes;
@@ -333,14 +334,17 @@ impl Checker {
             return true;
         }
         let rets = self.returns(callee);
+        self.log_question(&function, &key.1);
         let outcome = self.try_body(changed());
         let count = if closure.stated { 0 } else { rets.first().map_or(1, |first| first.items.len().max(1)) };
         let mut passes = (0..count).all(|at| self.is_sub(&self.at(&outcome.rets, at), &self.at(&rets, at)));
         if passes && (outcome.keeps || !outcome.errors.is_empty()) {
+            self.log("ask", || "are the errors there without the change too?".into());
             let usual = self.try_body(usual());
             let is_usual = |error| usual.errors.contains_key(error);
             passes = (usual.keeps || !outcome.keeps) && outcome.errors.keys().all(is_usual);
         }
+        self.log("answer", || if passes { "yes" } else { "no" }.into());
         trying.borrow_mut().remove(&tried);
         trials.borrow_mut().insert(key, passes);
         passes

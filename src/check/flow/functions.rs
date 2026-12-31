@@ -224,7 +224,10 @@ impl Checker {
         flow.nesting.set(flow.nesting.get() + 1);
         let outer_file = flow.file.replace(Some(body.file.clone()));
         let outer_frame = flow.frame.replace(Some(frame.clone()));
-        self.within(&body.file.signal, || self.run_frame(t, &function, closure, &frame));
+        self.log("body", || self.show(t));
+        self.within(&body.file.signal, || {
+            self.log_in(|| "  ".into(), || self.run_frame(t, &function, closure, &frame));
+        });
         *flow.file.borrow_mut() = outer_file;
         *flow.frame.borrow_mut() = outer_frame;
         closure.is_running.set(was_running);
@@ -331,7 +334,7 @@ impl Checker {
 
     /// The variable that holds argument `i` in the body of a function.
     pub(super) fn param_place(&self, callee: &Type, i: usize) -> Option<Place> {
-        self.param_binding(&*callee.function()?, i).map(|binding| self.root(binding))
+        self.place_of_param(&*callee.function()?, i)
     }
 
     /// The variable that a `@return_cast` is about in the body, and the type that it names.
@@ -339,7 +342,11 @@ impl Checker {
         let (name, to) = function.cast.as_ref()?;
         let i = function.params.iter().rposition(|param| param.name == *name)?;
         let is_written = self.is_param_written(function, i);
-        (!is_written).then_some((self.root(self.param_binding(function, i)?), to.clone()))
+        (!is_written).then_some((self.place_of_param(function, i)?, to.clone()))
+    }
+
+    fn place_of_param(&self, function: &Function, i: usize) -> Option<Place> {
+        Some(self.root_in(&function.body()?.file, self.param_binding(function, i)?))
     }
 
     /// Whether the body can give parameter `i` another value.

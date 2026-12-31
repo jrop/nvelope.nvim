@@ -476,6 +476,7 @@ impl Checker {
         code: Code,
         callee: Option<(&Type, usize)>,
     ) -> bool {
+        self.log("fit", || format!("`{}` is {}, and its place wants {}", self.code(node), self.show(got), self.show(want)));
         let fits = if self.is_dead() { self.is_sub(got, want) } else { self.constrain(got, want) };
         let takes = || callee.is_some_and(|(callee, i)| self.takes_table(callee, i, got));
         if fits || self.reads_fit(got, want) && takes() {

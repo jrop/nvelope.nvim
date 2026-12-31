@@ -373,6 +373,7 @@ impl Checker {
 
     /// What holds after either of two paths.
     pub(super) fn join(&self, a: State, b: State) -> State {
+        self.log_dead_end(&a, &b);
         if a.dead == Some(Dead::Stopped) || a.dead.is_some() && b.dead.is_none() {
             return b;
         }
@@ -390,6 +391,7 @@ impl Checker {
                 // The error of a failed call is `any` only where the code knows that it failed.
                 let is_mixed = t != other && [&t, &other].contains(&&self.basic().failure);
                 let both = if is_mixed { self.unknown() } else { self.either(&t, &other) };
+                self.log_joined(place, [&t, &other], &both);
                 out.add(Change::Holds(place, both));
             }
         }

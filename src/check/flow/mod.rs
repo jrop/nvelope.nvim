@@ -5,6 +5,7 @@ mod calls;
 mod casts;
 mod expressions;
 mod functions;
+mod log;
 mod narrow;
 mod proofs;
 mod special;
@@ -13,6 +14,7 @@ mod tables;
 mod trial;
 
 use super::Checker;
+pub use log::Log;
 use super::finding::{Code, Finding};
 use super::layer::Layer;
 use super::place::Place;
@@ -372,6 +374,10 @@ impl Checker {
         let outer_file = flow.file.replace(Some(file.clone()));
         let outer_frame = flow.frame.replace(Some(frame.clone()));
         let outer_mode = flow.mode.replace(mode);
+        self.log("run", || match mode {
+            Mode::Learn => "first, to learn what the file gives others".into(),
+            Mode::Report => "again, to find what to report".into(),
+        });
         self.block(file.tree().body());
         let found = frame.found.borrow().clone();
         if !found.is_empty() {
@@ -475,6 +481,7 @@ impl Checker {
     }
 
     fn add_change(&self, change: Change) {
+        self.log_change(&change);
         self.frame().state.borrow_mut().add(change);
     }
 
@@ -506,6 +513,7 @@ impl Checker {
     }
 
     fn set_dead(&self, dead: Option<Dead>) {
+        dead.into_iter().for_each(|why| self.log_dead(why));
         self.frame().state.borrow_mut().dead = dead;
     }
 }
@@ -552,6 +560,7 @@ impl Checker {
         }
         if !file.learned.findings.borrow().contains_key(&(span.start, code)) {
             let finding = Finding { path: file.path.clone(), span, code, message: message(), fix: fix() };
+            self.log("report", || format!("{code}: {}", finding.message));
             file.learned.findings.borrow_mut().insert((span.start, code), finding);
         }
     }
@@ -573,7 +582,11 @@ impl Checker {
         }
         let body = trial.file.tree().span(trial.body);
         if span.start >= body.start && span.end <= body.end {
-            trial.errors.borrow_mut().entry((span.start, code)).or_insert_with(|| (span, message()));
+            trial.errors.borrow_mut().entry((span.start, code)).or_insert_with(|| {
+                let message = message();
+                self.log("error", || format!("{code}: {message}"));
+                (span, message)
+            });
         }
     }
 }
@@ -610,8 +623,13 @@ impl Checker {
         !self.current().source.names.variable(binding).writes.is_empty()
     }
 
+    /// The place of a variable of the file whose code runs now.
     fn root(&self, binding: BindingId) -> Place {
-        self.places.borrow_mut().variable(binding.0)
+        self.root_in(&self.current(), binding)
+    }
+
+    fn root_in(&self, file: &File, binding: BindingId) -> Place {
+        self.places.borrow_mut().variable(file.place_number, binding.0)
     }
 
     fn field_place(&self, base: Place, name: &Key) -> Place {

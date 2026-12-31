@@ -60,6 +60,8 @@ pub(super) struct ReadAhead {
 /// something that it used.
 pub struct File {
     pub id: u32,
+    /// The number that the places in its variables have.
+    pub place_number: u32,
     /// The signal that holds it.
     pub signal: Rc<Signal>,
     pub path: String,
@@ -475,6 +477,7 @@ impl Checker {
         let is_shipped = is_own && path.starts_with(&format!("{}/lua/", self.root));
         File {
             id: self.new_id(),
+            place_number: self.places.borrow_mut().file_number(path),
             signal: signal.clone(),
             path: path.to_string(),
             is_own,
