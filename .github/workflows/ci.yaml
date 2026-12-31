@@ -19,11 +19,11 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
       # The compiled crates. The key says what they depend on, and a run saves them only when
       # there are none for its key.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/cache
@@ -42,7 +42,7 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sh scripts/release.sh draft "$GITHUB_REF_NAME"
 
   # The file of each platform. The Linux ones are static, so they run on any distribution, and
@@ -82,7 +82,7 @@ jobs:
 
       # Some tests compare the bytes of a source.
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -93,7 +93,7 @@ jobs:
           echo "version=$(${rust:-} rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
       # The compiled crates. The key says what they depend on, and a run saves them only when
       # there are none for its key.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/cache
@@ -166,7 +166,7 @@ jobs:
             if [ -f "$file" ]; then cp "$file" "nvl-${{ matrix.name }}$end"; fi
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nvl-${{ matrix.name }}
           path: nvl-${{ matrix.name }}*
@@ -188,5 +188,5 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sh scripts/release.sh publish "$GITHUB_REF_NAME"
