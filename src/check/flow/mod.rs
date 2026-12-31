@@ -57,6 +57,8 @@ pub struct Summary {
     dumped: RefCell<BTreeMap<Place, (String, u32)>>,
     /// The positions of the parameters that it tests.
     tested: RefCell<BTreeSet<usize>>,
+    /// The places that it tests in the variables around it.
+    tested_around: RefCell<BTreeSet<Place>>,
     /// What it gives `coroutine.yield`.
     yields: RefCell<Vec<Pack>>,
 }
@@ -120,9 +122,9 @@ struct Frame {
     state: RefCell<State>,
     /// What each expression gave when it ran.
     values: RefCell<HashMap<NodeId, Type>>,
-    /// What a truthy result of each call that ran says about other places, and what any other
-    /// result says.
-    proofs: RefCell<HashMap<NodeId, [Told; 2]>>,
+    /// What a truthy value of each call and each operand that ran says about other places, and
+    /// what any other value says, with the state after it.
+    told: RefCell<HashMap<NodeId, (State, [Told; 2])>>,
     /// The type parameters in scope.
     vars: Vars,
     names: RefCell<Rc<Locals>>,
@@ -281,6 +283,12 @@ pub struct Learned {
     proofs: RefCell<HashMap<Tried, Rc<Proof>>>,
     /// What each field that the code reads can give.
     pub reads: RefCell<HashMap<NodeId, FieldRead>>,
+    /// Where the names of globals start that have a value there, as the code before them shows.
+    pub present: RefCell<HashSet<u32>>,
+    /// The first and the last line of each part that no value reaches, which is not checked.
+    pub unchecked: RefCell<Vec<(u32, u32)>>,
+    /// What the function itself returns, for each call that one of its overloads answers.
+    stated: RefCell<HashMap<NodeId, Type>>,
     /// The assignments to a field of a class or a shape.
     pub followed: RefCell<HashSet<NodeId>>,
 }
@@ -529,7 +537,11 @@ impl Checker {
         fix: impl FnOnce() -> Option<Vec<Edit>>,
     ) {
         let file = self.current();
-        if !file.is_own || self.is_dead() {
+        if !file.is_own {
+            return;
+        }
+        if self.is_dead() {
+            self.note_unchecked(span, span);
             return;
         }
         if self.is_quiet() {
@@ -541,6 +553,12 @@ impl Checker {
         if !file.learned.findings.borrow().contains_key(&(span.start, code)) {
             let finding = Finding { path: file.path.clone(), span, code, message: message(), fix: fix() };
             file.learned.findings.borrow_mut().insert((span.start, code), finding);
+        }
+    }
+
+    fn note_unchecked(&self, first: Span, last: Span) {
+        if !self.is_quiet() {
+            self.current().learned.unchecked.borrow_mut().push((first.line, last.end_line));
         }
     }
 

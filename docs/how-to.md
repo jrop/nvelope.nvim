@@ -142,8 +142,8 @@ without the others, so add them one at a time:
 
 `nvl lsp` is a language server that shows what `nvl check` finds, the type of the
 name under the cursor, and the parameters of a call. It also completes names, goes to
-definitions, renames, and formats. It needs `nvl` on your `PATH`. With Neovim 0.11 or
-newer, add this to your `init.lua`:
+definitions, finds references, renames, and formats. It needs `nvl` on your `PATH`. With
+Neovim 0.11 or newer, add this to your `init.lua`:
 
 ```lua check
 vim.lsp.config('nvl', {
@@ -157,9 +157,11 @@ vim.lsp.enable 'nvl'
 
 The server then starts only in projects that have an `nvelope.json`. Save a file
 to see its findings, press `K` for the type of a name, and press `<C-]>` to go to its
-definition. In insert mode, `<C-s>` shows the parameters of the call. `grn` renames the
-name under the cursor, `gO` lists the symbols of the file, and `:lua vim.lsp.buf.format()`
-formats it. `K` also works on the types, the names, and the tags of an annotation.
+definition. In insert mode, `<C-s>` shows the parameters of the call. `grr` lists each
+use of the name under the cursor in the project, and `grn` renames it. `gra` offers the fixes
+of the findings on the line, the same ones as `nvl check --fix`. `gO` lists the
+symbols of the file, and `:lua vim.lsp.buf.format()` formats it. `K` also
+works on the types, the names, and the tags of an annotation.
 
 The server also tells Neovim what each word is, and Neovim colors the code and the
 annotations with it. You do not have to set this up. To change a color, set a highlight
@@ -1019,10 +1021,12 @@ git push origin v0.1.0
 
 CI then makes the release in three steps:
 
-1. It creates the release as a draft, which only maintainers see.
+1. It creates the release as a draft, which only maintainers see, and adds `install.sh` and
+   `nvelope.schema.json`.
 2. It runs the `ci` script, and builds and tests `nvl` on each platform. Each platform adds
-   its file to the draft when its tests pass. Each file reports the version of the tag.
-3. When all of that passed, it adds the checksums, `install.sh`, and `nvelope.schema.json`, and publishes the draft.
+   its file and the checksum of it to the draft when its tests pass. Each file reports the
+   version of the tag.
+3. When all of that passed, it compares each file with its checksum, and publishes the draft.
 
 A run that fails leaves the draft. When the cause was not the code, such as a job that
 timed out, choose "Re-run failed jobs" on GitHub: only those platforms build again, and the
@@ -1030,5 +1034,5 @@ draft is then published. When the code is wrong, delete the draft, fix the probl
 a new tag.
 
 You can publish the draft yourself before every platform has finished. The other platforms
-still add their files. The checksums, `install.sh`, and `nvelope.schema.json` come last, so the install command and
-`nvl self-update` do not work with that release until all of it passed.
+still add their files. Until a platform has added its file, the install command and
+`nvl self-update` do not work there.

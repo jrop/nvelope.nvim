@@ -1,20 +1,29 @@
 //! What a call proves about its arguments. The body of the function runs with the types that
 //! the call gives, and what it knows about its parameters where it returns holds for the caller.
+use super::Summary;
 use super::calls::Argument;
 use crate::check::{Checker, Code};
 use crate::check::place::Place;
 use crate::check::relate::Subst;
-use crate::check::state::{Branches, Dead, State, Told};
+use crate::check::state::{Branches, Change, State, Told};
 use crate::check::types::{Kind as TypeKind, Type};
-use crate::parser::{Kind, NodeId};
+use crate::parser::{BindingId, NodeId};
 use std::rc::Rc;
 
-/// The types of some arguments, by their position.
-type Facts = Vec<(usize, Type)>;
+/// What a body can test, as its caller names it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Subject {
+    /// The argument at this position.
+    Argument(usize),
+    /// A place in a variable that the caller also sees.
+    Around(Place),
+}
 
-/// A body, with the types of the arguments that it tests and what its type parameters stand for.
-/// Types are named by their `id`.
-pub type Tried = (NodeId, Vec<(usize, u32)>, Vec<u32>);
+type Facts = Vec<(Subject, Type)>;
+
+/// A body, with the types of what it tests and what its type parameters stand for. Types are
+/// named by their `id`.
+pub type Tried = (NodeId, Vec<(Subject, Option<u32>)>, Vec<u32>);
 
 /// What the arguments of a call are when its result is truthy, and when it is not. It is None for
 /// a result that the function never gives.
@@ -35,18 +44,13 @@ impl Checker {
     /// Checks the `@return_cast` where a body returns at `node`, and notes what a trial knows
     /// there. `value` is the type of the first value that the body gives, and `exit` is what holds
     /// when that is truthy, and when it is not.
-    pub(super) fn note_exit(&self, node: NodeId, value: &Type, mut exit: Branches) {
+    pub(super) fn note_exit(&self, node: NodeId, value: &Type, exit: Branches) {
         let frame = self.frame();
         let trial = self.trial_here().filter(|trial| frame.body == Some(trial.body));
         if trial.is_none() && frame.cast.is_none() {
             return;
         }
-        if self.truthy(value).is_never() {
-            exit.yes = State::dead(Dead::Stopped);
-        }
-        if self.falsy(value).is_never() {
-            exit.no = State::dead(Dead::Stopped);
-        }
+        let exit = self.possible(value, exit);
         if let Some((place, to)) = frame.cast.as_ref().filter(|_| exit.yes.dead.is_none()) {
             let from = self.fact_in(&exit.yes, *place).unwrap_or_else(|| self.unknown());
             if self.may_cast(&from, to) {
@@ -63,16 +67,32 @@ impl Checker {
         });
     }
 
-    /// Notes that the body tests a parameter, so what it knows may help its callers.
+    /// Notes that the body tests a parameter, or a variable around it, so what it knows may help its callers.
     pub(super) fn note_test(&self, place: Place) {
         let frame = self.frame();
         let param = frame.params.borrow().get(&place).and_then(|i| usize::try_from(*i).ok());
-        frame.summary.tested.borrow_mut().extend(param);
+        if let Some(param) = param {
+            frame.summary.tested.borrow_mut().insert(param);
+        } else if self.is_around(place) {
+            frame.summary.tested_around.borrow_mut().insert(place);
+        }
     }
 }
 
 /// Calls
 impl Checker {
+    /// Whether a place is in a variable from outside the function that runs.
+    fn is_around(&self, place: Place) -> bool {
+        let Some(body) = self.frame().body else { return false };
+        let Some(variable) = self.places.borrow().variable_of(place).map(BindingId) else { return false };
+        let file = self.current();
+        let names = &file.source.names;
+        match names.variable(variable).declaration {
+            Some(name) => !file.tree().span(body).range().contains(&(file.tree().span(name).start as usize)),
+            None => names.self_of.get(&body) != Some(&variable),
+        }
+    }
+
     /// The values that `known` and `t` both allow, as far as the types can say it.
     pub(super) fn narrowed(&self, known: &Type, t: &Type) -> Type {
         if known.is_any() || known.is_unknown() {
@@ -89,18 +109,19 @@ impl Checker {
     }
 
     /// `solved` is what the type parameters of `callee` stand for in the call.
-    fn proof_of(&self, callee: &Type, solved: &Subst, arguments: &[Argument]) -> Rc<Proof> {
+    fn proof_of(&self, name: NodeId, callee: &Type, solved: &Subst, arguments: &[Argument]) -> Rc<Proof> {
         let function = callee.function().expect("only a function is called").clone();
-        let Some((name, to)) = &function.cast else { return self.proof_in_body(callee, solved, arguments) };
+        let Some((name, to)) = &function.cast else { return self.proof_in_body(name, callee, solved, arguments) };
         let Some(i) = function.params.iter().rposition(|param| param.name == *name) else { return Rc::default() };
         let Some(given) = arguments.get(i).map(|argument| self.type_of(argument)) else { return Rc::default() };
         let to = self.subst(to, solved);
         let no = self.filter(&given, |member| !member.is_nil() || !self.has_nil(&to));
-        Rc::new(Proof { yes: Some(vec![(i, to)]), no: Some(vec![(i, no)]) })
+        let subject = Subject::Argument(i);
+        Rc::new(Proof { yes: Some(vec![(subject, to)]), no: Some(vec![(subject, no)]) })
     }
 
     /// A method is left out, because a child class can have another one.
-    fn proof_in_body(&self, callee: &Type, solved: &Subst, arguments: &[Argument]) -> Rc<Proof> {
+    fn proof_in_body(&self, name: NodeId, callee: &Type, solved: &Subst, arguments: &[Argument]) -> Rc<Proof> {
         let function = callee.function().expect("only a function is called").clone();
         let is_read = function.body().is_some_and(|body| body.file.is_own);
         if !is_read || function.is_library || function.is_method() {
@@ -112,15 +133,17 @@ impl Checker {
             t.is_any() || t.is_unknown() || matches!(t.kind, TypeKind::Boolean) || self.members(t).len() > 1
         };
         let tested = summary.tested.borrow().clone().into_iter();
-        let given: Facts = tested
+        let arguments = tested
             .filter(|i| !self.is_param_written(&function, *i))
-            .filter_map(|i| Some((i, self.type_of(arguments.get(i)?))))
-            .filter(|(_, t)| says_more(t))
-            .collect();
+            .filter_map(|i| Some((Subject::Argument(i), Some(self.type_of(arguments.get(i)?)))));
+        let around = self.shared_with(name, callee, &summary).into_iter();
+        let around = around.map(|place| (Subject::Around(place), self.type_in(place)));
+        let given: Vec<(Subject, Option<Type>)> =
+            arguments.chain(around).filter(|(_, t)| t.as_ref().is_none_or(says_more)).collect();
         if given.is_empty() {
             return Rc::default();
         }
-        let types = given.iter().map(|(i, t)| (*i, t.id)).collect();
+        let types = given.iter().map(|(subject, t)| (*subject, t.as_ref().map(|t| t.id))).collect();
         let key = (body.node, types, solved.values().map(|t| t.id).collect());
         let learned = &body.file.learned;
         if let Some(known) = learned.proofs.borrow().get(&key) {
@@ -131,15 +154,25 @@ impl Checker {
             return Rc::default();
         }
         let mut copy = self.as_solved(callee, solved);
-        for (i, t) in &given {
-            let param = &mut copy.params[*i];
-            (param.ty, param.optional, param.contextual) = (Some(t.clone()), false, true);
+        for (subject, t) in &given {
+            let Some(t) = t else { continue };
+            match subject {
+                Subject::Argument(i) => {
+                    let param = &mut copy.params[*i];
+                    (param.ty, param.optional, param.contextual) = (Some(t.clone()), false, true);
+                }
+                Subject::Around(place) => copy.closure_mut().env.state.add(Change::Holds(*place, t.clone())),
+            }
         }
         let exits = self.try_body(copy).exits;
         let facts = |state: &State| -> Option<Facts> {
-            let known = given.iter().filter_map(|(i, t)| {
-                let fact = self.fact_in(state, self.param_place(callee, *i)?)?;
-                (fact != *t && !fact.is_never()).then_some((*i, fact))
+            let known = given.iter().filter_map(|(subject, t)| {
+                let place = match subject {
+                    Subject::Argument(i) => self.param_place(callee, *i)?,
+                    Subject::Around(place) => *place,
+                };
+                let fact = self.fact_in(state, place)?;
+                (Some(&fact) != t.as_ref() && !fact.is_never()).then_some((*subject, fact))
             });
             state.dead.is_none().then(|| known.collect())
         };
@@ -152,34 +185,60 @@ impl Checker {
         proof
     }
 
-    /// What holds after an argument, whose value the code computed, when it is truthy and when it
-    /// is not.
-    fn split_argument(&self, node: NodeId) -> Branches {
+    /// The places which `callee` tests in the variables around it that are the ones that the
+    /// current code sees. Each run of a function has its own variables, so another run can have
+    /// made the function that a field or a parameter holds.
+    fn shared_with(&self, name: NodeId, callee: &Type, summary: &Summary) -> Vec<Place> {
+        let tested = summary.tested_around.borrow();
         let file = self.current();
-        match file.tree().kind(file.tree().strip(node)) {
-            Kind::Binary { .. } | Kind::Unary { .. } => self.quietly(|| self.test(node, None).1),
-            _ => self.split(node),
+        let is_here = callee.body().is_some_and(|body| Rc::ptr_eq(&body.file, &file));
+        if tested.is_empty() || !is_here {
+            return Vec::new();
         }
+        let name_of = callee.function().and_then(|function| function.closure.as_ref()?.name_of);
+        let is_named = name_of.is_some() && name_of == self.binding(self.meaning(name));
+        let is_shared = |place: &&Place| {
+            let variable = self.places.borrow().variable_of(**place);
+            is_named || variable.is_some_and(|variable| file.source.usage.shared.contains(&BindingId(variable)))
+        };
+        tested.iter().filter(is_shared).copied().collect()
+    }
+
+    /// The type of a place without the code that reads it, or None for a field without a fact.
+    fn type_in(&self, place: Place) -> Option<Type> {
+        self.fact(place).or_else(|| {
+            let places = self.places.borrow();
+            let variable = places.variable_of(place).filter(|_| places.base(place).is_none())?;
+            drop(places);
+            Some(self.binding_type(BindingId(variable)))
+        })
     }
 
     fn believe_facts(&self, facts: &Facts, arguments: &[Argument]) {
-        for (i, t) in facts {
-            let argument = &arguments[*i];
-            let given = self.type_of(argument);
-            let is_new = |part: fn(&Checker, &Type) -> Type| part(self, t).is_never() && !part(self, &given).is_never();
-            if is_new(|checker, t| checker.falsy(t)) {
-                self.swap_state(self.split_argument(argument.node).yes);
-            } else if is_new(|checker, t| checker.truthy(t)) {
-                self.swap_state(self.split_argument(argument.node).no);
+        for (subject, t) in facts {
+            match subject {
+                Subject::Argument(i) => {
+                    let argument = &arguments[*i];
+                    self.believe_value(argument.node, &self.type_of(argument), t);
+                    self.narrow_place(argument.node, false, |known| self.narrowed(known, t));
+                }
+                Subject::Around(place) => {
+                    self.note_test(*place);
+                    if let (Some(was), Some(told)) = (self.type_in(*place), self.told_by(&self.copy_state(), *place))
+                        && let Some(yes) = self.new_truth(&was, t)
+                    {
+                        self.believe(&told[usize::from(!yes)]);
+                    }
+                    self.believe(&Told { facts: vec![(*place, t.clone())], dead: None });
+                }
             }
-            self.narrow_place(argument.node, false, |known| self.narrowed(known, t));
         }
     }
 
-    /// What a call proves about the places in its arguments, as they are before the call changes
-    /// anything.
-    pub(super) fn proves(&self, callee: &Type, solved: &Subst, arguments: &[Argument]) -> Option<Proven> {
-        let proof = self.proof_of(callee, solved, arguments);
+    /// What a call of `name` proves about the places in its arguments and around the function, as
+    /// they are before the call changes anything.
+    pub(super) fn proves(&self, name: NodeId, callee: &Type, solved: &Subst, arguments: &[Argument]) -> Option<Proven> {
+        let proof = self.proof_of(name, callee, solved, arguments);
         if [&proof.yes, &proof.no].into_iter().flatten().all(Vec::is_empty) {
             return None;
         }
@@ -201,14 +260,11 @@ impl Checker {
     /// Believes what a call proved, except about the places that it changed after `before`.
     pub(super) fn keep_proof(&self, call: NodeId, before: &State, proven: Option<Proven>) {
         let frame = self.frame();
-        frame.proofs.borrow_mut().remove(&call);
+        frame.told.borrow_mut().remove(&call);
         let Some(Proven { always, by_result }) = proven else { return };
-        let changes = self.copy_state().changes_after(before);
-        let fresh = |told: Told| {
-            let is_fresh = |(place, t): &(_, Type)| !changes.iter().any(|change| self.undoes(change, *place, Some(t)));
-            Told { facts: told.facts.into_iter().filter(is_fresh).collect(), dead: told.dead }
-        };
-        self.believe(&fresh(always));
-        frame.proofs.borrow_mut().insert(call, by_result.map(fresh));
+        let after = self.copy_state();
+        self.believe(&self.still_told(&after, before, &always));
+        let told = by_result.map(|told| self.still_told(&after, before, &told));
+        frame.told.borrow_mut().insert(call, (after, told));
     }
 }

@@ -14,26 +14,16 @@
 >
 > The following notice was 100% written by me (a human):
 >
-> **AI-disclosure**: This project has been one of the few recent projects where
-> I haven't written a single line of code. Honestly, I'm not sure how to feel
-> about that. I've hand written a LOT of code in my day, and loved every second
-> of it. I'm not a bad programmer. I'm not the best, but I know what I'm doing,
-> and being in this place feels eerie.
+> **AI-disclosure**: This project was created and is maintained with heavy
+> assistance from various LLMs.
 >
-> I'm honestly of two minds about the times we are all finding ourselves living
-> in. I'm mourning the loss of an era I came to love, and also more excited
-> than I've been in a long while about the magnitude of projects that I'm able
-> to work on _in my spare time_.
->
-> All in the same breath I feel saddened that I am not in touch with the code
-> of this repo, and simultaneously excited that, after over ten years of
-> dreaming of working on a compiler-project (starting and fizzling out several
-> times), that this is in reach for me.
->
-> I'm gradually worrying myself less and less with the code that frontier
-> models produce. That goes for the code here. However, I am as concerned as I
-> ever have been about the overall architecture of a project, and great care
-> has been put into the **system**-design of this code.
+> I have always dreamed of creating/maintaining a compiler-adjacent project. I
+> care deeply about the code architecture, but sadly do not have the time in my
+> life in order to write everything for a project of this magnitude by hand. I
+> have mixed feelings about this. On the plus side, I am really proud of how
+> well this project is turning out, and am using it in every single one of my
+> Neovim plugins (and even in my Neovim configuration) in order to catch bugs
+> with static analysis.
 
 You write LuaJIT, and `nvl` does the rest. It serves Neovim plugins first and LuaJIT
 programs in general. In one tool, you get:
@@ -155,6 +145,8 @@ and CI report the same findings in your Lua files. The server gives you:
   modules that the file can load.
 - **Rename** across every file, with the annotations that use the name. It
   refuses a new name that is already taken.
+- **References** across every file, with the annotations that use the name.
+- **Code actions** that fix a finding, the same fixes as `nvl check --fix`.
 - **The rest of what you expect:** go to definition, signature help, formatting,
   document symbols, and highlights.
 - **Correct colors** for `?.`, `??`, and `const`, also when your editor does not
@@ -399,24 +391,4 @@ see [Add nvelope to an existing plugin](docs/how-to.md#add-nvelope-to-an-existin
 
 ## License
 
-MIT License
-
-Copyright (c) 2026 Jonathan Apodaca
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+nvelope has the [MIT License](LICENSE).

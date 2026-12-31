@@ -14,6 +14,8 @@ pub enum Step {
     Global(Vec<u8>),
     /// An item of a list, or a value of a map.
     Item,
+    /// How many items a list has.
+    Length,
 }
 
 impl Step {
@@ -37,8 +39,12 @@ enum PlaceKey {
     Item(Place, Place),
     /// `base[#base]`
     Last(Place),
+    /// `#base`
+    Length(Place),
     /// The number that much more than the one that the place holds, as in `i + 1`.
     Offset(Place, u64),
+    /// Whether there is a value in the place.
+    Presence(Place),
 }
 
 /// A key that can be hashed.
@@ -50,6 +56,8 @@ enum KeyBits {
 }
 
 struct PlaceData {
+    /// The number of a variable.
+    variable: Option<u32>,
     base: Option<Place>,
     step: Option<Step>,
     /// Each place that this one is made of, with itself: `rows[i]` has `rows` and `i`.
@@ -72,7 +80,11 @@ impl Places {
         for part in base.iter().chain(&key) {
             parts.extend(&self.data[part.0 as usize].parts);
         }
-        self.data.push(PlaceData { base, step, parts });
+        let variable = match origin {
+            PlaceKey::Variable(id) => Some(id),
+            _ => None,
+        };
+        self.data.push(PlaceData { variable, base, step, parts });
         self.known.insert(origin, place);
         place
     }
@@ -108,8 +120,18 @@ impl Places {
         self.get(PlaceKey::Last(base), Some(base), Some(Step::Item), None)
     }
 
+    pub fn length(&mut self, list: Place) -> Place {
+        self.get(PlaceKey::Length(list), Some(list), Some(Step::Length), None)
+    }
+
     pub fn offset(&mut self, place: Place, delta: f64) -> Place {
         self.get(PlaceKey::Offset(place, delta.to_bits()), None, None, Some(place))
+    }
+
+    /// What code does to the place, it also does to its presence, so both have the same step.
+    pub fn presence(&mut self, place: Place) -> Place {
+        let step = self.step(place).cloned();
+        self.get(PlaceKey::Presence(place), Some(place), step, None)
     }
 
     /// Nothing for a variable or `_G`.
@@ -120,6 +142,12 @@ impl Places {
     /// The place of the table that has this one.
     pub fn base(&self, place: Place) -> Option<Place> {
         self.data[place.0 as usize].base
+    }
+
+    /// The variable that the way to `place` starts from, by its number.
+    pub fn variable_of(&self, place: Place) -> Option<u32> {
+        let data = &self.data[place.0 as usize];
+        data.base.map_or(data.variable, |base| self.variable_of(base))
     }
 
     /// Whether a change of `part` can change what `place` means.

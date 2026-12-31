@@ -159,7 +159,6 @@ _G.__nvl_test_pending = _G.__nvl_test_pending or {} --- @type table<integer, nvl
 --- value the host may already have read.
 --- @param ok boolean
 --- @param value unknown
---- @diagnostic disable-next-line: unused-function
 function Pending:settle(ok, value)
   if self.settled then return end
   if value == vim.NIL then value = nil end

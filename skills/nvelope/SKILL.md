@@ -173,7 +173,8 @@ end
 ```
 
 A helper that raises an error, such as one that calls `assert(value)`, proves that to the code
-after the call. A method, a function that calls itself, and a vendored function prove nothing.
+after the call. A helper can also test a variable around it, when its caller sees the same one. A
+method, a function that calls itself, and a vendored function prove nothing.
 Write `--- @return_cast value string` only for a function that the check cannot read. A tag that
 the body disproves is an error.
 
@@ -504,8 +505,13 @@ suspends cannot go where a plain `fun()` is wanted, such as to `vim.schedule`
 the project's users can call needs `--- @async` (`missing-async`).
 
 It reports a function in a table, such as `M.old`, that nothing in the project
-uses (`unused-function`). Delete it. When only users outside the project call it,
-and it is not reachable from the entry module, disable the finding on its line.
+uses (`unused-function`). Delete it. The rule says nothing about what users can
+reach, because that is the API. It covers what is marked as internal: `M._name`,
+`--- @private`, and each module with a folder or file in its path that starts
+with `_`. So put a module that only the project uses in `lua/<name>/_internal/`.
+
+Code below a test such as `vim.fn.has 'nvim-0.12' == 0` is checked only with a Neovim that runs
+it. So also run the check with the oldest version that the project supports.
 
 Each finding is `<file>:<line>:<column>: <severity>: <code>: <message>`, and
 `--- @diagnostic disable-next-line: <code>` turns one off. It exits 1 when it
@@ -518,15 +524,16 @@ before you use it. The `lint` script of a new project runs `nvl check`.
 project. It is the user's choice: do not add a code there to make the check pass. Correct the code,
 or turn off one finding with a reason.
 
-It also reads the `lua` blocks of Markdown files. A plain ` ```lua ` block needs correct syntax.
+It also reads the `lua` blocks of Markdown files. A plain ` ```lua ` block needs the correct
+syntax of a program or of one expression, such as `{ 'me/hello.nvim', opts = {} }`.
 Write ` ```lua check ` for an example that stands alone, to check it against the project, and
 ` ```lua nocheck ` for a block that is not whole Lua. In a `check` block, `-- expect: <code>` at the
 end of a line says that the line has this finding. When it does not, `unmet-expect` is reported:
 correct the example or its text, and do not only delete the comment.
 
 `nvl lsp` is a language server that shows these findings in an editor while
-a person types, and that has hover, completion, signature help, go to definition, rename,
-formatting, document symbols, semantic tokens, and highlights. Coding agents use `nvl check` instead.
+a person types, and that has hover, completion, signature help, go to definition, references, rename,
+code actions, formatting, document symbols, semantic tokens, and highlights. Coding agents use `nvl check` instead.
 
 ## Neovim versions for tests
 

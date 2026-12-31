@@ -82,7 +82,7 @@ SEED=7 EDITS=200 mise exec -- cargo test --test check random_edits
 ```
 
 A push of a `v*` tag publishes a release, which only the user does. CI drafts the
-release, and each of the six platforms tests its binary and adds it to the draft. CI
+release, and each of the six platforms tests its binary and adds it, with its checksum, to the draft. CI
 publishes the draft when everything passed. `scripts/release.sh` holds these steps.
 
 ### Try an unreleased change in a consumer project
@@ -175,8 +175,8 @@ Each module says at its top what it is for. This list says what is not in one fi
   second walk that infers. `ask` tries something and removes what it added. `program.rs`
   reads a source only when something asks for it. Each own file runs twice: the first run
   learns what later code fills in, and the second one reports (`Mode`). A trial, which runs a
-  body with other types, keeps its errors to itself. What such a body knows about its parameters
-  where it returns is what the call proves (`flow/proofs.rs`). What runs now is one value, `Flow`, and
+  body with other types, keeps its errors to itself. What such a body knows about its parameters,
+  and about the variables around it, where it returns is what the call proves (`flow/proofs.rs`). What runs now is one value, `Flow`, and
   `alone` puts it aside whole while another file runs, so new state of a run belongs there.
   Findings are kept as they are found, and only `disable::apply` leaves out those that a
   comment turns off. `examples.rs` checks each
@@ -189,7 +189,10 @@ Each module says at its top what it is for. This list says what is not in one fi
   own `nvelope.json` says what no type can say. Tags such as `@writes list` and
   `@intrinsic append` say what a function does. Never test for the name of a library
   function or of a host in the checker: add a tag, and read it from the type of the
-  value, so that every alias counts.
+  value, so that every alias counts. `neovim-<version>.lua` adds what only that Neovim says,
+  such as the answers of `vim.fn.has`. When a new Neovim comes out, add its file and its entry in
+  `libraries.rs`, and give the file before it the overload for `vim.release` that answers `0`.
+  The newest file does not have that one, because an old `nvl` also reads it for later versions.
 - **`src/check/finding.rs`** - each code of the check, with its default level and what it
   reports. `assets/nvelope.schema.json`, a file of each release, repeats this for editors, and
   `docs/reference.md` lists the warnings. `tests/schema.rs` compares them, and prints what the
@@ -205,7 +208,9 @@ Each module says at its top what it is for. This list says what is not in one fi
 - **`src/lsp.rs`** - the server: one process, and one checker for every question. A check
   of the project goes file by file, and the server reads its messages in between. Only
   protocol messages may go to stdout. A field belongs to the places that define it
-  (`check/origins.rs`), and go to definition, highlight, and rename all compare these.
+  (`check/origins.rs`), and go to definition, highlight, references, and rename all compare
+  these. `check/references.rs` finds the places, and `check/rename.rs` only refuses: keep the
+  search in one place.
 - **`skills/nvelope/SKILL.md`** - what `nvl skill` prints. Keep it true when a command or a
   message changes.
 - **`scripts/install.sh`** - the install command of the README, a file of each release.
@@ -239,6 +244,27 @@ between two of them. So do not patch it.
   rule that reports right code is not strict, it is wrong.
 - **Keep the program.** Put it in `tests/check/`, so that the next person can replace the rule
   and not lose what it caught.
+
+The model of `src/check/flow/`:
+
+- **A value carries its facts.** To evaluate an expression gives its type, what holds when it is
+  true, and what holds when it is false. The syntax that made the value does not matter after that.
+- **A leaf decides, and the rest passes on.** Only a value without parts asks its type what it can
+  be. `and`, `or`, `not`, `?:`, a variable, and a `return` combine facts or keep them.
+- **Whoever learns a value believes its facts.** A comparison and a call both find out that a value
+  is true or false, and both ask `believe_value`. Two equal values are linked, as the results of
+  one call are.
+- **A state is a scope.** Each branch gets its own, and `join` is the only way back together.
+
+Before you fix a wrong finding:
+
+1. Write the same program in ten other forms: nested, negated, stored, compared, and returned by a
+   function. Run them all. Those that fail together show the rule that is wrong.
+2. Say the corrected rule in one sentence, without the form in the bug report.
+3. Look for the other code that answers the same question, and make it use the rule.
+
+Stop when you add a kind to a `matches!` list, write "except", or handle the same form in a second
+function. Each one says that the decision is in the wrong place.
 
 An example is a table that goes to a place of a wider type, such as a `string[]` to a place for
 `(string|integer)[]`. There were separate rules for writes in a body, for lists that a function

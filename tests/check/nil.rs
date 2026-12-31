@@ -931,7 +931,7 @@ return function()
   local text = os.getenv 'HOME'
   local function drop()
     text = nil
-    return true
+    return math.random() > 0.5
   end
   while text and drop() do
     print(text:upper()) -- expect: need-check-nil
@@ -1178,6 +1178,152 @@ if text.value then
     return value
   end
   for _ in take do print(text.value:upper()) end -- expect: need-check-nil
+end
+"#,
+    );
+}
+
+#[test]
+fn a_length_says_nothing_after_an_item_goes_away() {
+    expects(
+        r#"
+local M = {}
+--- @param list string[]
+function M.counted(list)
+  local n = #list
+  table.remove(list)
+  if n > 0 then print(list[1]:upper()) end -- expect: need-check-nil
+end
+--- @param list string[]
+function M.cleared(list)
+  local n = #list
+  list[#list] = nil
+  if n > 0 then print(list[1]:upper()) end -- expect: need-check-nil
+end
+--- @param list string[]
+--- @param run fun()
+function M.runs(list, run)
+  local n = #list
+  run()
+  if n > 0 then print(list[1]:upper()) end -- expect: need-check-nil
+end
+--- @param list string[]
+function M.added(list)
+  local n = #list
+  list[#list + 1] = 'x'
+  table.insert(list, 'y')
+  if n > 0 then print(list[1]:upper()) end
+end
+return M
+"#,
+    );
+}
+
+#[test]
+fn a_loop_reads_its_bounds_once() {
+    expects(
+        r#"
+local M = {}
+--- @param list string[]
+--- @param run fun(text: string)
+function M.stored(list, run)
+  local n = #list
+  for i = 1, n do run(list[i]) end
+end
+--- @param list string[]
+--- @param other string[]
+function M.replaced(list, other)
+  for i = 1, #list do
+    print(list[i]:upper()) -- expect: need-check-nil
+    list = other
+  end
+end
+return M
+"#,
+    );
+}
+
+#[test]
+fn a_write_proves_the_last_item_when_its_key_is_the_length_or_the_number_after_it() {
+    expects(
+        r#"
+--- @param list string[]
+--- @param other string[]
+--- @param at { k: integer }
+--- @param i integer
+return function(list, other, at, i)
+  local function by_field() list[at.k] = 'x'; print(list[#list]:upper()) end -- expect: need-check-nil
+  local function by_sum() list[i + 0] = 'x'; print(list[#list]:upper()) end -- expect: need-check-nil
+  local function by_other() list[#other + 1] = 'x'; print(list[#list]:upper()) end -- expect: need-check-nil
+  local function too_far() list[#list + 2] = 'x'; print(list[#list]:upper()) end -- expect: need-check-nil
+  local function after_end() list[#list + 1] = 'x'; print(list[#list]:upper()) end
+  local function before_sum() list[1 + #list] = 'x'; print(list[#list]:upper()) end
+  local function at_end() list[#list] = 'x'; print(list[#list]:upper()) end
+  local function stored() local n = #list + 1; list[n] = 'x'; print(list[#list]:upper()) end
+  local function from_stored() local n = #list; list[n + 1] = 'x'; print(list[#list]:upper()) end
+  local function in_steps() local n = #list; local next = n + 1; list[next] = 'x'; print(list[#list]:upper()) end
+  return { by_field, by_sum, by_other, too_far, after_end, before_sum, at_end, stored, from_stored, in_steps }
+end
+"#,
+    );
+}
+
+#[test]
+fn a_nil_removes_the_last_item_when_its_key_is_the_length() {
+    expects(
+        r#"
+--- @param list string[]
+--- @param other string[]
+--- @param i integer
+return function(list, other, i)
+  local function direct() list[#list] = nil end
+  local function stored() local n = #list; list[n] = nil end
+  local function in_steps() local n = #list + 1; list[n - 1] = nil end
+  local function by_index() list[i] = nil end -- expect: assign-type-mismatch
+  local function by_other() list[#other] = nil end -- expect: assign-type-mismatch
+  local function before() list[#list - 1] = nil end -- expect: assign-type-mismatch
+  local function after_another() local n = #list; list[#list + 1] = 'x'; list[n] = nil end -- expect: assign-type-mismatch
+  local function twice() local n = #list; list[n] = nil; list[n] = nil end -- expect: assign-type-mismatch
+  local function rest()
+    list[#list] = nil
+    if list[#list] then print(list[#list]:nope()) end -- expect: undefined-field
+    print(list[#list]:upper()) -- expect: need-check-nil
+  end
+  return { direct, stored, in_steps, by_index, by_other, before, after_another, twice, rest }
+end
+"#,
+    );
+}
+
+#[test]
+fn a_loop_gives_the_keys_of_the_table_that_its_iterator_goes_over() {
+    expects(
+        r#"
+--- @param map table<string, string>
+--- @param other table<string, string>
+--- @param list string[]
+return function(map, other, list)
+  for key in pairs(map) do print(map[key]:upper()) end
+  for key in next, map do print(map[key]:upper()) end
+  for key, value in next, map, nil do print(key:upper(), value:upper(), map[key]:upper()) end
+  local each = next
+  for key in each, map do print(map[key]:upper()) end
+  local iter = pairs(map)
+  for key in iter, map do print(map[key]:upper()) end
+  local step, state = pairs(map)
+  for key in step, state do print(state[key]:upper()) end
+  local items = ipairs(list)
+  for i in items, list, 0 do print(list[i]:upper()) end
+  for key in next, other do print(map[key]:upper()) end -- expect: need-check-nil
+  for key in pairs(other) do print(map[key]:upper()) end -- expect: need-check-nil
+  local old = pairs(map)
+  map = other
+  for key in old, other do print(other[key]:upper()) end
+  for key in next, map do
+    map = {}
+    print(map[key]:upper()) -- expect: need-check-nil
+  end
+  for key, value in next, list do print(key + 1, value:upper()) end
 end
 "#,
     );

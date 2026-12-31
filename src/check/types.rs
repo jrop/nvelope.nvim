@@ -867,6 +867,7 @@ impl Checker {
     pub fn force(&self, t: &Type) -> Type {
         let mut t = t.clone();
         while let Kind::Ref(decl, args) = &t.kind {
+            self.count_work();
             t = self.expand(decl, args);
         }
         match &t.writable {
@@ -1068,6 +1069,10 @@ impl Checker {
         let no = &self.basic().no;
         self.filter_map(t, |member| match member.kind {
             Kind::Nil | Kind::Any | Kind::Unknown => Some(member.clone()),
+            Kind::Var { .. } => {
+                let may_be = member.bound().is_none_or(|bound| !self.falsy(&bound).is_never());
+                may_be.then(|| member.clone())
+            }
             Kind::Boolean => Some(no.clone()),
             _ => (member == no).then(|| member.clone()),
         })

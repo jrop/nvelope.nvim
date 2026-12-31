@@ -66,9 +66,9 @@ fn keeps_the_functions_that_a_host_calls() {
         ("nvelope.json", USES_GAME),
         ("types/game/nvelope.json", GAME_MANIFEST),
         ("types/game/game.lua", GAME),
-        ("lua/demo/parts/scene.lua", scene),
+        ("lua/demo/_parts/scene.lua", scene),
     ];
-    assert_eq!(lines(&project(&files).0), ["lua/demo/parts/scene.lua:3 unused-function"]);
+    assert_eq!(lines(&project(&files).0), ["lua/demo/_parts/scene.lua:3 unused-function"]);
 }
 
 #[test]

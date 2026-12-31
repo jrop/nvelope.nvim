@@ -80,6 +80,17 @@ impl Disable {
     fn names(&self, code: &str) -> bool {
         self.codes.is_empty() || self.codes.iter().any(|named| named.name == code)
     }
+
+    /// Whether the comment is about a line of `part`, the first and the last line of some code.
+    fn covers(&self, part: &(u32, u32)) -> bool {
+        let line = self.span.line;
+        match &*self.action {
+            "disable" => line <= part.1,
+            "disable-line" => part.0 <= line && line <= part.1,
+            "disable-next-line" => part.0 <= line + 1 && line < part.1,
+            _ => false,
+        }
+    }
 }
 
 /// The comment that turns off the findings called `code` on `line`. One about that line alone
@@ -152,22 +163,31 @@ fn problem(
 }
 
 /// Leaves out the findings of a file that its comments turn off. With `reports_unused`, it adds
-/// the comments, or the codes in them, that have no effect.
+/// the comments, or the codes in them, that have no effect. A comment about code that is not
+/// checked may have one for another version of the host.
 pub fn apply(file: &File, mut findings: Vec<Finding>, reports_unused: bool) -> Vec<Finding> {
     let mut uses = Uses::new();
     findings.retain(|finding| !hides(&file.disables, finding.span.line, finding.code.name(), &mut uses));
     if reports_unused {
-        findings.extend(unused(&file.path, &file.docs.source, &file.disables, uses));
+        let unchecked = file.learned.unchecked.borrow();
+        let about_unchecked = |comment: &Disable| unchecked.iter().any(|part| comment.covers(part));
+        findings.extend(unused(&file.path, &file.docs.source, &file.disables, uses, about_unchecked));
     }
     findings
 }
 
-fn unused(path: &str, source: &[u8], comments: &[Disable], mut uses: Uses) -> Vec<Finding> {
+fn unused(
+    path: &str,
+    source: &[u8],
+    comments: &[Disable],
+    mut uses: Uses,
+    is_excused: impl Fn(&Disable) -> bool,
+) -> Vec<Finding> {
     const CODE: Code = Code::UnusedDisable;
     let mut out = Vec::new();
     // A comment can turn off what is said about a later one, which makes it used. So the last
     // comment goes first.
-    for (i, comment) in comments.iter().enumerate().rev() {
+    for (i, comment) in comments.iter().enumerate().rev().filter(|(_, comment)| !is_excused(comment)) {
         let Some((message, fix)) = problem(source, comment, &comments[..i], uses.get(&comment.span.start)) else {
             continue;
         };

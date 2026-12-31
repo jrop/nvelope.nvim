@@ -5,6 +5,12 @@ use crate::{Error, Result, files};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// The text of a file after a fix, which can be empty, and formatted.
+pub fn fixed(path: &str, source: &[u8], fix: &[Edit]) -> Result<Vec<u8>> {
+    let failed = |message: Vec<u8>| Error(format!("{path}:{}", String::from_utf8_lossy(&message)));
+    pretty(&apply_edits(source, fix)).map_err(failed)
+}
+
 /// Fixes what it can in the project's hand-written files, and formats each file that it
 /// changes. Two fixes that change the same code do not fit together, so the second one waits
 /// for the next call. Returns how many findings it fixed.
@@ -26,9 +32,7 @@ pub fn apply(root: &Path, findings: &[Finding]) -> Result<usize> {
     for (path, edits) in by_path {
         let full = root.join(path);
         let source = files::read(&full)?.ok_or_else(|| Error(format!("cannot read {path}")))?;
-        let printed = pretty(&apply_edits(&source, &edits));
-        let failed = |message: Vec<u8>| Error(format!("{path}:{}", String::from_utf8_lossy(&message)));
-        files::write(&full, &printed.map_err(failed)?)?;
+        files::write(&full, &fixed(path, &source, &edits)?)?;
     }
     Ok(count)
 }

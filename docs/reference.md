@@ -165,8 +165,8 @@ fields which its type needs, and `missing-return` a function that can end withou
 The type rules are stricter than those of `emmylua_check`:
 
 - A value that may be nil needs a test before use (`need-check-nil`). This includes list items and
-  table values, such as `list[1]`. `for i = 1, #list`, `ipairs`, and a test of
-  `#list` count as tests.
+  table values, such as `list[1]`. `for i = 1, #list`, a loop with `ipairs`, `pairs`, or
+  `next`, and a test of `#list` count as tests.
 - A test of one result says something about another only when the annotation
   does. With `--- @return string? path` and `--- @return string? err`, `err` may
   still be nil when `path` is nil. To say that a function gives one or the other,
@@ -186,7 +186,9 @@ The type rules are stricter than those of `emmylua_check`:
   called gets them from its calls.
 - A value of type `unknown` needs a test before use (`need-check-unknown`).
   `vim.json.decode` gives such a value, although Neovim's own annotation says
-  `any`. So does a Vim variable without a declared type, such as
+  `any`. So does a loop over the fields of an object, as in `for name, value in pairs(opts)`,
+  because the object can have fields that its class does not declare. A class with a
+  `@field [string]` gives their type. So does a Vim variable without a declared type, such as
   `vim.g.my_option`, because any code can set it. To declare one, write
   `--- @class vim.g` and `--- @field my_option? string` in a file of the project.
 - The result of `vim.tbl_extend` and `vim.tbl_deep_extend` has the fields of the
@@ -340,6 +342,15 @@ vim.api.nvim_open_win(0, false, options) -- expect: inject-field (no field `tite
 that the file itself gives it, such as `_G.count = 1`. A global that only another file sets is
 `unknown`, so test or cast it before you use it.
 
+A global that nothing declares, such as one of another plugin, is `undefined-global`. A test
+through `_G` proves that it is there, and nothing is known about its type:
+
+```lua check
+if _G.MiniInput ~= nil then
+  print(MiniInput.get) -- expect: need-check-unknown (nothing says what `MiniInput` is)
+end
+```
+
 #### Values that come later
 
 A type without nil says that each read gives a value. So a variable that is declared
@@ -447,8 +458,35 @@ end
    is not, so `size + 1` is fine at the end.
 3. A false result says nothing about an `unknown` value, because no type means "not a string".
 
-The check finds this only for a function of the project that is not a method, does not call
-itself, and does not assign to the parameter.
+A function also proves what it tested about the variables around it, and about their fields:
+
+```lua check
+local state = {} --- @type { buffer: integer? }
+local function is_open() return state.buffer ~= nil end
+
+--- @param buffer integer?
+return function(buffer)
+  state.buffer = buffer
+  if not is_open() then return nil end
+  return state.buffer + 1
+end
+```
+
+The caller has to see the same variable. That is so when it calls the function by the name of the
+local variable that always holds it, or when the variable is outside every function and loop of
+the file.
+
+The check finds a proof only for a function of the project that is not a method, does not call
+itself, and does not assign to the parameter that it tests.
+
+#### What a comparison proves
+
+- **The value of a condition.** After `is_text == false`, everything holds that a false `is_text`
+  proves. The same is true for `is_text ~= true`, and for `find(name) == nil`.
+- **An equal value.** After `a == b`, what a later test proves about `a` also holds for `b`. So
+  `type(a) == type(b) and type(a) == 'string'` proves that both are strings.
+- **A length.** `n > 0` after `local n = #list` proves that `list[1]` exists, until code removes an
+  item, puts nil in the list, or calls a function that nothing describes.
 
 `--- @return_cast value T` says the same by hand, for a function that the check cannot read. When
 the function returns true, the argument for `value` is a `T`, which can be a type parameter:
@@ -542,8 +580,8 @@ directly, as `vim.tbl_map` does.
   calls `vim.async.sleep`. The place needs the type `async fun()`, or the
   function has to start a task. A place with the type `function` takes both.
 - `missing-async` reports a function that suspends without `--- @async`, when
-  users of the project can reach it from the entry module. A function with
-  `--- @async` does not have to suspend.
+  users of the project can reach it from a [public module](#unused-functions).
+  A function with `--- @async` does not have to suspend.
 
 `coroutine.wrap` and `coroutine.resume` give what the body yields and returns:
 
@@ -711,11 +749,13 @@ These rules find code that runs, but cannot be right:
 
 - `never-equal` reports an `==` or a `~=` whose two sides have no value in common. An
   example is `mode == 'nn'` where `mode` is `'n'|'v'`. A comparison with nil is never
-  reported, because a caller without types can still pass nil.
+  reported, because a caller without types can still pass nil. Nor is a question to a
+  function that can give both values, such as `vim.fn.has 'nvim-0.5' == 0`, when an
+  `@overload` for this argument already says the answer.
 - `never-true` reports an `or` whose left side is always false or nil, so that the result is
   always the right side. An example is `ok and nil or message`: it never gives nil. Write an
-  `if` in its place. A left side with a `not`, as in `not name or name == ''`, is never
-  reported, because it can test for a nil that the type does not have. `--fix` leaves the
+  `if` in its place. A left side that a `not` can make true, as in `not name or name == ''`, is
+  never reported, because it can test for a nil that the type does not have. `--fix` leaves the
   code alone, because only its author knows what it was to give.
 - `undefined-field` reports an index of a value that may be a boolean, a number, or a
   function, because Lua raises an error for it. An example is `node.name` where `node` is
@@ -723,7 +763,8 @@ These rules find code that runs, but cannot be right:
   `node and node.name` is not. A table that lacks the field gives nil, so in a union of
   tables one table with the field is enough.
 - `operand-type-mismatch` also reports an order comparison that fails when it runs, such
-  as `1 < '2'`.
+  as `1 < '2'`. When a value has several types, the operator must work for each of them. So
+  `size + 1` is reported for a `Vec|boolean`, also when `Vec` defines `__add`.
 - `zero-step` reports a `for` loop whose step is 0.
 - `lost-variable` reports a variable from outside in a function that goes to `string.dump`,
   because the variable is nil when the dumped function runs. The rule follows a function
@@ -811,18 +852,23 @@ so only one copy of it runs.
 functions do. Two functions with one name are told apart by the type they are
 read from. The rule keeps:
 
-- what the entry module, `lua/<name>.lua` or `lua/<name>/init.lua`, returns, and
-  the methods of each type that its functions give or take, except names that
-  start with `_` and functions marked `@private`
+- what users can reach: what a public module returns, and the methods of each
+  type that its functions give or take
 - each function that a computed key or a `pairs` loop can read
 - each function whose name is read from a value of an unknown type, such as `any`
 - metamethods, `check` in a `health.lua`, and names in a string that calls
   `require`
 
-A read in a spec counts. Code outside the project does not, so a module other
-than the entry that your users require by name needs a
-`--- @diagnostic disable-next-line: unused-function` comment on each function
-that only they call.
+What users can reach is your API, so the rule says nothing about it, also when
+nothing in the project uses it yet. It reports only what you mark as internal:
+
+| Mark                                                  | Internal                             |
+| ----------------------------------------------------- | ------------------------------------ |
+| a name that starts with `_`, such as `M._reset`       | the function                         |
+| `--- @private`, `--- @protected`, or `--- @package`   | the function                         |
+| a folder or file that starts with `_`, such as `lua/demo/_internal/util.lua` | each function in the module |
+
+Every other module below `lua/` is public. A read in a spec counts as a use.
 
 #### Comments that turn off a finding
 
@@ -857,6 +903,10 @@ same folders. The word after `lua` says how:
 | ` ```lua `         | Reports syntax errors. |
 | ` ```lua check `   | Checks the block as a file of its own, with the rules for types and for style. |
 | ` ```lua nocheck ` | Skips the block. |
+
+A block can be a program or an expression. An example of an expression is the table that a plugin
+manager takes, `{ 'me/hello.nvim', opts = {} }`. A piece of a table is neither, such as the same
+line with a comma at its end. `check` then reports the errors of the reading that gets further.
 
 A finding has the line and the column of the Markdown file. A block can be in a list, and it can
 start with `~~~`. `check` does not see a block in a quote, whose lines start with `>`.
@@ -1032,6 +1082,18 @@ It gives these things:
   the class or the alias under the cursor. `nvl` describes the functions of Lua
   itself, such as `assert`, in a source that it carries, so the server opens a copy
   of that source in `$XDG_CACHE_HOME/nvelope/lsp/`.
+- **References.** It finds each place in the project that names the variable, the global, the
+  field, or the type under the cursor, also in annotations such as `@param`, `@field`, and
+  `@cast`. The name can come from elsewhere: on `vim.keymap.set`, it finds each call in your
+  project. Two uses of a field belong together when they have a definition in common, and a
+  method belongs together with the ones that it overrides. The server searches the files that
+  `nvl check` checks and those that are open, so it leaves out vendored files that are not
+  open. It finds a field of a table type inside a comment, such as `{ x: integer }`, only in the
+  code of the same file, and it finds nothing for a type parameter.
+- **Code actions.** It offers the fix of each finding that starts in the lines you ask about,
+  for the codes that [`nvl check --fix`](#fixes) can fix. It formats the file as part of the
+  fix, and reads the text that you have not saved. It offers nothing in a file that a tool
+  writes, nor while an unsaved text in the project does not parse, because findings can then be wrong.
 - **Rename.** It gives a variable, a global, a field, or a type another name in every file of
   the project, and in the comments that name it, such as `@param` and `@field`. A
   method changes together with the ones that it overrides. It refuses when the new
@@ -1907,6 +1969,32 @@ to write. An entry is one of these:
 | `./types/game`   | A folder of the project. The path starts with `./` or `../`.                |
 
 `init` writes `"libs": ["neovim"]`.
+
+#### Code for one version of Neovim
+
+The check knows what `vim.fn.has 'nvim-0.12'` returns in the Neovim that it reads. So it leaves
+out the code that this Neovim never runs, which can use functions that it does not have:
+
+```lua
+if vim.fn.has 'nvim-0.12' == 0 then
+  old_way() -- not checked with Neovim 0.12 or later
+else
+  new_way() -- not checked with Neovim 0.11 or earlier
+end
+```
+
+To check both sides, run the check with an old and a new version. With
+`"scripts": { "lint": "nvl check" }` in `nvelope.json`:
+
+```sh
+nvl run --neovim 0.11.7,0.12.6 lint
+```
+
+This works for each minor version from `nvim-0.5` to `nvim-0.30`, also as `nvim-0.12.0`. For a patch, such as
+`nvim-0.10.4`, and for a feature, such as `mac`, the check looks at both sides.
+
+`unused-disable` says nothing about a comment in code that is not checked, because another version
+can need it.
 
 A library is a folder with Lua files. Each file declares globals, classes, and functions
 as a plugin's own code does:

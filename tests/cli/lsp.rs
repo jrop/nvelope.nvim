@@ -334,11 +334,11 @@ fn shows_the_findings_of_unsaved_text_in_every_file_that_it_changes() {
 /// `helper.go` looks unused while the file that uses it does not parse.
 #[test]
 fn leaves_other_files_alone_while_unsaved_text_does_not_parse() {
-    let helper = "lua/demo/helper.lua";
+    let helper = "lua/demo/_helper.lua";
     let used = "local M = {}\nfunction M.go() end\nreturn M\n";
     let mut client =
-        Client::open(&[(INIT, "local helper = require 'demo.helper'\nhelper.go()\n"), (helper, used)]);
-    let broken = "local helper = require 'demo.helper'\nlocal x =\nhelper.go(\n";
+        Client::open(&[(INIT, "local helper = require 'demo._helper'\nhelper.go()\n"), (helper, used)]);
+    let broken = "local helper = require 'demo._helper'\nlocal x =\nhelper.go(\n";
     client.change(INIT, broken);
     client.waits_until_shown(&["3:0-3:0 ERROR syntax"]);
     assert_eq!(client.shown_in(helper), [""; 0]);
@@ -351,7 +351,7 @@ fn leaves_other_files_alone_while_unsaved_text_does_not_parse() {
     client.change(helper, used);
     client.waits_until_shown_in(helper, &["1:9-1:13 WARN unused-function"]);
 
-    client.change(INIT, "local helper = require 'demo.helper'\nhelper.go()\n");
+    client.change(INIT, "local helper = require 'demo._helper'\nhelper.go()\n");
     client.waits_until_shown(&[]);
     client.waits_until_shown_in(helper, &[]);
     client.save(INIT, broken);
@@ -1377,6 +1377,299 @@ return Box
         client.highlights("print(string.re|p('a', 2), ('b'):rep(3))"),
         ["print(string.<rep>('a', 2), ('b'):<rep>(3))"]
     );
+}
+
+// ----------------------------------------------------------------------------
+// References
+// ----------------------------------------------------------------------------
+
+impl Client {
+    /// The lines that refer to the name at the cursor in `marked`, which is a line of `INIT`: each
+    /// as `<file>:<line>`, with `<name>` around the places.
+    #[track_caller]
+    fn find_references(&mut self, marked: &str, with_definition: bool) -> Vec<String> {
+        let (line, mut position) = cursor(marked);
+        let row = self.texts[INIT].lines().position(|other| other == line);
+        position["line"] = json!(row.unwrap_or_else(|| panic!("no line {line}")));
+        let document = json!({ "uri": self.uri(INIT) });
+        let context = json!({ "includeDeclaration": with_definition });
+        let params = json!({ "textDocument": document, "position": position, "context": context });
+        let answer = self.request("textDocument/references", params);
+        let root = self.uri("lua/demo/");
+        let mut marks: BTreeMap<(String, usize), Vec<(usize, char)>> = BTreeMap::new();
+        for one in answer.as_array().unwrap() {
+            let file = one["uri"].as_str().unwrap().strip_prefix(&root).unwrap().to_string();
+            let (start, end) = (&one["range"]["start"], &one["range"]["end"]);
+            let text = self.text_of(&file);
+            let row = start["line"].as_u64().unwrap() as usize;
+            let line = text.lines().nth(row).unwrap();
+            let places = marks.entry((file, row)).or_default();
+            places.push((byte_at(line, &start["character"]), '<'));
+            places.push((byte_at(line, &end["character"]), '>'));
+        }
+        let show = |((file, row), mut places): ((String, usize), Vec<(usize, char)>)| {
+            let mut line = self.text_of(&file).lines().nth(row).unwrap().to_string();
+            places.sort();
+            places.into_iter().rev().for_each(|(at, mark)| line.insert(at, mark));
+            format!("{file}:{}: {line}", row + 1)
+        };
+        marks.into_iter().map(show).collect()
+    }
+
+    fn text_of(&self, file: &str) -> String {
+        let path = format!("lua/demo/{file}");
+        self.texts.get(&path).cloned().unwrap_or_else(|| self.project.read(&path))
+    }
+
+    #[track_caller]
+    fn references(&mut self, marked: &str) -> Vec<String> {
+        self.find_references(marked, true)
+    }
+}
+
+#[test]
+fn finds_each_use_of_a_field_in_every_file_and_in_comments() {
+    let init = "\
+--- @class demo.Box
+--- @field size integer
+
+local M = { size = 'of another table' }
+--- @param box demo.Box
+function M.show(box) return '𝄞', box.size, M.size end
+return M
+";
+    let uses = "\
+local demo = require 'demo'
+local box = { size = 2 } --- @type demo.Box
+demo.show(box)
+return box['size'] + #demo.size
+";
+    let mut client = Client::open(&[(INIT, init), ("lua/demo/uses.lua", uses)]);
+    assert_eq!(client.capabilities["referencesProvider"], true);
+    let of_box = [
+        "init.lua:2: --- @field <size> integer",
+        "init.lua:6: function M.show(box) return '𝄞', box.<size>, M.size end",
+        "uses.lua:2: local box = { <size> = 2 } --- @type demo.Box",
+        "uses.lua:4: return box['<size>'] + #demo.size",
+    ];
+    let marked = "function M.show(box) return '𝄞', box.si|ze, M.size end";
+    assert_eq!(client.references(marked), of_box);
+    assert_eq!(client.references("--- @field si|ze integer"), of_box);
+    assert_eq!(client.find_references(marked, false), of_box[1..]);
+    let marked = "function M.sh|ow(box) return '𝄞', box.size, M.size end";
+    assert_eq!(client.find_references(marked, false), ["uses.lua:3: demo.<show>(box)"]);
+}
+
+#[test]
+fn finds_each_use_of_a_variable_a_global_and_a_type() {
+    let init = "\
+local size = 1
+--- @param size integer
+--- @return demo.Size
+local function grow(size) return size * 2 end
+made = grow(size) --- @type demo.Size
+--- @generic T
+--- @param item T
+local function same(item) return item end
+local Box = {}
+function Box:own() return self end
+return { same(size), Box }
+";
+    let other = "\
+--- @alias demo.Size integer
+local size = made --- @type demo.Size
+return size
+";
+    let mut client = Client::open(&[(INIT, init), ("lua/demo/other.lua", other)]);
+    let marked = "local function grow(size) return si|ze * 2 end";
+    let parameter = ["init.lua:2: --- @param <size> integer", "init.lua:4: local function grow(<size>) return <size> * 2 end"];
+    assert_eq!(client.references(marked), parameter);
+    assert_eq!(
+        client.find_references(marked, false),
+        [parameter[0], "init.lua:4: local function grow(size) return <size> * 2 end"]
+    );
+    assert_eq!(
+        client.references("ma|de = grow(size) --- @type demo.Size"),
+        ["init.lua:5: <made> = grow(size) --- @type demo.Size", "other.lua:2: local size = <made> --- @type demo.Size"]
+    );
+    let of_type = [
+        "init.lua:3: --- @return <demo.Size>",
+        "init.lua:5: made = grow(size) --- @type <demo.Size>",
+        "other.lua:1: --- @alias <demo.Size> integer",
+        "other.lua:2: local size = made --- @type <demo.Size>",
+    ];
+    assert_eq!(client.references("--- @return demo.Si|ze"), of_type);
+    assert_eq!(client.find_references("--- @return demo.Si|ze", false), [of_type[0], of_type[1], of_type[3]]);
+    assert_eq!(client.references("function Box:own() return se|lf end"), ["init.lua:10: function Box:own() return <self> end"]);
+    assert!(client.references("--- @param item |T").is_empty());
+    assert!(client.references("local function same(item) ret|urn item end").is_empty());
+}
+
+/// A rename refuses each of these, but a person who only looks for them changes nothing.
+#[test]
+fn finds_the_uses_of_what_the_project_does_not_define() {
+    let init = "\
+local dep, data = require 'demo.vendor.dep', require 'demo.data'
+print(dep.run, data.answer, ('a'):rep(2))
+--- @param spot { row: integer }
+return function(spot, unknown) return spot.row, unknown.row, unknown.rep end
+";
+    let mut client = Client::open(&[
+        (INIT, init),
+        ("lua/demo/other.lua", "print(require('demo.vendor.dep').run, string.rep('a', 2))\n"),
+        ("lua/demo/vendor/dep.lua", "return { run = 1 }\n"),
+        ("lua/demo/data.build.lua", "return { answer = 42 }\n"),
+        ("lua/demo/data.lua", "return { answer = 42 }\n"),
+    ]);
+    assert_eq!(
+        client.references("print(dep.r|un, data.answer, ('a'):rep(2))"),
+        [
+            "init.lua:2: print(dep.<run>, data.answer, ('a'):rep(2))",
+            "other.lua:1: print(require('demo.vendor.dep').<run>, string.rep('a', 2))",
+        ]
+    );
+    assert_eq!(
+        client.references("print(dep.run, data.ans|wer, ('a'):rep(2))"),
+        ["data.lua:1: return { <answer> = 42 }", "init.lua:2: print(dep.run, data.<answer>, ('a'):rep(2))"]
+    );
+    assert_eq!(
+        client.references("print(dep.run, data.answer, ('a'):r|ep(2))"),
+        [
+            "init.lua:2: print(dep.run, data.answer, ('a'):<rep>(2))",
+            "other.lua:1: print(require('demo.vendor.dep').run, string.<rep>('a', 2))",
+        ]
+    );
+    assert_eq!(
+        client.references("return function(spot, unknown) return spot.r|ow, unknown.row, unknown.rep end"),
+        ["init.lua:4: return function(spot, unknown) return spot.<row>, unknown.row, unknown.rep end"]
+    );
+}
+
+#[test]
+fn finds_uses_while_a_file_is_half_written() {
+    let other = "lua/demo/other.lua";
+    let init = "local M = {}\nM.size = 1\nreturn M\n";
+    let mut client = Client::open(&[(INIT, init), (other, "return require('demo').size\n")]);
+    client.open_file(other);
+    for rest in ["print(require('demo')['\n", "print(require('demo')['", "print(require('demo')[[["] {
+        client.change(other, &format!("local size = require('demo').size\n{rest}"));
+        assert_eq!(
+            client.references("M.si|ze = 1"),
+            ["init.lua:2: M.<size> = 1", "other.lua:1: local size = require('demo').<size>"],
+            "{rest}"
+        );
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Code actions
+// ----------------------------------------------------------------------------
+
+impl Client {
+    /// The fixes that the server offers for some lines of a file, which count from 0: the title of
+    /// each, and the text of the file after it.
+    #[track_caller]
+    fn fixes(&mut self, path: &str, lines: std::ops::RangeInclusive<usize>) -> Vec<(String, String)> {
+        let uri = self.uri(path);
+        let [start, end] = [lines.start(), lines.end()].map(|line| json!({ "line": line, "character": 0 }));
+        let params = json!({
+            "textDocument": { "uri": uri },
+            "range": { "start": start, "end": end },
+            "context": { "diagnostics": [] },
+        });
+        let answer = self.request("textDocument/codeAction", params);
+        let show = |action: &Json| {
+            assert_eq!(action["kind"], "quickfix");
+            let changes = action["edit"]["changes"].as_object().unwrap();
+            assert_eq!(changes.keys().collect::<Vec<_>>(), [&uri]);
+            (action["title"].as_str().unwrap().to_string(), edited(&self.texts[path], &changes[&uri]))
+        };
+        answer.as_array().unwrap().iter().map(show).collect()
+    }
+}
+
+#[test]
+fn offers_the_fix_of_each_finding_in_the_lines() {
+    let init = "\
+--- @param name string
+return function(name)
+  local key = name --[[@as string]]
+  return key .. (name --[[@as string]])
+end
+";
+    let mut client = Client::open(&[(INIT, init)]);
+    assert_eq!(client.capabilities["codeActionProvider"], json!({ "codeActionKinds": ["quickfix"] }));
+    let title = "Fix redundant-cast: the value already has the type `string`".to_string();
+    let first = (title.clone(), init.replace("name --[[@as string]]\n", "name\n"));
+    let second = (title, init.replace("(name --[[@as string]])", "(name)"));
+    assert_eq!(client.fixes(INIT, 1..=1), []);
+    let both = [first, second];
+    assert_eq!(client.fixes(INIT, 2..=2), both[..1]);
+    assert_eq!(client.fixes(INIT, 0..=4), both);
+}
+
+#[test]
+fn offers_a_fix_of_the_unsaved_text_and_formats_it() {
+    let mut client = Client::open(&[(INIT, "return 1\n")]);
+    let text = "\
+--- @param n integer
+return function(n)
+  if n > 0 then
+    return 'more'
+  else
+    local word = 'less'
+    return word
+  end
+end
+";
+    client.change(INIT, text);
+    let fixes = client.fixes(INIT, 0..=8);
+    let [(title, fixed)] = &fixes[..] else { panic!("{fixes:?}") };
+    assert!(title.starts_with("Fix else-after-return: "), "{title}");
+    assert_eq!(
+        fixed,
+        "\
+--- @param n integer
+return function(n)
+  if n > 0 then return 'more' end
+  local word = 'less'
+  return word
+end
+"
+    );
+}
+
+#[test]
+fn offers_a_fix_that_depends_on_the_rest_of_the_project() {
+    let init = "local M = {}\nfunction M.wait() coroutine.yield() end\nreturn M\n";
+    let mut client = Client::open(&[(INIT, init)]);
+    let fixes = client.fixes(INIT, 1..=1);
+    let [(title, fixed)] = &fixes[..] else { panic!("{fixes:?}") };
+    assert!(title.starts_with("Fix missing-async: "), "{title}");
+    assert_eq!(*fixed, init.replace("function", "--- @async\nfunction"));
+}
+
+#[test]
+fn offers_no_fix_while_a_file_is_half_written() {
+    let other = "lua/demo/other.lua";
+    let init = "local n = tostring(1)\nreturn n --[[@as string]]\n";
+    let mut client = Client::open(&[(INIT, init), (other, "return 1\n")]);
+    client.open_file(other);
+    assert_eq!(client.fixes(INIT, 1..=1).len(), 1);
+    client.change(other, "return {\n");
+    assert_eq!(client.fixes(INIT, 1..=1), []);
+    client.change(other, "return {}\n");
+    assert_eq!(client.fixes(INIT, 1..=1).len(), 1);
+}
+
+#[test]
+fn offers_no_fix_in_a_file_that_a_tool_writes() {
+    let source = "local n = tostring(1)\nreturn n --[[@as string]]\n";
+    let data = "lua/demo/data.lua";
+    let script = format!("return [==[{source}]==]\n");
+    let mut client = Client::open(&[(INIT, "return 1\n"), ("lua/demo/data.build.lua", &script), (data, source)]);
+    client.open_file(data);
+    assert_eq!(client.fixes(data, 0..=1), []);
 }
 
 // ----------------------------------------------------------------------------

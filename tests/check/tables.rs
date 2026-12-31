@@ -225,3 +225,51 @@ return Made
 "#,
     );
 }
+
+#[test]
+fn a_call_at_the_end_of_a_constructor_gives_all_its_values() {
+    expects(
+        r#"
+--- @return string
+--- @return integer
+local function two() return 'a', 1 end
+--- @param ok boolean
+--- @return string, integer?
+local function one_or_two(ok)
+  if ok then return 'a', 1 end
+  return 'b'
+end
+
+local pair = { two() } --- @type [string, integer]
+local after = { 'x', two() } --- @type [string, string, integer]
+local first = { two(), 1 } --- @type [string, integer]
+local only = { (two()) } --- @type string[]
+local names = { two() } --- @type string[] -- expect: assign-type-mismatch
+local swapped = { two(), two() } --- @type [string, integer, integer] -- expect: assign-type-mismatch
+local short = { (two()) } --- @type [string, integer] -- expect: missing-fields
+local extra = { two() } --- @type [string] -- expect: inject-field
+local maybe = { one_or_two(#names > 1) } --- @type [string, integer?]
+--- @param ... string
+local function rest(...)
+  local all = { ... } --- @type string[]
+  local wrong = { ... } --- @type integer[] -- expect: assign-type-mismatch
+  local later = { 1, ... } --- @type integer[] -- expect: assign-type-mismatch
+  return all, wrong, later
+end
+
+--- @class demo.Pair
+--- @field [1] string
+--- @field [2] integer
+local Pair = { two() }
+print(Pair[1]:upper(), Pair[2] + 1)
+--- @class demo.Swapped
+--- @field [1] integer
+--- @field [2] integer
+local Swapped = { two() } -- expect: assign-type-mismatch
+
+local free = { two() }
+print(free[1]:upper(), free[2] + 1)
+return { pair, after, first, only, names, swapped, short, extra, maybe, rest, Swapped }
+"#,
+    );
+}

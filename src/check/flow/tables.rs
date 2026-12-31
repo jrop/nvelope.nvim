@@ -1,5 +1,6 @@
 //! Table constructors, and the fields that code gives a table.
 use super::calls::is_function;
+use super::expressions::Spread;
 use super::{FieldName, Fit, Handoff, field_parts};
 use crate::check::{Checker, Code};
 use crate::check::program::constant;
@@ -85,15 +86,33 @@ impl Checker {
 
     /// The type of a field's value, and whether a comment gives it.
     pub(super) fn field_value(&self, table: NodeId, field: NodeId, want: Option<&Type>) -> (Type, bool) {
+        self.commented_value(table, field).unwrap_or_else(|| {
+            let file = self.current();
+            (self.expr(field_parts(file.tree(), field).1, want), false)
+        })
+    }
+
+    /// The same, for a value that a comment describes.
+    fn commented_value(&self, table: NodeId, field: NodeId) -> Option<(Type, bool)> {
         if let Some(stated) = self.stated_value(table, field) {
-            return (stated, true);
+            return Some((stated, true));
         }
         let file = self.current();
-        let beside = file.trailing_doc(file.tree().span(field));
-        if let Some(module) = beside.and_then(|doc| doc.module.as_ref()) {
-            return (self.module(module).unwrap_or_else(|| self.any()), false);
+        let module = file.trailing_doc(file.tree().span(field))?.module.as_ref()?;
+        Some((self.module(module).unwrap_or_else(|| self.any()), false))
+    }
+
+    /// The items that a positional field gives, which are several for a call at the end.
+    pub(super) fn field_items(&self, table: NodeId, field: NodeId, want: Option<&Type>) -> Spread {
+        if let Some((t, _)) = self.commented_value(table, field) {
+            return self.spread(&[Pack::of(vec![t])]);
         }
-        (self.expr(field_parts(file.tree(), field).1, want), false)
+        let file = self.current();
+        let (_, value) = field_parts(file.tree(), field);
+        if fields_of(file.tree(), table).last() == Some(&field) {
+            return self.spread(&self.multi(value, want));
+        }
+        self.spread(&[Pack::of(vec![self.expr(value, want)])])
     }
 
     /// The type that a comment gives a field's value.
@@ -120,23 +139,6 @@ impl Checker {
         Some(t)
     }
 
-    /// Adds every value of a constructor's last item, which may be a call that returns several.
-    /// `position` is how many items come before it.
-    fn add_last(&self, shape: &Type, position: usize, packs: &[Pack]) {
-        for pack in packs {
-            for (i, t) in pack.items.iter().enumerate() {
-                if packs.len() == 1 && !t.is_nil() {
-                    self.add_field(shape, &position_key(position + i + 1), &self.widen(t), true, false, None);
-                } else {
-                    self.add_entry(shape, &self.integer(), t);
-                }
-            }
-            if let Some(rest) = &pack.rest {
-                self.add_entry(shape, &self.integer(), rest);
-            }
-        }
-    }
-
     /// The table that an unannotated constructor makes. Later assignments may give it more
     /// fields.
     pub(super) fn make_shape(&self, table: NodeId) -> Type {
@@ -152,17 +154,21 @@ impl Checker {
         shape.shape().expect("a constructor makes a shape").made.set(Some(made));
         self.see(table, &shape);
         let mut position = 0;
-        let fields = fields_of(tree, table);
-        for (i, field) in fields.iter().enumerate() {
-            let (name, value) = field_parts(tree, *field);
+        for field in fields_of(tree, table) {
+            let (name, _) = field_parts(tree, *field);
             if let FieldName::Positional = name {
-                if i + 1 == fields.len() {
-                    self.add_last(&shape, position, &self.multi(value, None));
-                } else {
-                    let t = self.widen(&self.field_value(table, *field, None).0);
-                    self.add_field(&shape, &position_key(position + 1), &t, true, false, None);
+                let Spread { items, least, rest } = self.field_items(table, *field, None);
+                for (i, t) in items.iter().enumerate() {
+                    position += 1;
+                    if i < least && !t.is_nil() {
+                        self.add_field(&shape, &position_key(position), &self.widen(t), true, false, None);
+                    } else {
+                        self.add_entry(&shape, &self.integer(), t);
+                    }
                 }
-                position += 1;
+                if let Some(rest) = rest {
+                    self.add_entry(&shape, &self.integer(), &rest);
+                }
                 continue;
             }
             let known = self.field_name(name);
@@ -237,25 +243,34 @@ impl Checker {
             };
             let wanted = self.member(target, &read);
             let wanted_type = wanted.as_ref().map(|(t, _)| t);
-            if matches!(name, FieldName::Positional) && fields.last() == Some(&field) {
-                for pack in self.multi(value, wanted_type) {
-                    if let Some(wanted) = wanted_type {
-                        self.fit(value, &self.value_at(&pack, 0), &self.optional(wanted), CODE, None);
-                    }
-                }
-            } else {
-                let (t, _) = self.field_value(table, field, wanted_type);
-                if let FieldName::Named(key) = name {
-                    self.see(key, &t);
-                }
+            let check = |read: &Type, wanted: Option<(Type, bool)>, t: &Type| {
                 if let Some((wanted, is_indexed)) = wanted {
-                    self.fit(value, &t, &self.optional_if(wanted, is_indexed), CODE, None);
-                } else if !self.may_have(target, &read) {
+                    self.fit(value, t, &self.optional_if(wanted, is_indexed), CODE, None);
+                } else if !self.may_have(target, read) {
                     self.report(field, Code::InjectField, || {
-                        format!("`{}` has no field `{}`", self.show(target), self.show_key(&read))
+                        format!("`{}` has no field `{}`", self.show(target), self.show_key(read))
                     });
                 }
+            };
+            if let (FieldName::Positional, Some(Key::Number(first))) = (name, &key) {
+                let Spread { items, rest, .. } = self.field_items(table, field, wanted_type);
+                let position = |i: usize| Key::Number(first + i as f64);
+                for (i, t) in items.iter().enumerate() {
+                    let read = self.literal(position(i));
+                    check(&read, self.member(target, &read), t);
+                    given.insert(position(i));
+                }
+                let read = self.literal(position(items.len()));
+                if let Some((rest, wanted)) = rest.zip(self.member(target, &read)) {
+                    check(&read, Some(wanted), &rest);
+                }
+                continue;
             }
+            let (t, _) = self.field_value(table, field, wanted_type);
+            if let FieldName::Named(key) = name {
+                self.see(key, &t);
+            }
+            check(&read, wanted, &t);
             given.extend(key);
         }
         self.missing(target, &given, index)

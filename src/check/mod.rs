@@ -25,6 +25,7 @@ mod origins;
 mod place;
 mod program;
 mod reach;
+mod references;
 mod relate;
 mod rename;
 mod shake;
@@ -38,6 +39,7 @@ use crate::parser::{Edit, NodeId, Tree};
 use crate::{Error, Result, build, files};
 use libraries::Libraries;
 pub use complete::{Completion, CompletionKind, Completions};
+pub use fix::fixed;
 pub use finding::{Code, Finding, Level, Levels};
 pub use highlight::Highlight;
 pub use highlighting::TypedToken;
@@ -214,7 +216,9 @@ impl Checker {
         }
         let mut findings: Vec<Finding> = file.learned.findings.borrow().values().cloned().collect();
         findings.extend(self.check_annotations(file));
-        findings.extend(file.source.lint.iter().cloned());
+        let present = file.learned.present.borrow();
+        let is_wrong = |finding: &&Finding| finding.code == Code::UndefinedGlobal && present.contains(&finding.span.start);
+        findings.extend(file.source.lint.iter().filter(|finding| !is_wrong(finding)).cloned());
         findings.extend(others);
         disable::apply(file, findings, reports_unused)
     }

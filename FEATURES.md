@@ -110,6 +110,11 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   consumer: the author's editor).
 - An author sees the other uses of a variable or a field in the file, and which of
   them write it (owner: jrop, 2026-12-25, consumer: the author's editor).
+- An author sees each place in the project that uses a variable, a global, a field, or a type,
+  also one that Neovim or a dependency defines (owner: jrop, 2026-12-30, consumer: the author's
+  editor).
+- An author applies the fix of a finding in the editor, to text that is not saved yet (owner:
+  jrop, 2026-12-30, consumer: the author's editor).
 - An author gives a variable, a global, a field, or a type another name in every file and
   comment that uses it, unless the new name is taken (owner: jrop, 2026-12-26,
   consumer: the author's editor).
@@ -136,11 +141,16 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   types into tests that run with the program. A project has to ask for this (owner: jrop,
   2026-12-29, consumer: canvas.nvim, where 35 of 124 such casts became tests, and one of them
   was wrong on Neovim 0.11).
-- An author checks the Lua examples in Markdown files. Each needs correct syntax, and one that is
+- An author checks the Lua examples in Markdown files. Each needs the correct syntax of a program
+  or of an expression, such as the table that a plugin manager takes, and one that is
   marked is checked against the project's code, with the findings that its text promises (owner:
   jrop, 2026-12-29, consumer: nvelope's own documentation).
 - An author turns off one finding with a comment, and the check reports a
   comment that turns off nothing (consumers: the sibling plugins).
+- An author sees the functions that nothing uses, when a mark such as `_` or `@private` says that
+  they are internal. What users can reach is the API, so the check says nothing about it
+  (owner: jrop, 2026-12-30, consumers: tuis.nvim, which had to turn off six such findings, and
+  nvelope).
 - An author formats a project in one fixed style, with no settings (consumers:
   the sibling plugins, and their CI).
 
@@ -190,6 +200,9 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   a Neovim package manager copies the repository and runs no build).
 - A release changes no file and no branch that the author works on, and it happens as a whole
   or not at all (a release that stops halfway leaves a tag that has to be found and deleted).
+- A release of nvelope installs on each platform whose file is in it, also when it became public
+  before the others passed (on 2026-12-30, the build of one platform hung, and the public v0.8.12
+  had no install script and no checksums, so the install command failed everywhere).
 - A release says which source it was made from, and whether that had uncommitted changes
   (without this, nobody can start a fix from the code that users have).
 - What nvelope writes loads in every Neovim build (hard constraint: a build
@@ -265,7 +278,13 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   not take the arguments of its own overload).
 - A call proves what the body of the function tested, without an annotation. An annotation that
   the body contradicts is an error (owner: jrop, 2026-12-29, who wants fewer special
-  annotations and a stronger check).
+  annotations and a stronger check). This includes what it tested about the variables around it,
+  when its caller sees the same ones (owner: jrop, 2026-12-30).
+- A comparison proves what the value of either side proves, and two equal values share what later
+  code learns about one of them (owner: jrop, 2026-12-30. Without it, the check reported the
+  correct sort function in Neovim's own `vim.inspect`).
+- The length of a list proves nothing after an item goes away (owner: jrop, 2026-12-30. The check
+  accepted a read of `list[1]` after code had emptied the list).
 - An annotation is not proof that something exists. A class has to define the methods and
   operators that it declares, and a list has to be long enough for the call (owner: jrop, who
   asked on 2026-12-28 to close the known gaps. 17 programs that crash passed the check).
@@ -276,7 +295,10 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - The arguments that a function passes on with `...` are checked like the others (owner: jrop,
   2026-12-28).
 - The checked project's Neovim version decides what exists (`vim.validate`
-  takes one argument in 0.10 and up to five in 0.11).
+  takes one argument in 0.10 and up to five in 0.11). Code for another version, below a test
+  such as `vim.fn.has 'nvim-0.12' == 0`, is not checked. A definition file for each version says
+  so, and not the checker itself (owner: jrop, 2026-12-30, consumer: mise.nvim, whose code for
+  0.10 needed a comment that 0.11 called useless).
 - A check that starts from what an earlier one knows says the same as a new check
   (without this, the editor shows findings that `nvl check` does not. On
   2026-12-26, both agreed after each of 600 random edits of Neovim's own sources).

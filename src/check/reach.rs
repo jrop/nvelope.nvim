@@ -1,5 +1,5 @@
-//! Finds what the code of a project can reach: from what its entry modules return and what its
-//! top-level code does, through each variable and field that the reached code reads. `nvl
+//! Finds what the code of a project can reach: from what its public modules return and what
+//! its top-level code does, through each variable and field that the reached code reads. `nvl
 //! check` reports the functions that it does not reach, and `shake` removes the statements that
 //! it does not reach.
 //!
@@ -231,18 +231,18 @@ fn returned_value(tree: &Tree) -> Option<NodeId> {
 }
 
 impl Checker {
-    /// Whether `require` finds the file under a name without a dot.
-    fn is_entry(&self, file: &File) -> bool {
-        let parts: Vec<&str> = file.path[self.root.len() + 1..].split('/').collect();
-        match parts[..] {
-            ["lua", file] => file.len() > ".lua".len() && file.ends_with(".lua"),
-            ["lua", _, file] => file == "init.lua",
-            _ => false,
+    /// Whether users of the project can load the file, so that what it returns is for them.
+    fn is_public(&self, file: &File, removes: bool) -> bool {
+        let Some(module) = self.below_root(&file.path).strip_prefix("lua/") else { return false };
+        let parts: Vec<&str> = module.split('/').collect();
+        if removes {
+            return matches!(parts[..], [_] | [_, "init.lua"]);
         }
+        !parts.iter().any(|part| part.starts_with('_'))
     }
 
     /// `made` holds the variables that always hold a table made where they are declared.
-    fn find_tables(&self, own: &[Rc<File>], made: &HashSet<Variable>) -> Tables {
+    fn find_tables(&self, own: &[Rc<File>], made: &HashSet<Variable>, removes: bool) -> Tables {
         let mut out = Tables::default();
         for table in made {
             out.held_by.insert(*table, *table);
@@ -254,7 +254,7 @@ impl Checker {
             let binding = returned_value(file.tree()).and_then(|value| file.source.names.binding_of(value));
             let table = binding.map(|binding| (file.id, binding)).filter(|table| made.contains(table));
             returned.extend(table.map(|table| (&*file.path, table)));
-            imported.extend(table.filter(|_| self.is_entry(file)));
+            imported.extend(table.filter(|_| self.is_public(file, removes)));
         }
         let mut loads_any = false;
         for file in own {
@@ -456,15 +456,28 @@ impl Checker {
         (out, is_blind)
     }
 
-    /// The functions that users of the project can reach from what its entry modules return:
+    /// The functions that users of the project can reach from what its public modules return:
     /// fields, methods, and those of each type that these give or take.
-    fn public(&self, exports: Vec<Type>, index: &Index) -> Vec<usize> {
+    fn public(&self, files: &[&Rc<File>], index: &Index) -> Vec<usize> {
         let mut found = Vec::new();
         // The arguments of a generic type that names itself can grow without end, so a named
         // type counts once.
         let mut seen: HashSet<(bool, u32)> = HashSet::new();
-        let mut pending = exports;
+        for file in files {
+            let Some(exported) = file.learned.exports.borrow().clone() else { continue };
+            self.work_on(file, || {
+                let tree = file.tree();
+                tree.statements(tree.body()).last().into_iter().for_each(|end| self.reach(file, tree.span(*end)));
+                self.add_public(exported, index, &mut seen, &mut found);
+            });
+        }
+        found
+    }
+
+    fn add_public(&self, exported: Type, index: &Index, seen: &mut HashSet<(bool, u32)>, found: &mut Vec<usize>) {
+        let mut pending = vec![exported];
         while let Some(given) = pending.pop() {
+            self.count_work();
             let given = self.writable(&given);
             let t = self.writable(&self.force(&given));
             let key = match (&given.kind, &t.kind) {
@@ -488,7 +501,7 @@ impl Checker {
                     }
                 }
                 TypeKind::Shape(_) | TypeKind::Class(..) => {
-                    self.add_public_fields(&t, index, &mut pending, &mut found);
+                    self.add_public_fields(&t, index, &mut pending, found);
                     if let TypeKind::Class(_, args) = &t.kind {
                         pending.extend(args.iter().cloned());
                     }
@@ -501,7 +514,6 @@ impl Checker {
                 _ => {}
             }
         }
-        found
     }
 
     fn add_public_fields(&self, t: &Type, index: &Index, pending: &mut Vec<Type>, found: &mut Vec<usize>) {
@@ -524,8 +536,9 @@ impl Checker {
     }
 
     /// The definitions in `own` that nothing reaches, and those that users of the project can
-    /// reach. `removes` says whether the caller removes what is not reached, so that a table
-    /// that nothing follows keeps every field.
+    /// reach. `removes` says whether the caller removes what is not reached. Then a table that
+    /// nothing follows keeps every field. Only the entry modules are public then, because a copy
+    /// of the project is for the code that vendors it, and not for users who load any module.
     pub(super) fn unreached(&self, own: &[Rc<File>], removes: bool) -> (Vec<Rc<Reachable>>, Vec<Rc<Reachable>>) {
         let own: Vec<Rc<File>> = own.iter().filter(|file| file.tree().errors.is_empty()).cloned().collect();
         let (mut list, mut made) = (Vec::new(), HashSet::new());
@@ -534,7 +547,7 @@ impl Checker {
             made.extend(tables.into_iter().map(|binding| (file.id, binding)));
             list.extend(definitions.into_iter().map(Reachable::new));
         }
-        let index = Index::new(list, self.find_tables(&own, &made));
+        let index = Index::new(list, self.find_tables(&own, &made, removes));
 
         let (mut pending, mut is_blind) = (Vec::new(), false);
         let mut inside: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -563,9 +576,8 @@ impl Checker {
         let is_kept = |reachable: &Reachable| !is_provable(reachable) || reachable.is_called_by_name(&self.libraries);
         pending.extend((0..index.list.len()).filter(|i| is_kept(&index.list[*i])));
 
-        let entries = own.iter().filter(|file| self.is_entry(file));
-        let exports = entries.filter_map(|file| file.learned.exports.borrow().clone()).collect();
-        let exported = self.public(exports, &index);
+        let public: Vec<&Rc<File>> = own.iter().filter(|file| self.is_public(file, removes)).collect();
+        let exported = self.public(&public, &index);
         pending.extend(&exported);
 
         let mut used = vec![false; index.list.len()];

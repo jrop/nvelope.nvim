@@ -66,6 +66,16 @@ fn modules_may_not_load_each_other() {
 }
 
 #[test]
+fn modules_that_return_only_each_other_do_not_hang_the_check() {
+    let folder = project(&[
+        ("lua/me.lua", "return require 'me'\n"),
+        ("lua/one.lua", "return require 'two'\n"),
+        ("lua/two.lua", "return require 'one'\n"),
+    ]);
+    assert!(check(&folder.0).iter().all(|finding| finding.code == Code::RequireCycle));
+}
+
+#[test]
 fn a_function_may_require_the_module_that_loads_its_own() {
     let folder = project(&[
         ("lua/demo/a.lua", "local b = require 'demo.b'\nreturn { b = b }\n"),

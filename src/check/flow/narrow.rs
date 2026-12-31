@@ -1,10 +1,10 @@
 //! What a test says about the places that it reads.
 use super::calls::Argument;
 use crate::check::{Checker, Code};
-use crate::check::place::Place;
+use crate::check::place::{Place, Step};
 use crate::check::program::constant;
-use crate::check::state::{Branches, Change, Dead, Group, Told};
-use crate::check::types::{ClassDecl, Intrinsic, Kind as TypeKind, Type};
+use crate::check::state::{Branches, Change, Dead, Group, State, Told};
+use crate::check::types::{ClassDecl, Intrinsic, Kind as TypeKind, Pack, Type};
 use crate::literal::Key;
 use crate::parser::{Kind, NodeId, Op};
 use std::rc::Rc;
@@ -123,10 +123,8 @@ impl Checker {
             self.know(place, held);
         }
         if t.is_never() {
-            // No value is left, as after a branch for each tag of a union. The first pass does
-            // not know every type yet, so it goes on.
-            if (!self.is_quiet() || self.trial_here().is_some()) && !may_be_absent {
-                self.set_dead(Some(Dead::NoValue));
+            if !may_be_absent {
+                self.leave_no_value();
             }
             return;
         }
@@ -135,35 +133,50 @@ impl Checker {
         }
         let Kind::Index { left, .. } = file.tree().kind(node) else { return };
         let key = self.key_of(node);
+        let parent = self.look(*left);
         if matches!(key.literal(), Some(Key::Number(i)) if *i >= 1.0)
             && !self.has_nil(&t)
             && let Some(list) = self.place(*left)
-            && let TypeKind::Array(item) = &self.look(*left).kind
+            && let TypeKind::Array(item) = &parent.kind
         {
             self.know(self.last_place(list), item.clone());
         }
-        self.refine_parent(*left, |member| match self.member(member, &key) {
-            None => self.has_nil(&t) || member.is_any() || member.is_unknown(),
-            Some((field, is_indexed)) => self.overlap(&self.optional_if(field, is_indexed), &t),
-        });
+        self.refine_parent(*left, &parent, &key, &t);
     }
 
-    /// Keeps the alternatives of a union whose field can have the type that a test found, such
-    /// as the member whose `kind` is `'leaf'`.
-    fn refine_parent(&self, node: NodeId, keep: impl Fn(&Type) -> bool) {
-        let Some(place) = self.place(node) else { return };
-        let t = self.look(node);
-        if self.members(&t).len() < 2 {
+    /// Notes that no value is left, as after a branch for each tag of a union. The first pass
+    /// does not know every type yet, so it goes on.
+    fn leave_no_value(&self) {
+        if self.knows_types() {
+            self.set_dead(Some(Dead::NoValue));
+        }
+    }
+
+    fn knows_types(&self) -> bool {
+        !self.is_quiet() || self.trial_here().is_some()
+    }
+
+    /// Keeps the alternatives of the union `parent`, which `node` holds, whose field `key` can have
+    /// the type `t` that a test found. An example is the member whose `kind` is `'leaf'`.
+    fn refine_parent(&self, node: NodeId, parent: &Type, key: &Type, t: &Type) {
+        let members = self.members(parent);
+        let Some(place) = self.place(node).filter(|_| members.len() > 1) else { return };
+        let lacks_field = |t: &Type| !t.is_any() && !t.is_unknown() && self.member(t, key).is_none();
+        if members.iter().all(lacks_field) {
+            // The field is a mistake that is reported, so its value says nothing about the table.
             return;
         }
-        let kept = self.filter(&t, keep);
-        if kept != t {
+        let kept = self.filter(parent, |member| match self.member(member, key) {
+            None => self.has_nil(t) || member.is_any() || member.is_unknown(),
+            Some((field, is_indexed)) => self.overlap(&self.optional_if(field, is_indexed), t),
+        });
+        if kept != *parent {
             self.refine(place, node, kept, false);
         }
     }
 
     fn refine_group(&self, place: Place, group: &Rc<Group>, t: &Type) {
-        let slot = group.places.iter().rev().find(|(_, other)| *other == place).map_or(0, |(slot, _)| *slot);
+        let slot = group.slot_of(place).unwrap_or(0);
         let fits = |pack: &&_| self.overlap(&self.at(std::slice::from_ref(*pack), slot), t);
         let packs: Vec<_> = group.packs.iter().filter(fits).cloned().collect();
         if packs.is_empty() || packs.len() == group.packs.len() {
@@ -187,6 +200,13 @@ impl Checker {
             };
             self.know(*other, fact);
         }
+    }
+
+    /// Notes that a place holds one of `t`.
+    fn learn_about(&self, place: Place, t: &Type) {
+        // A later test may already say more.
+        let now = self.fact(place).map_or_else(|| t.clone(), |known| self.narrowed(&known, t));
+        self.know(place, now);
     }
 
     /// Whether `node` is a global, or a field in one, under any name. An example is
@@ -214,10 +234,31 @@ impl Checker {
     }
 
     /// `asks_presence` says whether the test asks if there is a value.
-    pub(super) fn narrow_place(&self, node: NodeId, asks_presence: bool, keep: impl FnOnce(&Type) -> Type) {
+    pub(super) fn narrow_place(&self, node: NodeId, asks_presence: bool, keep: impl Fn(&Type) -> Type) {
+        if self.place(node).is_some() {
+            self.narrow_held(node, &self.look(node), asks_presence, keep);
+        }
+    }
+
+    /// The same, for a place that holds `t`.
+    fn narrow_held(&self, node: NodeId, t: &Type, asks_presence: bool, keep: impl Fn(&Type) -> Type) {
         let Some(place) = self.place(node) else { return };
-        let t = self.look(node);
-        self.refine(place, node, keep(&t), asks_presence && self.may_be_absent(node, &t));
+        self.refine(place, node, keep(t), asks_presence && self.may_be_absent(node, t));
+        // The type `unknown` stays the same without its nil, so this is a fact of its own.
+        if self.is_global_place(place) && keep(&self.nil()).is_never() {
+            let presence = self.places.borrow_mut().presence(place);
+            self.know(presence, self.basic().yes.clone());
+        }
+    }
+
+    fn is_global_place(&self, place: Place) -> bool {
+        matches!(self.places.borrow().step(place), Some(Step::Global(_)))
+    }
+
+    /// Whether the code that ran shows that a global has a value.
+    pub(super) fn has_value(&self, global: Place) -> bool {
+        let presence = self.places.borrow_mut().presence(global);
+        self.fact(presence).is_some() || self.fact(global).is_some_and(|t| !self.may_be_nil(&t))
     }
 
     /// The intrinsic that `callee` holds, whatever the source calls it.
@@ -244,7 +285,119 @@ impl Checker {
         }
         let Some(place) = self.place(node) else { return node };
         let condition = self.meaning_in(&self.copy_state(), place);
-        condition.map_or(node, |condition| tree.strip(condition.node))
+        condition.map_or(node, |condition| self.meaning(condition.node))
+    }
+}
+
+/// One value of an expression, and what each place in `Alternatives` holds when it has that value.
+type Row = (Type, Vec<Type>);
+
+/// What the value of an expression can be, and the places that it tells about.
+struct Alternatives {
+    places: Vec<Place>,
+    rows: Vec<Row>,
+}
+
+/// Equal values
+impl Checker {
+    fn alternatives(&self, node: NodeId) -> Option<Alternatives> {
+        let file = self.current();
+        let node = file.tree().strip(node);
+        if let Some(arguments) = self.call_to(node, Intrinsic::Type) {
+            return self.kinds(node, *arguments.first()?);
+        }
+        let place = self.place(node)?;
+        let meaning = self.meaning(node);
+        let group = self.group_in(&self.copy_state(), place);
+        if group.is_none() && self.call_to(meaning, Intrinsic::Type).is_some() {
+            let Alternatives { mut places, mut rows } = self.alternatives(meaning)?;
+            places.push(place);
+            rows.iter_mut().for_each(|(value, held)| held.push(value.clone()));
+            return Some(Alternatives { places, rows });
+        }
+        let Some(group) = group else {
+            let rows = self.members(&self.look(node)).into_iter().map(|t| (t.clone(), vec![t])).collect();
+            return Some(Alternatives { places: vec![place], rows });
+        };
+        let slot = group.slot_of(place)?;
+        let row = |pack: &Pack| {
+            let at = |slot| self.at(std::slice::from_ref(pack), slot);
+            (at(slot), group.places.iter().map(|(slot, _)| at(*slot)).collect())
+        };
+        let places = group.places.iter().map(|(_, place)| *place).collect();
+        Some(Alternatives { places, rows: group.packs.iter().map(row).collect() })
+    }
+
+    /// The same for `type(argument)`, whose value is `node`.
+    fn kinds(&self, node: NodeId, argument: NodeId) -> Option<Alternatives> {
+        let place = self.place(argument)?;
+        let Alternatives { places, rows } = self.alternatives(argument)?;
+        let slot = places.iter().rposition(|other| *other == place)?;
+        let kinds = self.members(&self.look(node));
+        let split = |(value, held): &Row| -> Vec<Row> {
+            let of_kind = |kind: &Type| {
+                let mut held = held.clone();
+                held[slot] = self.by_kind(value, kind.string_literal()?, true);
+                // No type names the values of kind `cdata`, so nothing is learned about those.
+                (!held[slot].is_never() && !held[slot].is_any()).then(|| (kind.clone(), held))
+            };
+            kinds.iter().filter_map(of_kind).collect()
+        };
+        Some(Alternatives { places, rows: rows.iter().flat_map(split).collect() })
+    }
+
+    /// Lets a test of one of two equal values say something about the other one too.
+    fn link_equal(&self, left: NodeId, right: NodeId) {
+        /// More combinations than this say too little for the work that they take.
+        const MOST: usize = 32;
+        let (Some(a), Some(b)) = (self.alternatives(left), self.alternatives(right)) else { return };
+        if a.places.iter().any(|place| b.places.contains(place)) {
+            return;
+        }
+        let slot_of = |node, places: &[Place]| {
+            let place = self.place(node)?;
+            places.iter().rposition(|other| *other == place)
+        };
+        let (at_left, at_right) = (slot_of(left, &a.places), slot_of(right, &b.places));
+        let mut packs = Vec::new();
+        for (value, held) in &a.rows {
+            for (other, others) in b.rows.iter().filter(|(other, _)| self.overlap(value, other)) {
+                let both = self.narrowed(value, other);
+                let (mut held, mut others) = (held.clone(), others.clone());
+                at_left.into_iter().for_each(|slot| held[slot] = both.clone());
+                at_right.into_iter().for_each(|slot| others[slot] = both.clone());
+                held.append(&mut others);
+                packs.push(Pack::of(held));
+            }
+        }
+        if packs.is_empty() || packs.len() > MOST {
+            return;
+        }
+        let lacks_equal = |rows: &[Row], others: &[Row]| {
+            rows.iter().any(|(value, _)| !others.iter().any(|(other, _)| self.overlap(value, other)))
+        };
+        let is_smaller = lacks_equal(&a.rows, &b.rows) || lacks_equal(&b.rows, &a.rows);
+        let places: Vec<(usize, Place)> = a.places.iter().chain(&b.places).copied().enumerate().collect();
+        for (slot, place) in places.iter().filter(|_| is_smaller) {
+            self.learn_about(*place, &self.at(&packs, *slot));
+        }
+        self.link(places, &packs);
+    }
+
+    /// The values that two operands have together, when they vary together.
+    pub(super) fn pairs(&self, left: NodeId, right: NodeId) -> Option<Vec<(Type, Type)>> {
+        let (a, b) = (self.place(left)?, self.place(right)?);
+        let state = self.copy_state();
+        let (group, other) = (self.group_in(&state, a)?, self.group_in(&state, b)?);
+        if !Rc::ptr_eq(&group, &other) {
+            return None;
+        }
+        let (a, b) = (group.slot_of(a)?, group.slot_of(b)?);
+        let pair = |pack: &Pack| {
+            let pack = std::slice::from_ref(pack);
+            (self.at(pack, a), self.at(pack, b))
+        };
+        Some(group.packs.iter().map(pair).collect())
     }
 }
 
@@ -259,15 +412,8 @@ impl Checker {
         {
             self.narrow_place(typed, false, |t| self.by_kind(t, &name, yes));
             if meaning != left {
-                self.narrow_place(left, false, |t| self.by_equality(t, &self.text_literal(name), yes));
-            }
-            return;
-        }
-        if matches!(tree.kind(right), Kind::Nil { .. })
-            && let Some(list) = self.call_to(meaning, Intrinsic::Next).and_then(|arguments| arguments.first().copied())
-        {
-            if !yes {
-                self.has_items(list);
+                let name = self.text_literal(name);
+                self.narrow_place(left, false, |t| self.by_equality(t, &name, yes));
             }
             return;
         }
@@ -286,6 +432,7 @@ impl Checker {
             self.narrow_place(meta, false, |t| if yes { object.clone() } else { self.filter(t, is_other) });
             return;
         }
+        let was = self.look(left);
         self.narrow_place(left, other.is_nil(), |t| {
             let kept = self.by_equality(t, &other, yes);
             // Code that this source does not show may assign a field of an unannotated table,
@@ -300,6 +447,46 @@ impl Checker {
         if meaning != tree.strip(left) {
             self.narrow_place(meaning, other.is_nil(), |t| self.by_equality(t, &other, yes));
         }
+        let now = self.by_equality(&was, &other, yes);
+        // A test for nil can guard against an older Neovim, or a caller without types.
+        let is_ruled_out = now.is_never() && !was.is_nil() && !other.is_nil();
+        if is_ruled_out && self.place(left).or(self.place(right)).is_none() {
+            self.leave_no_value();
+        }
+        self.believe_value(left, &was, &now);
+    }
+
+    /// Believes what the value of `node`, which was one of `was`, says about other places now that
+    /// it is one of `now`.
+    pub(super) fn believe_value(&self, node: NodeId, was: &Type, now: &Type) {
+        let Some(yes) = self.new_truth(was, now) else { return };
+        let node = self.current().tree().strip(node);
+        match self.told_of(node) {
+            Some(told) => self.believe(&told[usize::from(!yes)]),
+            None => self.narrow(node, yes),
+        }
+    }
+
+    /// Whether a value is truthy, when `now` says it and `was` did not.
+    pub(super) fn new_truth(&self, was: &Type, now: &Type) -> Option<bool> {
+        let decides = |part: fn(&Checker, &Type) -> Type| part(self, now).is_never() && !part(self, was).is_never();
+        match (decides(Self::falsy), decides(Self::truthy)) {
+            (true, false) if !now.is_never() => Some(true),
+            (false, true) if !now.is_never() => Some(false),
+            _ => None,
+        }
+    }
+
+    /// What the value of `node`, which the code computed before, still says about other places.
+    fn told_of(&self, node: NodeId) -> Option<[Told; 2]> {
+        let state = self.copy_state();
+        if matches!(self.current().tree().kind(node), Kind::Name { .. }) {
+            return self.told_by(&state, self.place(node)?);
+        }
+        let frame = self.frame();
+        let known = frame.told.borrow();
+        let (then, told) = known.get(&node)?;
+        Some(told.each_ref().map(|told| self.still_told(&state, then, told)))
     }
 
     /// `vim.validate('name', value, 'string', is_optional)`, which raises an error for a value of
@@ -319,7 +506,7 @@ impl Checker {
         }
     }
 
-    fn may_be_nil(&self, t: &Type) -> bool {
+    pub(super) fn may_be_nil(&self, t: &Type) -> bool {
         self.has_nil(t) || t.is_any() || t.is_unknown()
     }
 
@@ -375,17 +562,29 @@ impl Checker {
         if yes { self.truthy(t) } else { self.falsy(t) }
     }
 
+    /// What holds from here on when the value that said this is truthy, and when it is not.
+    pub(super) fn branches_of(&self, told: &[Told; 2]) -> Branches {
+        let after = self.copy_state();
+        let [yes, no] = told.each_ref().map(|told| {
+            self.believe(told);
+            self.swap_state(after.clone())
+        });
+        Branches { yes, no }
+    }
+
     /// What holds after `node`, whose value the code just computed, when it is truthy and when
     /// it is not.
     pub(super) fn split(&self, node: NodeId) -> Branches {
         let node = self.current().tree().strip(node);
         let after = self.copy_state();
-        let told = matches!(self.current().tree().kind(node), Kind::Name { .. })
-            .then(|| self.told_by(&after, self.place(node)?))
-            .flatten();
+        let told = self.told_of(node);
+        let held = (self.place(node).is_some() && !self.is_dead()).then(|| self.look(node));
         let branch = |yes: bool| {
             self.swap_state(after.clone());
             if !self.is_dead() {
+                if let Some(held) = &held {
+                    self.narrow_held(node, held, true, |t| self.by_truth(t, yes));
+                }
                 self.narrow(node, yes);
             }
             if let Some(told) = &told {
@@ -398,18 +597,32 @@ impl Checker {
         branches
     }
 
+    /// What holds after a condition that has no conditions in it. Its type says whether it can be
+    /// true, and whether it can be false. A variable or a field can lack its value in spite of
+    /// its type, so `narrow` decides about those.
+    pub(super) fn split_leaf(&self, node: NodeId, t: &Type) -> Branches {
+        let branches = self.split(node);
+        let file = self.current();
+        let tree = file.tree();
+        let is_stored = matches!(tree.kind(tree.strip(node)), Kind::Name { .. } | Kind::Index { .. });
+        if is_stored || !self.knows_types() { branches } else { self.possible(t, branches) }
+    }
+
+    /// The branches that a value of the type `t` can lead to.
+    pub(super) fn possible(&self, t: &Type, branches: Branches) -> Branches {
+        let only = |part: Type, state: State| {
+            if part.is_never() && state.dead.is_none() { State::dead(Dead::NoValue) } else { state }
+        };
+        Branches { yes: only(self.truthy(t), branches.yes), no: only(self.falsy(t), branches.no) }
+    }
+
     pub(super) fn believe(&self, told: &Told) {
         if self.is_dead() {
             return;
         }
         for (place, t) in &told.facts {
             let state = self.copy_state();
-            // A later test may already say more.
-            let now = match self.fact_in(&state, *place) {
-                Some(known) => self.narrowed(&known, t),
-                None => t.clone(),
-            };
-            self.know(*place, now);
+            self.learn_about(*place, t);
             if let Some(group) = self.group_in(&state, *place) {
                 self.refine_group(*place, &group, t);
             }
@@ -419,31 +632,30 @@ impl Checker {
         }
     }
 
-    /// Records what holds when `node` is truthy, or when it is not.
+    /// Records what holds about the parts of `node` when it is truthy, or when it is not.
     fn narrow(&self, node: NodeId, yes: bool) {
         let file = self.current();
         let tree = file.tree();
         match tree.kind(node) {
-            Kind::Name { .. } => self.narrow_place(node, true, |t| self.by_truth(t, yes)),
             Kind::Boolean { .. } | Kind::Nil { .. } => {
                 if (tree.node_text(node) == b"true") != yes {
                     self.set_dead(Some(Dead::Stopped));
                 }
             }
-            Kind::Call { left, arguments, .. } => self.narrow_call(node, *left, &arguments.items, yes),
+            Kind::Call { left, arguments, .. } => self.narrow_call(*left, &arguments.items, yes),
             Kind::Binary { left, op: op @ (Op::Equal | Op::NotEqual), right, .. } => {
                 let is_equal = (*op == Op::Equal) == yes;
                 self.narrow_equal(*left, *right, is_equal);
                 self.narrow_equal(*right, *left, is_equal);
+                if is_equal {
+                    self.link_equal(*left, *right);
+                }
                 self.narrow_length(*op, *left, *right, yes);
             }
             Kind::Binary {
                 left, op: op @ (Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual), right, ..
             } => self.narrow_length(*op, *left, *right, yes),
             Kind::Index { op, right, .. } => {
-                if self.place(node).is_some() {
-                    self.narrow_place(node, true, |t| self.by_truth(t, yes));
-                }
                 // `map[key]` is nil for a nil key, so a value means that there is a key.
                 let is_computed = *op == Op::Bracket && constant(tree, *right).is_none();
                 if yes && is_computed && self.place(*right).is_some() {
@@ -454,11 +666,7 @@ impl Checker {
         }
     }
 
-    fn narrow_call(&self, node: NodeId, callee: NodeId, arguments: &[NodeId], yes: bool) {
-        let frame = self.frame();
-        if let Some(told) = frame.proofs.borrow().get(&node) {
-            self.believe(&told[usize::from(!yes)]);
-        }
+    fn narrow_call(&self, callee: NodeId, arguments: &[NodeId], yes: bool) {
         let has_items = match self.look(callee).intrinsic() {
             Some(Intrinsic::Next) => yes,
             Some(Intrinsic::IsEmpty) => !yes,

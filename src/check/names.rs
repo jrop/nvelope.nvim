@@ -56,6 +56,8 @@ pub struct Usage {
     pub closure_writes: HashSet<BindingId>,
     /// What each function and loop assigns.
     pub writes_in: HashMap<NodeId, Vec<BindingId>>,
+    /// The variables outside each function and loop, so every function of the file shares them.
+    pub shared: HashSet<BindingId>,
     /// The variables used other than by a call, or as its first argument.
     pub escapes: HashSet<BindingId>,
     /// The calls whose first argument is the variable.
@@ -123,6 +125,9 @@ impl Usage {
                 }
             } else if names.variable(binding).declaration == Some(node) {
                 declared_in.insert(binding, owner);
+                if open.is_empty() {
+                    out.shared.insert(binding);
+                }
             } else if let Some(call) = call_of.get(&node) {
                 out.given_to.entry(binding).or_default().push(*call);
             } else if !callees.contains(&node) {

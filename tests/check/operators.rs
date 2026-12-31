@@ -327,3 +327,193 @@ return { V, Caller, Maker }
 "#,
     );
 }
+
+#[test]
+fn the_right_side_of_an_or_runs_only_when_the_test_before_a_true_value_failed() {
+    expects(
+        r#"
+--- @param x string|integer
+--- @param make fun(): string
+--- @param find fun(): string?
+return function(x, make, find)
+  local is_text = type(x) == 'string'
+  return {
+    type(x) == 'string' and 1 or x + 1,
+    type(x) == 'string' and 'a' or x + 1,
+    type(x) == 'string' and {} or x + 1,
+    type(x) == 'string' and make() or x + 1,
+    type(x) == 'string' and x:upper() or x + 1,
+    type(x) == 'string' and #x or x + 1,
+    type(x) == 'string' and (function() end) or x + 1,
+    type(x) == 'string' and x .. 'a' or x + 1,
+    is_text and 1 or x + 1,
+    type(x) == 'string' and find() or x + 1, -- expect: operand-type-mismatch
+    type(x) == 'string' and tonumber(x) or x + 1, -- expect: operand-type-mismatch
+  }
+end
+"#,
+    );
+}
+
+#[test]
+fn a_test_with_a_true_value_says_as_much_as_the_test_alone() {
+    expects(
+        r#"
+--- @param x string|integer
+--- @param name? string
+return function(x, name)
+  if not (type(x) == 'string' and 1) then print(x + 1) end
+  if name == nil and 'a' then return end
+  print(name:upper())
+end
+"#,
+    );
+}
+
+#[test]
+fn a_value_of_a_type_parameter_can_be_false() {
+    expects(
+        r#"
+--- @generic T
+--- @param x string|integer
+--- @param get fun(): T
+--- @return T|integer
+return function(x, get)
+  return type(x) == 'string' and get() or x + 1 -- expect: operand-type-mismatch
+end
+"#,
+    );
+}
+
+#[test]
+fn a_condition_keeps_what_it_proves_however_its_parts_are_nested() {
+    expects(
+        r#"
+--- @param x string|integer
+--- @param c boolean
+--- @param make fun(): string
+return function(x, c, make)
+  local is = type(x) == 'string'
+  local kept = is and 1
+  local chosen = is ? 'a' : nil
+  if not kept then print(x + 1) end
+  if not chosen then print(x + 1) end
+  if is and c then print(x:upper()) elseif is then print(x:lower()) else print(x + 1) end
+  return {
+    is and (c and 1 or 2) or x + 1,
+    is and (c ? 1 : 2) or x + 1,
+    is and (c and make() or 'b') or x + 1,
+    (is ? 1 : nil) or x + 1,
+    (is ? true : false) ? 1 : x + 1,
+    (is ? c : false) ? x .. 'a' : 1,
+    (is ? c : false) or x + 1, -- expect: operand-type-mismatch
+    (is and 1) ? 1 : x + 1,
+    not (is and 1) and x + 1,
+    not not is ? 1 : x + 1,
+    not (not is and c) and 1 or x + 1,
+    not (is and c) and x + 1, -- expect: operand-type-mismatch
+    (is or c) and 1 or x + 1,
+    { y = is and 1 or x + 1 },
+  }
+end
+"#,
+    );
+}
+
+#[test]
+fn a_field_can_lack_the_value_that_its_type_promises() {
+    expects(
+        r#"
+--- @param x string|integer
+return function(x)
+  local is = type(x) == 'string'
+  return is and vim.api.nvim_echo or x + 1, is and vim.fn or x + 1 -- expect: operand-type-mismatch, operand-type-mismatch
+end
+"#,
+    );
+}
+
+#[test]
+fn an_operator_must_fit_each_alternative_of_its_operands() {
+    expects(
+        r#"
+--- @class demo.Vec
+--- @field x number
+--- @operator unm: demo.Vec
+--- @operator add(unknown): demo.Vec
+--- @operator concat(unknown): demo.Vec
+--- @operator lt(demo.Vec): boolean
+
+--- @param vec demo.Vec
+--- @param or_flag demo.Vec|boolean
+--- @param or_number demo.Vec|number
+--- @param or_nil demo.Vec?
+--- @param flag boolean
+return function(vec, or_flag, or_number, or_nil, flag)
+  print((vec + 1).x, (1 + vec).x, (flag + vec).x, (-vec).x, (vec .. flag).x, ('a' .. vec).x, ('a' .. 'b' .. vec).x)
+  print(vec < vec, vec > vec)
+  print(or_flag + 1) -- expect: operand-type-mismatch
+  print(1 + or_flag) -- expect: operand-type-mismatch
+  print(-or_flag) -- expect: operand-type-mismatch
+  print(or_flag .. 'x') -- expect: operand-type-mismatch
+  print(or_flag < vec) -- expect: operand-type-mismatch, operand-type-mismatch
+  print(vec < or_flag) -- expect: operand-type-mismatch, operand-type-mismatch
+  print(vec < 1) -- expect: operand-type-mismatch
+  print(or_flag + vec, vec + or_flag, or_flag .. vec, or_number + 1, -or_number)
+  print((or_number + 1).x) -- expect: undefined-field
+  print(or_nil and or_nil + 1, or_nil and -or_nil)
+end
+"#,
+    );
+}
+
+#[test]
+fn an_operator_reports_nil_also_when_a_class_defines_it() {
+    expects(
+        r#"
+--- @class demo.Vec
+--- @field x number
+--- @operator unm: demo.Vec
+--- @operator add(unknown): demo.Vec
+--- @operator concat(unknown): demo.Vec
+--- @operator lt(demo.Vec): boolean
+
+--- @type fun(): demo.Vec?
+local find = function() end
+print(find() + 1) -- expect: need-check-nil
+print(1 + find()) -- expect: need-check-nil
+print(-find()) -- expect: need-check-nil
+print(find() .. 'x') -- expect: need-check-nil
+print(find() < find()) -- expect: need-check-nil, need-check-nil
+"#,
+    );
+}
+
+#[test]
+fn a_test_for_nil_can_have_any_form() {
+    expects(
+        r#"
+--- @param a string
+--- @param b string
+--- @param c boolean
+--- @param pick boolean
+return function(a, b, c, pick)
+  print(not a or c)
+  print(not a or not b or c)
+  print((not a or not b) or c)
+  print(c or not a or c)
+  print((pick and not a) or c)
+  print((pick ? not a : not b) or c)
+  local lacks = not a
+  print(lacks or c)
+  local lacks_one = not a or not b
+  print(lacks_one or c)
+  local never = pick and nil
+  print(never or c) -- expect: never-true
+  print(a == nil or c)
+  local is_nil = a == nil
+  print(is_nil or c)
+end
+"#,
+    );
+}

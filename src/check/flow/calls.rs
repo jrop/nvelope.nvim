@@ -1,4 +1,5 @@
 //! Calls: which signature fits, what a call gives, and what it may change.
+use super::expressions::Spread;
 use super::{Call, Coroutine, Fit, Summary};
 use crate::check::{Checker, Code};
 use crate::check::lua_format::{self, Conversion};
@@ -204,7 +205,12 @@ impl Checker {
             let (state, places) = (frame.state.borrow(), self.places.borrow());
             let forgets_all = |change: &&Change| matches!(change, Change::Did(effects) if effects.unknown);
             let mut known = state.changes().take_while(|change| !forgets_all(change));
-            known.any(|change| matches!(change, Change::Holds(place, _) if places.step(*place).is_some()))
+            let is_field = |place: &Place| places.step(*place).is_some();
+            known.any(|change| match change {
+                Change::Holds(place, _) => is_field(place),
+                Change::Means(_, condition) => condition.uses.iter().any(is_field),
+                _ => false,
+            })
         };
         let is_open = |t: &Type| self.members(t).iter().any(|member| member.open_shape().is_some());
         let open = arguments.iter().zip(&types).filter(|(_, t)| is_open(t));
@@ -328,16 +334,12 @@ impl Checker {
                 continue;
             }
             if i + 1 < list.len() {
-                out.list.push(Argument { node, ty: Some(self.expr(node, None)) });
+                out.list.push(Argument { node, ty: Some(self.operand_value(node, None)) });
                 continue;
             }
-            let packs = self.multi(node, None);
-            let least = packs.iter().map(|pack| pack.items.len()).min().unwrap_or(0);
-            let most = packs.iter().map(|pack| pack.items.len()).max().unwrap_or(0).max(1);
-            out.rest = packs.iter().rev().find_map(|pack| pack.rest.clone());
-            if !(packs.len() == 1 && least == 0 && out.rest.is_some()) {
-                out.list.extend((0..most).map(|j| Argument { node, ty: Some(self.at(&packs, j)) }));
-            }
+            let Spread { items, least, rest } = self.spread(&self.multi(node, None));
+            out.list.extend(items.into_iter().map(|t| Argument { node, ty: Some(t) }));
+            out.rest = rest;
             if out.rest.is_some() || matches!(tree.kind(node), Kind::Vararg { .. }) {
                 out.certain = i + least;
             }
@@ -509,7 +511,7 @@ impl Checker {
 
     /// Checks the arguments of a call against a signature. Gives what the call returns, and what
     /// its type parameters stand for.
-    fn apply(
+    pub(super) fn apply(
         &self,
         node: NodeId,
         callee: &Type,
@@ -698,6 +700,23 @@ impl Checker {
 
 /// Calls
 impl Checker {
+    /// The function that runs when code calls `t`, or None when nothing says which. It reports a
+    /// value that Lua cannot call. `what` is what the code does with the value.
+    pub(super) fn called(&self, node: NodeId, t: &Type, what: &str) -> Option<Type> {
+        let defines_call = |class: &Rc<ClassDecl>| {
+            !self.has_table(class)
+                || self.class_called(class).is_some()
+                || self.finds(t, &Key::String("__call".into()))
+        };
+        let function = self.call_of(t).filter(|_| t.class().is_none_or(defines_call));
+        let may_be_called =
+            matches!(t.kind, TypeKind::Any | TypeKind::Function | TypeKind::Never | TypeKind::Table);
+        if function.is_none() && !may_be_called {
+            self.report(node, Code::CallNonCallable, || format!("cannot {what} a value of type `{}`", self.show(t)));
+        }
+        function
+    }
+
     pub(super) fn call(&self, node: NodeId, want: Option<&Type>) -> Vec<Pack> {
         let mut skipped = None;
         let mut results = self.call_step(node, want, &mut skipped);
@@ -808,21 +827,7 @@ impl Checker {
         let options = self.members(callee);
         let mut results: Vec<Pack> = Vec::new();
         for option in &options {
-            let defines_call = |class: &Rc<ClassDecl>| {
-                !self.has_table(class)
-                    || self.class_called(class).is_some()
-                    || self.finds(option, &Key::String("__call".into()))
-            };
-            let Some(base) = self.call_of(option).filter(|_| option.class().is_none_or(defines_call)) else {
-                let may_be_called = matches!(
-                    option.kind,
-                    TypeKind::Any | TypeKind::Function | TypeKind::Never | TypeKind::Table
-                );
-                if !may_be_called {
-                    self.report(site.callee, Code::CallNonCallable, || {
-                        format!("cannot call a value of type `{}`", self.show(option))
-                    });
-                }
+            let Some(base) = self.called(site.callee, option, "call") else {
                 for argument in arguments.list.iter_mut().filter(|argument| argument.ty.is_none()) {
                     argument.ty = Some(self.expr(argument.node, Some(&self.any())));
                 }
@@ -832,6 +837,8 @@ impl Checker {
             };
             let chosen = self.choose(&base, &arguments);
             if chosen != base {
+                let stated = self.at(&self.returns(&base), 0);
+                self.current().learned.stated.borrow_mut().insert(site.node, stated);
                 let (is_library, behavior) = {
                     let base = base.function().expect("only a function is called");
                     (base.is_library, base.behavior.clone())
@@ -870,7 +877,7 @@ impl Checker {
                 None => results.extend(found.iter().cloned()),
             }
             let is_known = options.len() == 1 && site.is_only;
-            let proven = if is_known { self.proves(&chosen, &solved, &given) } else { None };
+            let proven = if is_known { self.proves(site.callee, &chosen, &solved, &given) } else { None };
             let before = self.copy_state();
             // An overload says only the types. The definition's body says the rest.
             let ran = if base.body().is_some() { &base } else { &chosen };

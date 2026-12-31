@@ -3,7 +3,7 @@ use super::calls::is_function;
 use crate::check::{Checker, Code};
 use crate::check::place::Place;
 use crate::check::program::constant;
-use crate::check::state::{Branches, Dead, State};
+use crate::check::state::{Branches, Dead, State, Values};
 use crate::check::types::{Pack, Type, key_text};
 use crate::literal::Key;
 use crate::parser::{BindingId, Edit, Kind, NodeId, Op, Tree};
@@ -33,6 +33,15 @@ fn fold(op: Op, a: f64, b: f64) -> Option<f64> {
         _ => return None,
     };
     value.is_finite().then_some(value)
+}
+
+/// The values of an expression that ends a list. A call can give several.
+pub(super) struct Spread {
+    pub items: Vec<Type>,
+    /// How many of the items each alternative gives.
+    pub least: usize,
+    /// The type of any further values.
+    pub rest: Option<Type>,
 }
 
 /// Casts and values
@@ -87,7 +96,17 @@ impl Checker {
     /// The type of a condition, and what holds after each of its results.
     pub(super) fn test(&self, node: NodeId, want: Option<&Type>) -> (Type, Branches) {
         let (t, branches) = self.run(node, want, true);
-        (t, branches.unwrap_or_else(|| self.split(node)))
+        let branches = branches.unwrap_or_else(|| self.split_leaf(node, &t));
+        (t, branches)
+    }
+
+    /// Runs an operand of a condition, or of another expression when not `is_test`.
+    fn part(&self, node: NodeId, want: Option<&Type>, is_test: bool) -> (Type, Option<Branches>) {
+        if !is_test {
+            return (self.expr(node, want), None);
+        }
+        let (t, branches) = self.test(node, want);
+        (t, Some(branches))
     }
 
     /// Runs an expression, which leaves the state as it is after it. When `is_test`, it can also
@@ -160,18 +179,18 @@ impl Checker {
             Kind::Vararg { .. } if cast.is_none() => {
                 self.frame().rest.clone()
             }
-            _ => vec![Pack::of(vec![self.expr(node, want)])],
+            _ => vec![Pack::of(vec![self.operand_value(node, want)])],
         }
     }
 
     /// Every value that a list of expressions gives to a `return` or a call. `want` says what
     /// each position wants.
-    pub(super) fn values(&self, nodes: &[NodeId], want: impl Fn(usize) -> Option<Type>) -> Vec<Pack> {
+    pub(super) fn values(&self, nodes: &[NodeId], want: impl Fn(usize) -> Option<Type>) -> Values {
         self.list(nodes, want, Self::multi)
     }
 
     /// Every value that a list of expressions gives to an assignment or a `for`.
-    pub(super) fn assigned_values(&self, nodes: &[NodeId], want: impl Fn(usize) -> Option<Type>) -> Vec<Pack> {
+    pub(super) fn assigned_values(&self, nodes: &[NodeId], want: impl Fn(usize) -> Option<Type>) -> Values {
         self.list(nodes, want, Self::all_values)
     }
 
@@ -180,15 +199,52 @@ impl Checker {
         nodes: &[NodeId],
         want: impl Fn(usize) -> Option<Type>,
         read_last: impl Fn(&Self, NodeId, Option<&Type>) -> Vec<Pack>,
-    ) -> Vec<Pack> {
-        let Some((last, others)) = nodes.split_last() else { return vec![Pack::default()] };
-        let first: Vec<Type> =
-            others.iter().enumerate().map(|(i, node)| self.expr(*node, want(i).as_ref())).collect();
-        let mut packs = read_last(self, *last, want(others.len()).as_ref());
+    ) -> Values {
+        let mut told = Vec::new();
+        let mut note = |before: State, branches: Branches| {
+            told.push((self.copy_state(), self.tell(&before, branches)));
+        };
+        let Some((last, others)) = nodes.split_last() else { return Values { packs: vec![Pack::default()], told } };
+        let mut first = Vec::new();
+        for (i, node) in others.iter().enumerate() {
+            let before = self.copy_state();
+            let (t, branches) = self.test(*node, want(i).as_ref());
+            note(before, branches);
+            first.push(t);
+        }
+        let before = self.copy_state();
+        let (mut packs, branches) = self.test_all(*last, want(others.len()).as_ref(), read_last);
+        note(before, branches);
         for pack in &mut packs {
             pack.items.splice(0..0, first.iter().cloned());
         }
-        packs
+        Values { packs, told }
+    }
+
+    /// The values that an expression gives where it ends a list of arguments or of items.
+    pub(super) fn spread(&self, packs: &[Pack]) -> Spread {
+        let least = packs.iter().map(|pack| pack.items.len()).min().unwrap_or(0);
+        let most = packs.iter().map(|pack| pack.items.len()).max().unwrap_or(0).max(1);
+        let rest = packs.iter().rev().find_map(|pack| pack.rest.clone());
+        let is_only_rest = packs.len() == 1 && least == 0 && rest.is_some();
+        let items = if is_only_rest { Vec::new() } else { (0..most).map(|i| self.at(packs, i)).collect() };
+        Spread { items, least, rest }
+    }
+
+    /// Every value of an expression, and what holds when the first one is true, and when not.
+    pub(super) fn test_all(
+        &self,
+        node: NodeId,
+        want: Option<&Type>,
+        read: impl Fn(&Self, NodeId, Option<&Type>) -> Vec<Pack>,
+    ) -> (Vec<Pack>, Branches) {
+        if !matches!(self.current().tree().kind(node), Kind::Call { .. } | Kind::Vararg { .. }) {
+            let (t, branches) = self.test(node, want);
+            return (vec![Pack::of(vec![t])], branches);
+        }
+        let packs = read(self, node, want);
+        let branches = self.split_leaf(node, &self.at(&packs, 0));
+        (packs, branches)
     }
 
     fn evaluate(&self, node: NodeId, want: Option<&Type>, is_test: bool) -> (Type, Option<Branches>) {
@@ -197,13 +253,8 @@ impl Checker {
         let t = match tree.kind(node) {
             Kind::Paren { expression, .. } => return self.run(*expression, want, is_test),
             Kind::Unary { op: Op::Not, right, .. } => {
-                let (value, branches) = if is_test {
-                    let (value, Branches { yes, no }) = self.test(*right, None);
-                    (value, Some(Branches { yes: no, no: yes }))
-                } else {
-                    (self.expr(*right, None), None)
-                };
-                return (self.negated(&value), branches);
+                let (value, branches) = self.part(*right, None, is_test);
+                return (self.negated(&value), branches.map(|Branches { yes, no }| Branches { yes: no, no: yes }));
             }
             Kind::Binary { left, op, right, .. } if matches!(op, Op::And | Op::Or | Op::Coalesce) => {
                 return self.logical(*op, *left, *right, want, is_test);
@@ -215,17 +266,22 @@ impl Checker {
             Kind::Vararg { .. } => self.at(&self.frame().rest, 0),
             Kind::Name { .. } => {
                 self.check_has_value(node);
+                self.note_presence(node);
                 self.variable(node)
             }
             Kind::Conditional { condition, consequent, alternate, .. } => {
                 let (_, branches) = self.test(*condition, None);
                 self.swap_state(branches.yes);
-                let yes = self.expr(*consequent, want);
+                let (yes, if_yes) = self.part(*consequent, want, is_test);
                 let after = self.swap_state(branches.no);
-                let no = self.expr(*alternate, want);
+                let (no, if_no) = self.part(*alternate, want, is_test);
                 let state = self.copy_state();
                 self.swap_state(self.join(after, state));
-                self.either(&yes, &no)
+                let branches = if_yes.zip(if_no).map(|(a, b)| Branches {
+                    yes: self.join(a.yes, b.yes),
+                    no: self.join(a.no, b.no),
+                });
+                return (self.either(&yes, &no), branches);
             }
             Kind::Call { .. } => self.at(&self.call(node, want), 0),
             Kind::Unary { op, right, .. } => self.unary(*op, *right),
@@ -286,6 +342,17 @@ impl Checker {
         }
     }
 
+    /// Notes a global that has a value when the code reads it, as a test before it shows.
+    fn note_presence(&self, node: NodeId) {
+        if self.is_quiet() || self.binding(node).is_some() {
+            return;
+        }
+        if self.place(node).is_some_and(|place| self.has_value(place)) {
+            let file = self.current();
+            file.learned.present.borrow_mut().insert(file.tree().span(node).start);
+        }
+    }
+
     fn variable(&self, node: NodeId) -> Type {
         let file = self.current();
         if let Some(binding) = self.binding(node) {
@@ -294,18 +361,9 @@ impl Checker {
         }
         let text = file.tree().node_text(node);
         let name = Key::String(text.to_vec());
-        let known = self.fact(self.global_place(&name)).or_else(|| self.global(&String::from_utf8_lossy(text)));
+        let place = self.global_place(&name);
+        let known = self.fact(place).or_else(|| self.global(&String::from_utf8_lossy(text)));
         known.or_else(|| self.added_field(&self.namespace("_G"), &name)).unwrap_or_else(|| self.any())
-    }
-}
-
-/// Whether a condition has a `not`, as in `if not name or name == ''`. When the type of `name`
-/// has no nil, this still guards against a caller without types.
-fn tests_for_nil(tree: &Tree, node: NodeId) -> bool {
-    match tree.kind(tree.strip(node)) {
-        Kind::Unary { op: Op::Not, .. } => true,
-        Kind::Binary { left, op: Op::And, right, .. } => tests_for_nil(tree, *left) || tests_for_nil(tree, *right),
-        _ => false,
     }
 }
 
@@ -585,16 +643,48 @@ impl Checker {
 
 /// Operators
 impl Checker {
-    /// What an operator gives for a class that defines it.
-    fn overloaded(&self, t: &Type, operator: &str) -> Option<Type> {
-        self.members(t).iter().find_map(|member| {
-            let class = member.class()?;
-            if let Some(result) = self.class_operator(class, operator) {
-                return Some(self.subst(&result, &self.class_map(member)));
-            }
-            let method = self.class_field(class, &Key::String(format!("__{operator}").into()))?;
-            method.ty.is_fn().then(|| self.at(&self.returns(&method.ty), 0))
-        })
+    /// What an operator gives for each alternative whose class defines it, and the other
+    /// alternatives.
+    fn overloaded(&self, t: &Type, operator: Option<&str>) -> (Vec<Type>, Type) {
+        let mut results = Vec::new();
+        let others = self.filter(t, |member| {
+            let result = operator.and_then(|operator| self.overload_of(member, operator));
+            let is_plain = result.is_none();
+            results.extend(result);
+            is_plain
+        });
+        (results, others)
+    }
+
+    fn overload_of(&self, member: &Type, operator: &str) -> Option<Type> {
+        let class = member.class()?;
+        if let Some(result) = self.class_operator(class, operator) {
+            return Some(self.subst(&result, &self.class_map(member)));
+        }
+        let method = self.class_field(class, &Key::String(format!("__{operator}").into()))?;
+        method.ty.is_fn().then(|| self.at(&self.returns(&method.ty), 0))
+    }
+
+    /// What an operator gives for two operands. The class of either one can define it, and each
+    /// other pair of alternatives must fit `wanted`, for which `plain` gives the result.
+    fn operate(
+        &self,
+        operator: Option<&str>,
+        (left, a): (NodeId, &Type),
+        (right, b): (NodeId, &Type),
+        (wanted, what): (&Type, &str),
+        plain: impl FnOnce(&Type, &Type) -> Type,
+    ) -> Type {
+        let (a, b) = (self.need(left, a, what), self.need(right, b, what));
+        let (mut results, a) = self.overloaded(&a, operator);
+        let (by_right, b) = self.overloaded(&b, operator);
+        if !a.is_never() {
+            results.extend(by_right);
+        }
+        if results.is_empty() || !a.is_never() && !b.is_never() {
+            results.push(plain(&self.operand(left, &a, wanted, what), &self.operand(right, &b, wanted, what)));
+        }
+        self.union(results)
     }
 
     pub(super) fn operand(&self, node: NodeId, t: &Type, wanted: &Type, what: &str) -> Type {
@@ -611,12 +701,11 @@ impl Checker {
         self.any()
     }
 
+    /// What `not` gives. A value can be nil although its type has no nil, because a caller
+    /// without types can pass it, so this is never `false` for certain.
     fn negated(&self, value: &Type) -> Type {
         let basic = self.basic();
-        if self.truthy(value).is_never() {
-            return basic.yes.clone();
-        }
-        if self.falsy(value).is_never() { basic.no.clone() } else { basic.boolean.clone() }
+        if self.truthy(value).is_never() { basic.yes.clone() } else { basic.boolean.clone() }
     }
 
     fn unary(&self, op: Op, right: NodeId) -> Type {
@@ -635,16 +724,33 @@ impl Checker {
             }
             return self.integer();
         }
-        if let Some(custom) = self.overloaded(&value, "unm") {
-            return custom;
+        let (mut results, value) = self.overloaded(&self.need(right, &value, "negate"), Some("unm"));
+        if results.is_empty() || !value.is_never() {
+            let value = self.operand(right, &value, &basic.number, "negate");
+            results.push(match value.literal() {
+                Some(Key::Number(number)) if op == Op::Subtract => self.literal(Key::Number(-number)),
+                _ if value.is_any() => value,
+                _ if self.is_sub(&value, &basic.integer) => self.integer(),
+                _ => basic.number.clone(),
+            });
         }
-        let value = self.operand(right, &value, &basic.number, "negate");
-        match value.literal() {
-            Some(Key::Number(number)) if op == Op::Subtract => self.literal(Key::Number(-number)),
-            _ if value.is_any() => value,
-            _ if self.is_sub(&value, &basic.integer) => self.integer(),
-            _ => basic.number.clone(),
+        self.union(results)
+    }
+
+    /// Runs an operand of a comparison or an argument. The comparison or the call can find out
+    /// whether its value is truthy, so this keeps what each answer says about other places.
+    pub(super) fn operand_value(&self, node: NodeId, want: Option<&Type>) -> Type {
+        let before = self.copy_state();
+        let (t, branches) = self.run(node, want, true);
+        // A test narrows a place itself.
+        if self.place(node).is_some() || self.truthy(&t).is_never() || self.falsy(&t).is_never() {
+            return t;
         }
+        let branches = branches.unwrap_or_else(|| self.split_leaf(node, &t));
+        let told = self.tell(&before, branches);
+        let node = self.current().tree().strip(node);
+        self.frame().told.borrow_mut().insert(node, (self.copy_state(), told));
+        t
     }
 
     pub(super) fn binary(&self, op: Op, left: NodeId, right: NodeId, want: Option<&Type>) -> Type {
@@ -652,9 +758,10 @@ impl Checker {
         match op {
             Op::And | Op::Or | Op::Coalesce => self.logical(op, left, right, want, false).0,
             Op::Equal | Op::NotEqual => {
-                let (a, b) = (self.expr(left, None), self.expr(right, None));
+                let (a, b) = (self.operand_value(left, None), self.operand_value(right, None));
                 // A test for nil can guard against an older Neovim, or a caller without types.
-                if !a.is_nil() && !b.is_nil() && !self.overlap(&a, &b) {
+                let is_possible = self.overlap(&a, &b) || self.is_stated(left, &b) || self.is_stated(right, &a);
+                if !a.is_nil() && !b.is_nil() && !is_possible {
                     self.report(left, Code::NeverEqual, || {
                         format!("`{}` and `{}` are never equal", self.show(&a), self.show(&b))
                     });
@@ -662,15 +769,17 @@ impl Checker {
                 basic.boolean.clone()
             }
             Op::Concat => {
-                self.concatenate(left, &self.expr(left, None));
                 let file = self.current();
-                let mut last = right;
+                let (mut parts, mut last) = (vec![left], right);
                 while let Kind::Binary { left, op: Op::Concat, right, .. } = file.tree().kind(last) {
-                    self.concatenate(*left, &self.expr(*left, None));
+                    parts.push(*left);
                     last = *right;
                 }
-                self.concatenate(last, &self.expr(last, None));
-                basic.string.clone()
+                parts.push(last);
+                let read = |part: &NodeId| self.need(*part, &self.expr(*part, None), "concatenate");
+                let types: Vec<Type> = parts.iter().map(read).collect();
+                let each = parts.into_iter().zip(types).rev();
+                each.reduce(|(right, b), (left, a)| (left, self.concatenate(left, &a, right, &b))).expect("two parts").1
             }
             Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual => {
                 let (a, b) = (self.expr(left, None), self.expr(right, None));
@@ -681,49 +790,66 @@ impl Checker {
         }
     }
 
+    /// What the function in the call `node` returns for other arguments, when these choose an
+    /// overload.
+    pub(super) fn stated(&self, node: NodeId) -> Option<Type> {
+        self.current().learned.stated.borrow().get(&node).cloned()
+    }
+
+    /// Whether the function that gives the value of `node` names `t` as one of its results. Then
+    /// a comparison with `t` is a question to the function, although the arguments answer it.
+    fn is_stated(&self, node: NodeId, t: &Type) -> bool {
+        self.stated(self.meaning(node)).is_some_and(|stated| self.members(&stated).contains(t))
+    }
+
     /// What `target += value` gives. It runs only where nothing skips the target.
     pub(super) fn compound(&self, op: Op, target: NodeId, value: NodeId) -> Type {
         let old = self.step(target, &mut None);
         if op != Op::Concat {
             return self.arithmetic(op, target, &old, value);
         }
-        self.concatenate(target, &old);
-        self.concatenate(value, &self.expr(value, None));
-        self.basic().string.clone()
+        let old = self.need(target, &old, "concatenate");
+        self.concatenate(target, &old, value, &self.expr(value, None))
     }
 
-    /// Lua only orders two numbers, or two strings.
+    /// Lua only orders two numbers, two strings, or two objects whose class defines the order.
     pub(super) fn check_order(&self, left: NodeId, right: NodeId, a: &Type, b: &Type) {
-        if ["lt", "le"].iter().any(|operator| self.overloaded(a, operator).is_some()) {
+        let basic = self.basic();
+        let (a, b) = (self.need(left, a, "compare"), self.need(right, b, "compare"));
+        let is_defined = |t: &Type| ["lt", "le"].iter().any(|operator| self.overloaded(t, Some(operator)).1.is_never());
+        if is_defined(&a) && is_defined(&b) {
             return;
         }
-        let basic = self.basic();
-        let a = self.operand(left, a, &basic.text, "compare");
-        let b = self.operand(right, b, &basic.text, "compare");
-        let both_are = |kind: &Type| self.is_sub(&a, kind) && self.is_sub(&b, kind);
-        if !both_are(&basic.number) && !both_are(&basic.string) && !(a.is_var() && a == b) {
+        let a = self.operand(left, &a, &basic.text, "compare");
+        let b = self.operand(right, &b, &basic.text, "compare");
+        let fits = |(a, b): &(Type, Type)| {
+            let both_are = |kind: &Type| self.is_sub(a, kind) && self.is_sub(b, kind);
+            both_are(&basic.number) || both_are(&basic.string) || a.is_var() && a == b
+        };
+        let is_ordered = fits(&(a.clone(), b.clone()));
+        if !is_ordered && !self.pairs(left, right).is_some_and(|pairs| pairs.iter().all(fits)) {
             self.report(right, Code::OperandTypeMismatch, || {
                 format!("cannot compare `{}` with `{}`", self.show(&a), self.show(&b))
             });
         }
     }
 
-    fn concatenate(&self, part: NodeId, t: &Type) {
-        if self.overloaded(t, "concat").is_none() {
-            self.operand(part, t, &self.basic().text, "concatenate");
-        }
+    fn concatenate(&self, left: NodeId, a: &Type, right: NodeId, b: &Type) -> Type {
+        let basic = self.basic();
+        self.operate(Some("concat"), (left, a), (right, b), (&basic.text, "concatenate"), |_, _| basic.string.clone())
     }
 
     fn arithmetic(&self, op: Op, left: NodeId, a: &Type, right: NodeId) -> Type {
         let basic = self.basic();
         let b = self.expr(right, None);
-        let name = arithmetic_name(op);
-        if let Some(custom) = name.and_then(|name| self.overloaded(a, name).or_else(|| self.overloaded(&b, name))) {
-            return custom;
-        }
-        let a = self.operand(left, a, &basic.number, "do arithmetic on");
-        let b = self.operand(right, &b, &basic.number, "do arithmetic on");
-        if name.is_none() {
+        let wanted = (&basic.number, "do arithmetic on");
+        self.operate(arithmetic_name(op), (left, a), (right, &b), wanted, |a, b| self.calculate(op, a, b))
+    }
+
+    /// What an arithmetic operator gives for two numbers.
+    fn calculate(&self, op: Op, a: &Type, b: &Type) -> Type {
+        let basic = self.basic();
+        if arithmetic_name(op).is_none() {
             return self.integer();
         }
         if a.is_any() || b.is_any() {
@@ -734,7 +860,7 @@ impl Checker {
         {
             return self.literal(Key::Number(value));
         }
-        let is_whole = self.is_sub(&a, &basic.integer) && self.is_sub(&b, &basic.integer);
+        let is_whole = self.is_sub(a, &basic.integer) && self.is_sub(b, &basic.integer);
         if is_whole && !matches!(op, Op::Divide | Op::Power) { self.integer() } else { basic.number.clone() }
     }
 
@@ -748,24 +874,15 @@ impl Checker {
     ) -> (Type, Option<Branches>) {
         let file = self.current();
         let tree = file.tree();
+        let (first, branches) = self.test(left, want.filter(|_| op != Op::And));
         // `decided` holds when the first operand is the result, and `goes_on` when the second is.
-        let (first, decided, goes_on) = match op {
-            Op::Coalesce => {
-                let first = self.expr(left, want);
-                let decided = self.copy_state();
-                self.narrow_place(left, false, |_| self.nil());
-                (first, decided, self.copy_state())
-            }
-            Op::And => {
-                let (first, branches) = self.test(left, None);
-                (first, branches.no, branches.yes)
-            }
-            _ => {
-                let (first, branches) = self.test(left, want);
-                (first, branches.yes, branches.no)
-            }
+        let never = || State::dead(Dead::Stopped);
+        let (decided, goes_on) = match op {
+            Op::Coalesce => self.split_nil(left, &first, branches),
+            Op::And => (Branches { yes: never(), no: branches.no }, branches.yes),
+            _ => (Branches { yes: branches.yes, no: never() }, branches.no),
         };
-        if op == Op::Or && !first.is_never() && self.truthy(&first).is_never() && !tests_for_nil(tree, left) {
+        if op == Op::Or && !first.is_never() && self.truthy(&first).is_never() {
             self.report(left, Code::NeverTrue, || {
                 format!("this is always `{}`, so the `or` always gives its right side", self.show(&first))
             });
@@ -779,24 +896,17 @@ impl Checker {
             let is_empty = matches!(tree.kind(tree.strip(right)), Kind::Table { fields, .. } if fields.items.is_empty());
             wanted = (!others.is_never() && (!is_empty || self.fits_empty(&others))).then_some(others);
         }
-        let (second, branches) = if is_test && op != Op::Coalesce {
-            let (second, branches) = self.test(right, wanted.as_ref());
-            (second, Some(branches))
-        } else {
-            (self.expr(right, wanted.as_ref()), None)
-        };
+        let (second, branches) = self.part(right, wanted.as_ref(), is_test);
         // An operand that never returns, as in `x or error()`, leaves only the paths where the
         // first operand decided.
         let is_reached = !is_skipped && !second.is_never();
-        let after = if is_reached { self.copy_state() } else { State::dead(Dead::Stopped) };
-        self.swap_state(self.join(decided.clone(), after.clone()));
-        let branches = branches.map(|Branches { yes, no }| {
-            let (yes, no) = if is_reached { (yes, no) } else { (after.clone(), after) };
-            if op == Op::And {
-                Branches { yes, no: self.join(decided, no) }
-            } else {
-                Branches { yes: self.join(decided, yes), no }
-            }
+        let after = if is_reached { self.copy_state() } else { never() };
+        self.swap_state(self.join(self.join(decided.yes.clone(), decided.no.clone()), after));
+        // A value that is never nil has no use for the other side of `??`.
+        let is_used = is_reached && (op != Op::Coalesce || self.may_be_nil(&first));
+        let branches = branches.map(|second| {
+            let Branches { yes, no } = if is_used { second } else { Branches { yes: never(), no: never() } };
+            Branches { yes: self.join(decided.yes, yes), no: self.join(decided.no, no) }
         });
         let t = match op {
             Op::And if first.is_any() => self.union(vec![self.nil(), self.basic().no.clone(), second]),
@@ -808,9 +918,33 @@ impl Checker {
         (t, branches)
     }
 
+    /// What holds when the value `t` of `node` is not nil, by whether it is truthy, and what holds
+    /// when it is nil.
+    fn split_nil(&self, node: NodeId, t: &Type, branches: Branches) -> (Branches, State) {
+        let after = self.copy_state();
+        // A variable can lack its value in spite of its type.
+        self.swap_state(if branches.no.dead.is_some() { after.clone() } else { branches.no.clone() });
+        self.narrow_place(node, false, |_| self.nil());
+        let is_nil = self.swap_state(branches.no);
+        if self.falsy(&self.non_nil(t)).is_never() {
+            self.set_dead(Some(Dead::NoValue));
+        } else if !self.is_dead() {
+            self.narrow_place(node, false, |t| self.non_nil(t));
+        }
+        (Branches { yes: branches.yes, no: self.swap_state(after) }, is_nil)
+    }
+
     /// Whether `{}` has every field that one of the alternatives needs.
     fn fits_empty(&self, t: &Type) -> bool {
         self.members(t).iter().any(|member| self.is_sub(&self.basic().no_fields, member))
+    }
+}
+
+/// The parts of an expression that its value comes from. A function and a table are new values.
+fn operands(tree: &Tree, node: NodeId) -> Vec<NodeId> {
+    match tree.kind(node) {
+        Kind::Function { .. } | Kind::Arrow { .. } | Kind::Table { .. } => Vec::new(),
+        _ => tree.children(node),
     }
 }
 
@@ -825,16 +959,14 @@ impl Checker {
             return;
         }
         match file.tree().kind(node) {
-            Kind::Unary { right, .. } => self.places_in(*right, out),
-            Kind::Binary { left, right, .. } | Kind::Index { left, right, .. } => {
-                self.places_in(*left, out);
-                self.places_in(*right, out);
+            Kind::Unary { op: Op::Length, right, .. } if let Some(list) = self.place(*right) => {
+                out.push(self.places.borrow_mut().length(list));
             }
-            Kind::Call { left, arguments, .. } => {
-                self.places_in(*left, out);
+            // The function already ran, so what its name holds later says nothing about the value.
+            Kind::Call { arguments, .. } => {
                 arguments.items.iter().for_each(|argument| self.places_in(*argument, out));
             }
-            _ => {}
+            _ => operands(file.tree(), node).into_iter().for_each(|operand| self.places_in(operand, out)),
         }
     }
 
@@ -847,13 +979,7 @@ impl Checker {
             Kind::Name { .. } => self.binding(node).is_some_and(|binding| {
                 self.fact(self.root(binding)).unwrap_or_else(|| self.binding_type(binding)).is_any()
             }),
-            Kind::Index { left, .. } => self.comes_from_any(*left),
-            Kind::Unary { right, .. } => self.comes_from_any(*right),
-            Kind::Binary { left, right, .. } => self.comes_from_any(*left) || self.comes_from_any(*right),
-            Kind::Call { left, arguments, .. } => {
-                self.comes_from_any(*left) || arguments.items.iter().any(|argument| self.comes_from_any(*argument))
-            }
-            _ => false,
+            _ => operands(file.tree(), node).into_iter().any(|operand| self.comes_from_any(operand)),
         }
     }
 }

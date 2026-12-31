@@ -483,3 +483,56 @@ return { kept = kept }
 "#,
     );
 }
+
+#[test]
+fn is_reported_once_whatever_expression_reads_it() {
+    expects(
+        r#"
+    --- @param pick boolean
+    return function(pick)
+      local lib = dofile 'lib.lua' -- expect: implicit-any
+      local either = pick and lib.a or lib.b
+      local chosen = pick ? lib.a : lib.b
+      local called = (pick ? lib.a : lib.b)(1)
+      local item = lib.items[1]
+      local fresh = pick ? dofile 'a.lua' : dofile 'b.lua' -- expect: implicit-any
+      print(either, chosen, called, item, fresh)
+    end
+  "#,
+    );
+}
+
+#[test]
+fn a_loop_over_an_object_can_give_fields_that_its_class_does_not_declare() {
+    expects(
+        r#"
+    --- @class demo.Options
+    --- @field size integer
+    --- @field name? string
+    --- @field group? any -- expect: explicit-any
+
+    --- @class demo.Colors
+    --- @field [string] string
+
+    --- @param options demo.Options
+    --- @param colors demo.Colors
+    --- @param map table<string, string>
+    --- @param shape { size: integer }
+    return function(options, colors, map, shape)
+      for key, value in pairs(options) do
+        print(key:upper(), value)
+        print(value + 1) -- expect: need-check-unknown
+      end
+      for key, value in next, options do
+        print(key:upper(), value:upper()) -- expect: need-check-unknown
+      end
+      for _, value in pairs(options) do
+        if type(value) == 'string' then print(value:upper()) end
+      end
+      for _, value in pairs(colors) do print(value:upper()) end
+      for _, value in pairs(map) do print(value:upper()) end
+      for _, value in pairs(shape) do print(value + 1) end
+    end
+  "#,
+    );
+}

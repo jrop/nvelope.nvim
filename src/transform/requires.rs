@@ -3,16 +3,6 @@ use crate::parser::{BindingId, Kind, Next, NodeId, Op, Scope, Tree, Visit, scope
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-/// The position of the module id in a call of each function that can load one.
-fn module_argument(function: &[u8]) -> Option<usize> {
-    match function {
-        b"require" => Some(0),
-        b"pcall" => Some(1),
-        b"xpcall" => Some(2),
-        _ => None,
-    }
-}
-
 /// A call that loads a module, such as `require 'a'` or `pcall(require, 'a')`.
 pub struct RequireCall {
     /// The module id, when a string literal names it.
@@ -86,18 +76,26 @@ impl<'a> Requires<'a> {
             return None;
         };
         let arguments = &arguments.items;
-        let function = self.holds_global(*left)?;
-        let position = module_argument(&function)?;
-        let passed = if position > 0 { arguments.first().copied() } else { None };
-        if let Some(passed) = passed
-            && self.holds_global(passed).as_deref() != Some(&b"require"[..])
-        {
+        let (function, before) = self.called(*left, arguments)?;
+        if self.holds_global(function)?.as_ref() != b"require" {
             return None;
         }
-        let is_certain = position > 0 || arguments.len() == 1;
-        let id = arguments.get(position).filter(|_| is_certain);
+        let passed = (before > 0).then_some(function);
+        let is_certain = before > 0 || arguments.len() == 1;
+        let id = arguments.get(before).filter(|_| is_certain);
         let id = id.and_then(|id| self.tree.string_value(*id));
         Some(RequireCall { module: id.and_then(|id| String::from_utf8(id).ok()), passed })
+    }
+
+    /// The function that a call runs, and how many arguments come before those of that function,
+    /// as in `pcall(function, argument)`.
+    pub fn called(&self, callee: NodeId, arguments: &[NodeId]) -> Option<(NodeId, usize)> {
+        let before = match self.holds_global(callee).as_deref() {
+            Some(b"pcall") => 1,
+            Some(b"xpcall") => 2,
+            _ => return Some((callee, 0)),
+        };
+        Some((*arguments.first()?, before))
     }
 
     /// The value that `node` always has: for a variable that nothing assigns after its

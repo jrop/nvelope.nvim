@@ -32,13 +32,18 @@ mod run;
 
 use nvelope::files::{TemporaryFolder, write};
 use serde_json::{Value as Json, json};
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
 
 // ----------------------------------------------------------------------------
 // Programs
 // ----------------------------------------------------------------------------
+
+/// How long a program may take, which is much longer than any of them needs.
+const LONGEST: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
 struct Output {
@@ -68,18 +73,75 @@ fn contains(text: &str, part: &str) {
     assert!(text.contains(part), "no {part:?} in:\n{text}");
 }
 
+#[track_caller]
 fn finish(command: &mut Command) -> Output {
     finish_with(command, "")
 }
 
+#[track_caller]
 fn finish_with(command: &mut Command, stdin: &str) -> Output {
+    finish_within(LONGEST, command, stdin)
+}
+
+/// Fails with the output so far when the program takes longer than `limit`.
+#[track_caller]
+fn finish_within(limit: Duration, command: &mut Command, stdin: &str) -> Output {
+    let deadline = Instant::now() + limit;
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().unwrap_or_else(|error| panic!("cannot start {command:?}: {error}"));
+    let (mut input, text) = (child.stdin.take().unwrap(), stdin.to_string());
     // A program that fails early does not read it.
-    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
-    let output = child.wait_with_output().unwrap();
-    let text = |bytes| String::from_utf8(bytes).unwrap();
-    Output { code: output.status.code(), stdout: text(output.stdout), stderr: text(output.stderr) }
+    std::thread::spawn(move || input.write_all(text.as_bytes()));
+    let (sender, parts) = channel();
+    send_parts(child.stdout.take().unwrap(), 0, sender.clone());
+    send_parts(child.stderr.take().unwrap(), 1, sender);
+    let mut written = [Vec::new(), Vec::new()];
+    loop {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            stop_tree(child.id());
+            let [stdout, stderr] = written.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            panic!("{command:?} did not end in {limit:?}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        };
+        match parts.recv_timeout(left) {
+            Ok((stream, bytes)) => written[stream].extend(bytes),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let code = child.wait().unwrap().code();
+    let [stdout, stderr] = written.map(|bytes| String::from_utf8(bytes).unwrap());
+    Output { code, stdout, stderr }
+}
+
+/// Sends what `pipe` gives, with the number of the stream, until each program that holds it ends.
+fn send_parts(mut pipe: impl Read + Send + 'static, stream: usize, sender: Sender<(usize, Vec<u8>)>) {
+    std::thread::spawn(move || {
+        let mut buffer = [0; 8192];
+        while let Ok(size @ 1..) = pipe.read(&mut buffer) {
+            // The test may have failed already.
+            let _ = sender.send((stream, buffer[..size].to_vec()));
+        }
+    });
+}
+
+/// Stops a program and what it started. On Unix, `nvl test` stops its workers when it gets the signal.
+fn stop_tree(pid: u32) {
+    let mut command = Command::new(if cfg!(windows) { "taskkill" } else { "kill" });
+    if cfg!(windows) {
+        command.args(["/T", "/F", "/PID"]);
+    }
+    // It fails when the program has just ended.
+    let _ = command.arg(pid.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+#[test]
+#[should_panic(expected = "spec/a_spec.lua")]
+fn stops_a_program_that_does_not_end_and_shows_its_output() {
+    let project = Project::new(&[
+        ("spec/a_spec.lua", "require('nvl.test').it('ends', function() end)"),
+        ("spec/b_spec.lua", "while true do end"),
+    ]);
+    finish_within(Duration::from_secs(3), &mut project.nvl_command(&["test"]), "");
 }
 
 fn nvl_command(arguments: &[&str]) -> Command {
@@ -88,10 +150,12 @@ fn nvl_command(arguments: &[&str]) -> Command {
     command
 }
 
+#[track_caller]
 fn nvl(arguments: &[&str]) -> Output {
     finish(&mut nvl_command(arguments))
 }
 
+#[track_caller]
 fn git(dir: &Path, arguments: &[&str]) -> String {
     let own = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
     finish(Command::new("git").current_dir(dir).args(own).args(arguments)).ok().trim().to_string()
@@ -193,6 +257,7 @@ impl Project {
     }
 
     /// Runs `nvl` in the project.
+    #[track_caller]
     fn nvl(&self, arguments: &[&str]) -> Output {
         finish(&mut self.nvl_command(arguments))
     }

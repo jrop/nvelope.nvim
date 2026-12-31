@@ -562,13 +562,7 @@ impl FileUses<'_> {
         uses: &mut Uses,
         problems: &mut Vec<Problem>,
     ) {
-        let before = match self.requires.holds_global(callee).as_deref() {
-            Some(b"pcall") => 1,
-            Some(b"xpcall") => 2,
-            _ => 0,
-        };
-        let called = if before > 0 { arguments.first().copied() } else { Some(callee) };
-        let Some(called) = called else { return };
+        let Some((called, before)) = self.requires.called(callee, arguments) else { return };
         let Some(function) = self.types_function(called) else { return };
         let Some(position) = name_argument(&function) else { return };
         self.followed.insert(self.tree.strip(called));

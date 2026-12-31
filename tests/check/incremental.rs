@@ -11,7 +11,7 @@ local M = {}
 function M.size(text) return #text end
 return M
 ";
-const MAIN: &str = "local util = require 'demo.util'\nreturn util.size('a') + 1\n";
+const MAIN: &str = "local util = require 'demo._util'\nreturn util.size('a') + 1\n";
 
 /// The files that change, None for one that goes away, and the findings after that.
 type Step<'a> = (&'a [(&'a str, Option<&'a str>)], &'a [&'a str]);
@@ -45,7 +45,7 @@ fn expect_steps(files: &[(&str, &str)], steps: &[Step]) {
 
 #[test]
 fn checks_the_files_that_use_what_changed() {
-    let util = "lua/demo/util.lua";
+    let util = "lua/demo/_util.lua";
     let (list, renamed) = (UTIL.replace("text string", "text integer[]"), UTIL.replace("M.size", "M.length"));
     expect_steps(
         &[("lua/demo/init.lua", MAIN), (util, UTIL)],
@@ -54,7 +54,7 @@ fn checks_the_files_that_use_what_changed() {
             (&[(util, Some(UTIL))], &[]),
             (
                 &[(util, Some(&renamed))],
-                &["lua/demo/init.lua:2 undefined-field", "lua/demo/util.lua:4 unused-function"],
+                &["lua/demo/_util.lua:4 unused-function", "lua/demo/init.lua:2 undefined-field"],
             ),
         ],
     );
@@ -65,9 +65,9 @@ fn notices_a_file_that_comes_or_goes() {
     expect_steps(
         &[("lua/demo/init.lua", MAIN)],
         &[
-            (&[("lua/demo/util.lua", Some(UTIL))], &[]),
-            (&[("lua/demo/util.lua", None)], &["lua/demo/init.lua:1 unresolved-require"]),
-            (&[("lua/demo/util/init.lua", Some(UTIL))], &[]),
+            (&[("lua/demo/_util.lua", Some(UTIL))], &[]),
+            (&[("lua/demo/_util.lua", None)], &["lua/demo/init.lua:1 unresolved-require"]),
+            (&[("lua/demo/_util/init.lua", Some(UTIL))], &[]),
         ],
     );
 }
@@ -143,15 +143,15 @@ fn keeps_a_table_as_its_own_file_makes_it() {
 
 #[test]
 fn says_again_which_comments_hide_nothing() {
-    let hides = "--- @diagnostic disable-next-line: undefined-field\nreturn (require 'demo.util').nope\n";
+    let hides = "--- @diagnostic disable-next-line: undefined-field\nreturn (require 'demo._util').nope\n";
     expect_steps(
-        &[("lua/demo/init.lua", hides), ("lua/demo/util.lua", "return { a = 1 }\n")],
+        &[("lua/demo/init.lua", hides), ("lua/demo/_util.lua", "return { a = 1 }\n")],
         &[
             (
-                &[("lua/demo/util.lua", Some("return { a = 1, nope = 2 }\n"))],
+                &[("lua/demo/_util.lua", Some("return { a = 1, nope = 2 }\n"))],
                 &["lua/demo/init.lua:1 unused-disable"],
             ),
-            (&[("lua/demo/util.lua", Some("return { a = 1 }\n"))], &[]),
+            (&[("lua/demo/_util.lua", Some("return { a = 1 }\n"))], &[]),
         ],
     );
 }

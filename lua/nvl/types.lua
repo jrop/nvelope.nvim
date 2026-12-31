@@ -10,7 +10,6 @@ local M = {}
 --- return require('nvl.types').generate()
 --- ```
 --- @return string
---- @diagnostic disable-next-line: unused-function
 function M.generate() error 'nvl.types.generate runs only inside nvl build' end
 
 return M

@@ -35,6 +35,30 @@ fn reads_only_the_syntax_of_a_block_without_a_mark() {
 }
 
 #[test]
+fn reads_a_block_that_is_an_expression() {
+    let table = "{\n  'folke/flash.nvim',\n  opts = {},\n  keys = { { 's', function() return 1 end } },\n}";
+    for code in [table, "-- A plugin.\n{ 'a' }", "vim.bo.filetype", "'text'"] {
+        assert_eq!(findings(&format!("# Demo\n\n```lua\n{code}\n```\n")), Vec::<String>::new(), "{code}");
+    }
+}
+
+/// A block that is neither a program nor an expression is read as the one that it is closer to.
+#[test]
+fn reports_the_mistake_in_a_block_as_what_it_seems_to_be() {
+    let of = |code: &str| findings(&format!("- One:\n\n  ```lua\n{code}\n  ```\n"));
+    let skip = "`lua nocheck` skips this block";
+    assert_eq!(of("  {\n    a = 1,\n    b = = 2,\n    c = 3,\n  }"), [format!("README.md:6:9: error: syntax: expected an expression; {skip}")]);
+    assert_eq!(of("  { 'a' },"), [format!("README.md:5:1: error: syntax: expected an expression; {skip}")]);
+    assert_eq!(of("  local a = 1\n  local b = = 2"), [format!("README.md:5:13: error: syntax: expected an expression; {skip}")]);
+}
+
+#[test]
+fn checks_an_expression_with_check_against_the_project() {
+    let readme = "```lua check\n{\n  size = nothing,\n}\n```\n";
+    assert_eq!(findings(readme), ["README.md:3:10: error: undefined-global: 'nothing' is not a known global"]);
+}
+
+#[test]
 fn skips_a_block_with_nocheck_and_a_block_in_another_language() {
     let readme = "```lua nocheck\n{ width = 80 }\n```\n\n```text\nlocal = 1\n```\n\n```luau\nlocal = 1\n```\n";
     assert_eq!(findings(readme), [""; 0]);

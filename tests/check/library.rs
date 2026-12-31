@@ -778,3 +778,34 @@ vim.api.nvim_win_set_config(0, { title = 'a' })
 "#,
     );
 }
+
+#[test]
+fn knows_what_the_checked_neovim_has() {
+    let versions = (5..=30).flat_map(|minor| [format!("nvim-0.{minor}"), format!("nvim-0.{minor}.0")]);
+    let versions: Vec<String> = versions.collect();
+    let print = "lua for name in vim.gsplit(vim.env.FEATURES, ' ') do io.stdout:write(vim.fn.has(name)) end";
+    let mut nvim = std::process::Command::new("nvim");
+    nvim.args(["--clean", "--headless", "--cmd", print, "--cmd", "quit"]).env("FEATURES", versions.join(" "));
+    let answers = String::from_utf8(nvim.output().expect("the tests need Neovim").stdout).unwrap();
+    assert_eq!(answers.len(), versions.len(), "{answers}");
+    // The file of the newest version leaves later ones open, because they can read it too.
+    let is_newest = answers.starts_with(&"1".repeat(2 * (14 - 5 + 1)));
+    let known = if is_newest { 2 * (14 - 5 + 1) } else { versions.len() };
+    let mut source = String::new();
+    for (version, answer) in versions.iter().zip(answers.chars()).take(known) {
+        source += &format!("do\n  local has = vim.fn.has '{version}' --- @type {answer}\n  print(has)\nend\n");
+    }
+    expects(&source);
+}
+
+#[test]
+fn does_not_check_what_is_for_another_neovim() {
+    expects(
+        r#"
+if vim.fn.has 'nvim-0.5' == 0 then vim.missing() end
+if vim.fn.has 'nvim-0.5' == 1 then vim.missing() end -- expect: undefined-field
+if vim.fn.has 'mac' == 1 then vim.missing() end -- expect: undefined-field
+if vim.fn.has 'nvim-0.5.1' == 1 then vim.missing() end -- expect: undefined-field
+"#,
+    );
+}

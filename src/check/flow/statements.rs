@@ -1,14 +1,16 @@
 //! Statements, loops, and what comments say about them.
-use super::calls::is_function;
+use super::calls::{Argument, is_function};
+use super::expressions::Spread;
 use super::functions::Owner;
+use super::tables::position_key;
 use super::{FieldName, Locals, field_parts};
 use crate::check::{Checker, Code};
 use crate::check::place::Place;
 use crate::check::program::{File, constant};
-use crate::check::state::{Branches, Change, Condition, Dead, State, Told};
+use crate::check::state::{Branches, Change, Condition, Dead, State, Told, Values};
 use crate::check::types::{Intrinsic, Kind as TypeKind, Pack, Type, Vars};
 use crate::literal::Key;
-use crate::parser::{BindingId, Kind, NodeId, Op, Tree};
+use crate::parser::{BindingId, Kind, NodeId, Op};
 use crate::types::docs::{Doc, DocCast, without_comment};
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
@@ -16,11 +18,6 @@ use std::rc::Rc;
 /// The value at `i`, or the last one, which may give several.
 fn value_for(values: &[NodeId], i: usize) -> Option<NodeId> {
     values.get(i).or(values.last()).copied()
-}
-
-/// Whether a test of a variable that has the value of `node` says something about other places.
-fn is_operation(tree: &Tree, node: NodeId) -> bool {
-    matches!(tree.kind(tree.strip(node)), Kind::Unary { .. } | Kind::Binary { .. } | Kind::Index { .. })
 }
 
 /// Comments
@@ -139,12 +136,29 @@ impl Checker {
             return given;
         };
         self.see(table, class);
+        let declared_type = |name: &Key| {
+            let is_declared = decl.declared.borrow().contains_key(name);
+            is_declared.then(|| self.member_type(class, &self.literal(name.clone())))?
+        };
+        let mut position = 0;
         for field in &fields.items {
             let (written, value) = field_parts(tree, *field);
+            if let FieldName::Positional = written {
+                let wanted = declared_type(&position_key(position + 1));
+                let Spread { items, .. } = self.field_items(table, *field, wanted.as_ref());
+                for t in &items {
+                    position += 1;
+                    let name = position_key(position);
+                    if let Some(wanted) = declared_type(&name) {
+                        self.fit(value, t, &wanted, Code::AssignTypeMismatch, None);
+                    }
+                    self.provide(decl, &name);
+                    given.insert(name);
+                }
+                continue;
+            }
             let name = self.field_name(written);
-            let is_declared = name.as_ref().is_some_and(|name| decl.declared.borrow().contains_key(name));
-            let wanted = name.as_ref().filter(|_| is_declared);
-            let wanted = wanted.and_then(|name| self.member_type(class, &self.literal(name.clone())));
+            let wanted = name.as_ref().and_then(declared_type);
             let (t, is_stated) = self.field_value(table, *field, wanted.as_ref());
             if let FieldName::Named(key) = written {
                 self.see(key, &t);
@@ -218,6 +232,8 @@ impl Checker {
                         self.report_unreachable(&tree.statements(block)[i..]);
                     }
                     if dead == Some(Dead::NoValue) {
+                        let statements = tree.statements(block);
+                        self.note_unchecked(tree.span(*statement), tree.span(statements[statements.len() - 1]));
                         // The code that this skips may hold a `break`, so the loop can end.
                         frame.breaks.borrow_mut().push(State::dead(Dead::NoValue));
                     }
@@ -337,23 +353,11 @@ impl Checker {
         }
         let types = doc.map(|doc| &doc.types[..]).unwrap_or_default();
         let declared: Vec<Type> = types.iter().map(|read| self.resolve(read, &frame.vars)).collect();
-        let mut told = None;
         frame.unset.borrow_mut().extend(values.iter().map(|value| (file.tree().strip(*value), Vec::new())));
-        let packs = match (self.described_function(doc, values), names, values) {
-            (Some(body), ..) => vec![Pack::of(vec![self.closure(values[0], body, doc, None)])],
-            (None, [_], [value]) if is_operation(file.tree(), *value) => {
-                let before = self.copy_state();
-                let (t, branches) = self.test(*value, declared.first());
-                told = Some(self.tell(&before, branches));
-                vec![Pack::of(vec![t])]
-            }
-            _ => self.assigned_values(values, |i| declared.get(i).cloned()),
+        let Values { packs, told } = match self.described_function(doc, values) {
+            Some(body) => Values::of(self.closure(values[0], body, doc, None)),
+            None => self.assigned_values(values, |i| declared.get(i).cloned()),
         };
-        if let [value] = values
-            && self.frame().proofs.borrow().contains_key(value)
-        {
-            told = Some(self.tell(&self.copy_state(), self.split(*value)));
-        }
         self.check_count_of_results(names, values, &packs);
         let mut places = Vec::new();
         for (i, name) in names.iter().enumerate() {
@@ -388,7 +392,12 @@ impl Checker {
                 self.follow_coroutine(binding, *only, &t);
             }
         }
-        self.remember(names, values, &packs, places, told);
+        for ((i, place), told) in places.iter().filter_map(|given| Some((given, told.get(given.0)?))) {
+            self.remember(*place, values[*i], told);
+        }
+        if names.len() > 1 && values.len() < 2 {
+            self.link(places, &packs);
+        }
     }
 
     /// The fields of the new table in `node` that only code after it sets.
@@ -403,24 +412,12 @@ impl Checker {
         fields.keys().filter(|name| matches!(name, Key::String(_)) && !given.contains(name)).cloned().collect()
     }
 
-    /// Keeps what new variables say about each other and about other places.
-    fn remember(
-        &self,
-        names: &[NodeId],
-        values: &[NodeId],
-        packs: &[Pack],
-        places: Vec<(usize, Place)>,
-        told: Option<[Told; 2]>,
-    ) {
+    /// Keeps what the value of a variable says about other places. `then` is the state in which
+    /// the code computed it.
+    fn remember(&self, place: Place, value: NodeId, (then, told): &(State, [Told; 2])) {
         let file = self.current();
         let tree = file.tree();
-        let ([_], [value], [(_, place)]) = (names, values, &places[..]) else {
-            if names.len() > 1 && values.len() < 2 {
-                self.link(places, packs);
-            }
-            return;
-        };
-        let (value, place) = (tree.strip(*value), *place);
+        let value = tree.strip(value);
         if let Kind::Unary { op: Op::Length, right, .. } = tree.kind(value)
             && let Some(list) = self.place(*right)
             && let Some(last) = self.fact(self.last_place(list))
@@ -428,12 +425,11 @@ impl Checker {
             self.know(self.place_of_item(list, place), last);
         }
         let mut uses = Vec::new();
-        if is_operation(tree, value) || self.call_to(value, Intrinsic::Type).is_some() {
-            self.places_in(value, &mut uses);
-        }
-        if !uses.is_empty() || told.is_some() {
-            let condition = Rc::new(Condition { node: value, uses, told });
-            self.add_change(Change::Means(place, condition));
+        self.places_in(value, &mut uses);
+        let now = self.copy_state();
+        let told = told.each_ref().map(|told| self.still_told(&now, then, told));
+        if self.are_unchanged(&now, then, &uses) {
+            self.add_change(Change::Means(place, Rc::new(Condition { node: value, uses, told })));
         }
     }
 
@@ -533,19 +529,19 @@ impl Checker {
         let tree = file.tree();
         let doc = self.doc_for(&file, node);
         let types = doc.map(|doc| &doc.types[..]).unwrap_or_default();
-        let packs = if let Some(class) = self.class_for(doc, values) {
+        let Values { packs, told } = if let Some(class) = self.class_for(doc, values) {
             let single = if let [only] = values { Some(*only) } else { None };
             self.define_class(&class, single);
-            vec![Pack::of(vec![class])]
+            Values::of(class)
         } else if let Some(body) = self.described_function(doc, values) {
             let vars = match tree.kind(tree.strip(targets[0])) {
                 Kind::Index { left, .. } => self.look(*left).class().map(|class| class.vars.clone()),
                 _ => None,
             };
             let owner = Owner { vars, ..Owner::default() };
-            vec![Pack::of(vec![self.closure_of(values[0], body, doc, None, owner)])]
+            Values::of(self.closure_of(values[0], body, doc, None, owner))
         } else {
-            let mut packs = self.while_assigning(targets, || {
+            let Values { mut packs, told } = self.while_assigning(targets, || {
                 self.assigned_values(values, |i| match types.get(i) {
                     Some(read) => Some(self.resolve(read, &frame.vars)),
                     None => self.wanted(*targets.get(i)?),
@@ -563,11 +559,17 @@ impl Checker {
                     pack.items[i] = t.clone();
                 }
             }
-            packs
+            Values { packs, told }
         };
         for (i, target) in targets.iter().enumerate() {
             let is_stated = types.len() > i || doc.is_some_and(|doc| doc.has_signature);
             self.assign(*target, &self.at(&packs, i), value_for(values, i), is_stated);
+        }
+        for ((target, value), told) in targets.iter().zip(values).zip(&told) {
+            // Other code can change a field without this function.
+            if let Some(binding) = self.binding(*target) {
+                self.remember(self.root(binding), *value, told);
+            }
         }
     }
 
@@ -597,15 +599,10 @@ impl Checker {
         let frame = self.frame();
         let want = frame.want.clone();
         let want_at = |i| want.as_ref().map(|want| self.at(want, i));
-        let is_operation = matches!(values, [value] if is_operation(self.current().tree(), *value));
-        let (packs, exit) = if is_operation {
-            let (t, exit) = self.test(values[0], want_at(0).as_ref());
-            (vec![Pack::of(vec![t])], exit)
-        } else {
-            let packs = self.values(values, want_at);
-            let state = || Branches { yes: self.copy_state(), no: self.copy_state() };
-            (packs, values.first().map_or_else(state, |value| self.split(*value)))
-        };
+        let Values { packs, told } = self.values(values, want_at);
+        let end = self.copy_state();
+        let told = told.first().map(|(then, told)| told.each_ref().map(|told| self.still_told(&end, then, told)));
+        let exit = told.map_or_else(|| Branches { yes: end.clone(), no: end.clone() }, |told| self.branches_of(&told));
         if let Some(want) = want.filter(|want| !want.is_empty()) {
             self.check_return(node, values, &packs, &want);
         }
@@ -748,55 +745,58 @@ impl Checker {
         {
             self.report(step, Code::ZeroStep, || "a loop with step 0 never ends, or never starts".into());
         }
+        // The loop reads its bounds once, so what the body does to the list does not change them.
+        let then = self.copy_state();
+        let lists: Vec<NodeId> = [self.indexed(from, to), self.indexed(to, from)].into_iter().flatten().collect();
         let enter = || {
             let binding = self.declared_by(name);
             let is_whole = |part: NodeId| self.is_sub(&self.look(part), &basic.integer);
             let counts_whole = is_whole(from) && step.is_none_or(is_whole);
             self.declare(binding, if counts_whole { &basic.integer } else { &basic.number }, true);
-            self.in_bounds(from, to, binding);
-            self.in_bounds(to, from, binding);
+            lists.iter().for_each(|list| self.in_bounds(*list, &then, binding));
             None
         };
         self.run_loop(node, body, None, enter);
     }
 
-    /// `for i = 1, #list` and `for i = #list, 1, -1` only make indexes of `list`.
-    fn in_bounds(&self, low: NodeId, high: NodeId, binding: BindingId) {
+    /// The list whose indexes a loop makes, as in `for i = 1, #list` and `for i = #list, 1, -1`.
+    fn indexed(&self, low: NodeId, high: NodeId) -> Option<NodeId> {
         let file = self.current();
         let tree = file.tree();
-        let (low, mut high) = (tree.strip(low), tree.strip(high));
-        while let Kind::Binary { left, op: Op::Subtract, right, .. } = tree.kind(high) {
-            let less = constant(tree, *right);
-            if !matches!(less, Some(Key::Number(less)) if less >= 0.0) {
-                break;
-            }
-            high = tree.strip(*left);
-        }
-        let Kind::Unary { op: Op::Length, right, .. } = tree.kind(self.meaning(high)) else { return };
-        if !self.is_index(low) {
-            return;
-        }
-        let item = self.item_type(&self.non_nil(&self.look(*right)));
-        if let (Some(list), Some(item)) = (self.place(*right), item) {
+        let is_index = match constant(tree, tree.strip(low)) {
+            Some(Key::Number(low)) => low >= 1.0,
+            _ => self.counted_from(low).is_some_and(|count| count.past >= 1.0),
+        };
+        let count = self.counted_from(high)?;
+        (is_index && count.past <= 0.0).then_some(count.list)
+    }
+
+    /// Notes that `binding` is an index of `list`, unless the loop that began in `then` gave the
+    /// variable another list.
+    fn in_bounds(&self, list: NodeId, then: &State, binding: BindingId) {
+        let item = self.item_type(&self.non_nil(&self.look(list)));
+        if let (Some(list), Some(item)) = (self.place(list), item)
+            && !self.is_assigned(&self.copy_state(), then, list)
+        {
             self.know(self.place_of_item(list, self.root(binding)), self.non_nil(&item));
         }
     }
 
     fn generic_for(&self, node: NodeId, names: &[NodeId], values: &[NodeId], body: NodeId) {
-        let packs = self.assigned_values(values, |_| None);
+        let packs = self.assigned_values(values, |_| None).packs;
         let iterated = values[0];
         let mut iterator = self.at(&packs, 0);
+        // A call such as `pairs(map)` gives its argument as the state.
+        let given_to = |maker| self.call_to(iterated, maker).and_then(|arguments| arguments.first().copied());
+        let made = given_to(Intrinsic::Pairs).or_else(|| given_to(Intrinsic::Ipairs));
+        let state = values.get(1).copied().or(made).unwrap_or(iterated);
+        let state_type = self.at(&packs, 1);
         if !iterator.is_any() {
             iterator = self.need(iterated, &iterator, "iterate with");
         }
         let (mut rets, mut called) = (Vec::new(), Vec::new());
         for member in self.members(&iterator) {
-            let Some(function) = self.call_of(&member) else {
-                if !matches!(member.kind, TypeKind::Any | TypeKind::Function | TypeKind::Never) {
-                    self.report(iterated, Code::CallNonCallable, || {
-                        format!("cannot iterate with a value of type `{}`", self.show(&member))
-                    });
-                }
+            let Some(function) = self.called(iterated, &member, "iterate with") else {
                 rets.push(Pack::repeating(self.any()));
                 continue;
             };
@@ -804,10 +804,18 @@ impl Checker {
             if function.body().is_some() || self.suspends(&function, &mut HashSet::new()) {
                 called.push(function.clone());
             }
-            let given = self.returns(&function);
-            // The loop calls it with its state, which is nil here, and the last value.
+            let is_generic = function.function().is_some_and(|function| !function.tparams.is_empty());
+            let given = if is_generic && function.intrinsic() == Some(Intrinsic::Next) {
+                let (key, val) = self.items_of(state, &state_type);
+                Rc::new(vec![Pack::of(vec![key, val])])
+            } else {
+                let argument = Argument { node: state, ty: Some(state_type.clone()) };
+                let mut arguments = if state_type.is_nil() { Vec::new() } else { vec![argument] };
+                self.apply(iterated, &function, &mut arguments, None).0
+            };
+            // The loop calls it with its state and the last value.
             if let Some(body) = function.coroutine() {
-                self.send(&body, &[self.nil(), self.at(&given, 0)]);
+                self.send(&body, &[state_type.clone(), self.at(&given, 0)]);
             }
             // A first value of nil ends the loop, so the body never sees those values.
             let goes_on: Vec<Pack> =
@@ -825,10 +833,10 @@ impl Checker {
                 self.check_implicit(binding, &t, *name, Some(iterated));
                 self.declare(binding, &t, true);
             }
-            // In `for key in pairs(map)`, `map[key]` is the second value.
-            let target = self.call_to(iterated, Intrinsic::Ipairs).or_else(|| self.call_to(iterated, Intrinsic::Pairs));
-            let map = target.and_then(|target| self.place(*target.first()?));
-            if let Some(map) = map {
+            // `next` gives a key of its state, and what the state holds under that key.
+            if iterator.intrinsic() == Some(Intrinsic::Next)
+                && let Some(map) = self.place(state)
+            {
                 let key = self.root(self.declared_by(names[0]));
                 self.know(self.place_of_item(map, key), self.at(&rets, 1));
             }

@@ -79,7 +79,7 @@ too.
   can give each code [another level](reference.md#levels), or turn off one finding
   with `@diagnostic`, but a rule has no options of its own.
 - **Editor features.** nvl provides hover, completion, rename, signature help,
-  definition, symbols, highlights, and formatting from the same checker. LuaLS
+  definition, references, symbols, highlights, code actions, and formatting from the same checker. LuaLS
   and EmmyLua provide more LSP features and have larger editor integrations.
 - **Maturity and ecosystem.** LuaLS is the mature ecosystem default. EmmyLua is
   an active Rust analyzer with broad Lua support. nvl has a smaller ecosystem

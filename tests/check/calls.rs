@@ -320,3 +320,32 @@ end
 "#,
     );
 }
+
+#[test]
+fn a_loop_can_call_what_a_call_can() {
+    expects(
+        r#"
+--- @class demo.Plain
+local Plain = {}
+--- @class demo.Each
+--- @overload fun(): string?
+local Each = setmetatable({}, { __call = function() return nil end })
+
+--- @param t table
+--- @param f function
+--- @param n integer
+return function(t, f, n)
+  t()
+  for item in t do print(item) end -- expect: implicit-any
+  f()
+  for item in f do print(item) end -- expect: implicit-any
+  Each()
+  for item in Each do print(item:upper()) end
+  Plain() -- expect: call-non-callable
+  for item in Plain do print(item) end -- expect: call-non-callable
+  n() -- expect: call-non-callable
+  for item in n do print(item) end -- expect: call-non-callable
+end
+"#,
+    );
+}

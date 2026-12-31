@@ -1034,3 +1034,27 @@ print(get(size, name, 5))
 "#,
     );
 }
+
+#[test]
+fn a_loop_calls_its_function_with_the_state() {
+    expects(
+        r#"
+--- @generic T
+--- @param list T[]
+--- @param i integer?
+--- @return integer?, T?
+local function step(list, i)
+  local at = (i or 0) + 1
+  return list[at] ~= nil and at or nil, list[at]
+end
+--- @param names string[]
+--- @param sizes integer[]
+return function(names, sizes)
+  for _, name in step, names do print(name and name:upper()) end
+  for _, size in step, sizes do print(size and size + 1) end
+  for _, size in step, sizes do print(size and size:upper()) end -- expect: undefined-field
+  for i in step, 5 do print(i) end -- expect: param-type-mismatch
+end
+"#,
+    );
+}

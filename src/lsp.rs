@@ -3,10 +3,9 @@
 //! by file, and the server reads its messages in between.
 use crate::check::{
     Checker, Code, Completion, CompletionKind, Finding, Keeper, Level, Origin, Report, SignatureHelp, Symbol,
-    SymbolKind, TypedToken,
+    SymbolKind, TypedToken, fixed,
 };
 use crate::types::syntax::TokenType;
-use crate::parser::pretty;
 use crate::{Error, Result, build, deps, files, nvim};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -51,6 +50,24 @@ struct DocumentParams {
     position: Option<Position>,
     #[serde(default)]
     content_changes: Vec<Change>,
+}
+
+#[derive(Deserialize)]
+struct ReferenceParams {
+    context: ReferenceContext,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReferenceContext {
+    include_declaration: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodeActionParams {
+    text_document: Document,
+    range: Range<Position>,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +135,15 @@ fn changed_lines(old: &[u8], new: &[u8]) -> (Range<usize>, Range<usize>) {
     let tail = &old[old.len() - same..];
     let kept = tail.iter().position(|byte| *byte == b'\n').map_or(0, |end| tail.len() - end - 1);
     (start..old.len() - kept, start..new.len() - kept)
+}
+
+/// The edits that turn the text of a file into another one.
+fn text_edits(old: &[u8], new: &[u8]) -> Value {
+    if new == old {
+        return json!([]);
+    }
+    let (before, after) = changed_lines(old, new);
+    json!([{ "range": range_of(&lines_of(old), before), "newText": String::from_utf8_lossy(&new[after]) }])
 }
 
 /// The byte at a place, or at the end of its line when the line is shorter.
@@ -553,6 +579,7 @@ impl Server {
                 let text = checker.hover(path, at);
                 Ok(text.map_or(Value::Null, |text| json!({ "contents": markdown(&text) })))
             }),
+            "textDocument/codeAction" => self.code_actions(params),
             "textDocument/completion" => self.complete(params),
             "textDocument/definition" => self.ask_at(params, |checker, &Cursor { ref path, at }| {
                 checker.definition(path, at).iter().map(|origin| location(checker, origin)).collect()
@@ -562,6 +589,7 @@ impl Server {
             "textDocument/semanticTokens/full" => self.semantic_tokens(params),
             "textDocument/formatting" => self.format(params),
             "textDocument/prepareRename" => self.prepare_rename(params),
+            "textDocument/references" => self.references(params),
             "textDocument/rename" => self.rename(params),
             "textDocument/signatureHelp" => self.ask_at(params, |checker, &Cursor { ref path, at }| {
                 Ok(checker.signature_help(path, at).map_or(Value::Null, |found| signature_help(&found)))
@@ -585,7 +613,9 @@ impl Server {
                 "documentHighlightProvider": true,
                 "documentFormattingProvider": true,
                 "documentSymbolProvider": true,
+                "referencesProvider": true,
                 "renameProvider": { "prepareProvider": true },
+                "codeActionProvider": { "codeActionKinds": ["quickfix"] },
                 "completionProvider": { "triggerCharacters": [".", ":", "'", "\""] },
                 "semanticTokensProvider": {
                     "legend": { "tokenTypes": TOKEN_TYPES.map(|(_, name)| name), "tokenModifiers": [] },
@@ -663,15 +693,47 @@ impl Server {
         if !self.keeper.ask(|checker| Ok(checker.is_hand_written(&path)))? {
             return Ok(json!([]));
         }
-        let new =
-            pretty(old.as_bytes()).map_err(|error| Error(format!("{path}:{}", String::from_utf8_lossy(&error))))?;
-        if new == old.as_bytes() {
+        Ok(text_edits(old.as_bytes(), &fixed(&path, old.as_bytes(), &[])?))
+    }
+
+    /// Offers the fix of each finding that starts in the lines of the range.
+    fn code_actions(&mut self, params: Value) -> Result<Value> {
+        let CodeActionParams { text_document, range } = read_params(params)?;
+        let Some(path) = self.path_of(&text_document) else { return Ok(Value::Null) };
+        if !self.keeper.ask(|checker| Ok(checker.is_hand_written(&path)))? {
             return Ok(json!([]));
         }
-        let (before, after) = changed_lines(old.as_bytes(), &new);
-        Ok(
-            json!([{ "range": range_of(&lines_of(old.as_bytes()), before), "newText": String::from_utf8_lossy(&new[after]) }]),
-        )
+        let report = self.keeper.ask(Checker::check)?;
+        // Half-written code gives wrong findings in the files that use it, and so wrong fixes.
+        if self.is_half_written(&report.findings)? {
+            return Ok(json!([]));
+        }
+        let lines = range.start.line + 1..=range.end.line + 1;
+        let text = self.text(&path)?;
+        let mut actions = Vec::new();
+        for finding in report.findings.iter().filter(|finding| finding.path == path && lines.contains(&finding.span.line)) {
+            let Some(fix) = &finding.fix else { continue };
+            let edits = text_edits(&text, &fixed(&path, &text, fix)?);
+            actions.push(json!({
+                "title": format!("Fix {}: {}", finding.code, finding.message),
+                "kind": "quickfix",
+                "edit": { "changes": { uri_from_path(&self.full_path(&path)): edits } },
+            }));
+        }
+        Ok(json!(actions))
+    }
+
+    fn references(&mut self, params: Value) -> Result<Value> {
+        let ReferenceParams { context } = read_params(params.clone())?;
+        let Some(Cursor { path, at }) = self.cursor(params)? else { return Ok(Value::Null) };
+        let places = self.keeper.ask(|checker| Ok(checker.references(&path, at, context.include_declaration)))?;
+        let mut locations = Vec::new();
+        for (path, places) in places {
+            let text = self.text(&path)?;
+            let (uri, lines) = (uri_from_path(&self.full_path(&path)), lines_of(&text));
+            locations.extend(places.into_iter().map(|place| json!({ "uri": uri, "range": range_of(&lines, place) })));
+        }
+        Ok(json!(locations))
     }
 
     fn prepare_rename(&mut self, params: Value) -> Result<Value> {

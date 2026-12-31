@@ -43,3 +43,18 @@ fn gives_up_a_file_that_takes_too_much_work_until_its_text_changes() {
         assert_eq!(find(), [small]);
     });
 }
+
+/// The search for unused functions looks into each type that a public module gives its users.
+#[test]
+fn gives_up_a_file_that_gives_its_users_types_without_end() {
+    let fields: String = (0..400).map(|i| format!("--- @field f{i} {{ g{i}: integer }}\n")).collect();
+    let large = format!("--- @class demo.Large\n{fields}local large = nil --[[@as demo.Large]]\nreturn large\n");
+    let folder = project(&[("lua/demo/large.lua", &large), ("lua/demo/small.lua", "print(1 + {})\n")]);
+    with_deep_stack(|| {
+        let mut keeper = Keeper::new(&folder.0).unwrap();
+        keeper.most_steps = 300;
+        let findings = keeper.ask(Checker::check).unwrap().findings;
+        let found: Vec<_> = findings.iter().map(|one| format!("{}:{} {}", one.path, one.span.line, one.code)).collect();
+        assert_eq!(found, ["lua/demo/large.lua:403 gave-up", "lua/demo/small.lua:1 operand-type-mismatch"]);
+    });
+}

@@ -16,6 +16,8 @@ struct Shipped {
     manifest: &'static str,
     /// The file that describes the host, and the name that stands for its path.
     file: (&'static str, &'static str),
+    /// What only one release of the host says, from old to new.
+    releases: &'static [Release],
     /// A Lua function of the host that decodes a JSON text, with null as nil.
     json_decoder: &'static str,
     /// A command that runs a Lua file in the host.
@@ -24,10 +26,42 @@ struct Shipped {
     test: &'static str,
 }
 
+/// A file that describes one release of a host.
+struct Release {
+    file: (&'static str, &'static str),
+    /// A file that this release and each later one has, from a folder with sources of the host.
+    marker: &'static str,
+}
+
+/// Neovim keeps the news of each release before its own.
+const NEOVIM_RELEASES: [Release; 5] = [
+    Release {
+        file: ("<neovim-0.10>", include_str!("../../libs/neovim/neovim-0.10.lua")),
+        marker: "../doc/news-0.9.txt",
+    },
+    Release {
+        file: ("<neovim-0.11>", include_str!("../../libs/neovim/neovim-0.11.lua")),
+        marker: "../doc/news-0.10.txt",
+    },
+    Release {
+        file: ("<neovim-0.12>", include_str!("../../libs/neovim/neovim-0.12.lua")),
+        marker: "../doc/news-0.11.txt",
+    },
+    Release {
+        file: ("<neovim-0.13>", include_str!("../../libs/neovim/neovim-0.13.lua")),
+        marker: "../doc/news-0.12.txt",
+    },
+    Release {
+        file: ("<neovim-0.14>", include_str!("../../libs/neovim/neovim-0.14.lua")),
+        marker: "../doc/news-0.13.txt",
+    },
+];
+
 const SHIPPED: [Shipped; 1] = [Shipped {
     name: "neovim",
     manifest: include_str!("../../libs/neovim/nvelope.json"),
     file: ("<neovim>", include_str!("../../libs/neovim/neovim.lua")),
+    releases: &NEOVIM_RELEASES,
     json_decoder: "function(text) return vim.json.decode(text, { luanil = { object = true, array = true } }) end",
     command: "nvim --clean -l",
     test: include_str!("../../libs/neovim/host.lua"),
@@ -108,6 +142,7 @@ impl Libraries {
         };
         let names = manifest::libs(&manifest, WHAT)?;
         let mut out = Libraries::named(root, &names, &Manifest::read(&manifest, WHAT)?)?;
+        out.add_release(&names);
         if names.iter().any(|name| name == plugins::LIBRARY) {
             let installed = Plugins::of(Path::new(root))?;
             out.plugins = installed.folders()?;
@@ -167,6 +202,16 @@ impl Libraries {
             out.add_folder(name, folder)?;
         }
         Ok(out)
+    }
+
+    /// Adds what only the installed release of a host says. A build does not use it, because it
+    /// has to give the same with each release.
+    fn add_release(&mut self, names: &[String]) {
+        let has = |marker: &str| self.sources.iter().any(|folder| Path::new(folder).join(marker).exists());
+        let releases = shipped(names).map_or(&[][..], |shipped| shipped.releases);
+        if let Some(release) = releases.iter().rev().find(|release| has(release.marker)) {
+            self.standard.add(Described::carried(release.file.0, release.file.1));
+        }
     }
 
     fn add_folder(&mut self, name: &str, folder: String) -> Result<()> {

@@ -20,10 +20,10 @@ fn reports_a_function_of_a_module_that_nothing_reads() {
     finds_unused(
         &[
             ("lua/demo/init.lua", r#"
-local util = require 'demo.util'
+local util = require 'demo._util'
 return { start = function() return util.used() end }
 "#),
-            ("lua/demo/util.lua", r#"
+            ("lua/demo/_util.lua", r#"
 local M = {}
 function M.used() return 1 end
 function M.old() return 2 end
@@ -41,10 +41,10 @@ fn tells_two_functions_with_one_name_apart_by_the_type_they_are_read_from() {
     finds_unused(
         &[
             ("lua/demo/init.lua", r#"
-local util = require 'demo.util'
+local util = require 'demo._util'
 return { start = function() return util.used() end }
 "#),
-            ("lua/demo/util.lua", r#"
+            ("lua/demo/_util.lua", r#"
 --- @class demo.Cat
 local Cat = {}
 Cat.__index = Cat
@@ -72,10 +72,10 @@ fn reports_a_function_that_only_an_unused_function_reads() {
     finds_unused(
         &[
             ("lua/demo/init.lua", r#"
-local util = require 'demo.util'
+local util = require 'demo._util'
 return { start = function() return util.used() end }
 "#),
-            ("lua/demo/util.lua", r#"
+            ("lua/demo/_util.lua", r#"
 local M = {}
 function M.used() return 1 end
 function M.helper() return M.helper end
@@ -141,10 +141,10 @@ fn keeps_a_function_that_a_computed_key_reads_through_its_declared_field() {
     finds_unused(
         &[
             ("lua/demo/init.lua", r#"
-local util = require 'demo.util'
+local util = require 'demo._util'
 return { start = function() return util.used() end }
 "#),
-            ("lua/demo/util.lua", r#"
+            ("lua/demo/_util.lua", r#"
 --- @class demo.Readers
 --- @field a fun(n: integer): string
 --- @field b fun(n: integer): string
@@ -170,19 +170,19 @@ return M
 fn keeps_every_function_that_a_computed_key_or_a_loop_can_read() {
     finds_unused(
         &[
-            ("lua/demo/actions.lua", r#"
+            ("lua/demo/_actions.lua", r#"
 local M = {}
 function M.open() end
 return M
 "#),
-            ("lua/demo/hooks.lua", r#"
+            ("lua/demo/_hooks.lua", r#"
 local M = {}
 function M.save() end
 return M
 "#),
             ("lua/demo/init.lua", r#"
-local actions = require 'demo.actions'
-local hooks = require 'demo.hooks'
+local actions = require 'demo._actions'
+local hooks = require 'demo._hooks'
 --- @param name string
 local function run(name) return actions[name] end
 for _, hook in pairs(hooks) do
@@ -218,7 +218,7 @@ return { run = run }
 fn keeps_a_name_that_is_read_from_a_value_of_an_unknown_type() {
     finds_unused(
         &[
-            ("lua/demo/actions.lua", r#"
+            ("lua/demo/_actions.lua", r#"
 local M = {}
 function M.open() end
 function M.shut() end
@@ -240,10 +240,10 @@ fn keeps_a_method_that_a_read_from_its_parent_class_can_reach() {
     finds_unused(
         &[
             ("lua/demo/init.lua", r#"
-local util = require 'demo.util'
+local util = require 'demo._util'
 return { start = function() return util.used() end }
 "#),
-            ("lua/demo/util.lua", r#"
+            ("lua/demo/_util.lua", r#"
 --- @class demo.Animal
 local Animal = {}
 Animal.__index = Animal
@@ -267,20 +267,31 @@ return M
 }
 
 #[test]
+fn a_module_is_private_when_a_part_of_its_path_starts_with_an_underscore() {
+    let module = "local M = {}\nfunction M.open() end\nreturn M\n";
+    for public in ["lua/demo.lua", "lua/demo/init.lua", "lua/demo/util.lua", "lua/demo/util/init.lua"] {
+        finds_unused(&[(public, module)], &[]);
+    }
+    for private in ["lua/_demo.lua", "lua/demo/_util.lua", "lua/demo/_internal/util.lua", "spec/helper.lua"] {
+        finds_unused(&[(private, module)], &["M.open"]);
+    }
+}
+
+#[test]
 fn keeps_what_neovim_calls_by_name() {
     finds_unused(
         &[
-            ("lua/demo/health.lua", r#"
+            ("lua/demo/_tools/health.lua", r#"
 local M = {}
 function M.check() end
 return M
 "#),
             ("lua/demo/init.lua", r#"
 local M = {}
-function M.start() vim.o.operatorfunc = "v:lua.require'demo.util'.operator" end
+function M.start() vim.o.operatorfunc = "v:lua.require'demo._util'.operator" end
 return M
 "#),
-            ("lua/demo/util.lua", r#"
+            ("lua/demo/_util.lua", r#"
 local M = {}
 function M.operator() end
 return M
@@ -294,13 +305,13 @@ return M
 fn counts_a_read_from_a_spec_or_a_script() {
     finds_unused(
         &[
-            ("lua/demo/util.lua", r#"
+            ("lua/demo/_util.lua", r#"
 local M = {}
 function M.tested() end
 return M
 "#),
             ("spec/util_spec.lua", r#"
-require('demo.util').tested()
+require('demo._util').tested()
 "#),
         ],
         &[],
@@ -311,7 +322,7 @@ require('demo.util').tested()
 fn can_be_turned_off_where_the_function_is() {
     finds_unused(
         &[
-            ("lua/demo/util.lua", r#"
+            ("lua/demo/_util.lua", r#"
 local M = {}
 --- @diagnostic disable-next-line: unused-function
 function M.kept() end
@@ -327,14 +338,14 @@ fn reads_the_code_in_a_string_and_not_a_sentence() {
     finds_unused(
         &[
             ("lua/demo/init.lua", r#"
-local util = require 'demo.util'
+local util = require 'demo._util'
 return { start = function()
-  vim.keymap.set('n', 'x', '<cmd>lua local u = require("demo.util") u.mapped()<cr>')
-  vim.o.tabline = "%!v:lua.require'demo.util'.line()"
+  vim.keymap.set('n', 'x', '<cmd>lua local u = require("demo._util") u.mapped()<cr>')
+  vim.o.tabline = "%!v:lua.require'demo._util'.line()"
   error 'we require a sentence, not code'
 end }
 "#),
-            ("lua/demo/util.lua", r#"
+            ("lua/demo/_util.lua", r#"
 local M = {}
 function M.mapped() return 1 end
 function M.line() return 1 end

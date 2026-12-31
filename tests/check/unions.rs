@@ -206,3 +206,20 @@ show(value) -- expect: param-type-mismatch
 "#,
     );
 }
+
+/// No alternative has the field, so a test of it says nothing about which one the value is.
+#[test]
+fn a_test_of_a_field_that_no_alternative_has_does_not_end_the_code() {
+    expects(
+        r#"
+local cache = {}
+local function reset() cache = { count = 1 } end
+local function calls() return cache.calls or 1 end -- expect: undefined-field
+reset()
+calls()
+if cache.other then print 'other' end -- expect: undefined-field
+if cache.third == 'a' then print 'a' end -- expect: undefined-field
+print(('x'):match('y'):upper()) -- expect: need-check-nil
+"#,
+    );
+}

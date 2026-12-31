@@ -1,6 +1,7 @@
 //! Calls of library functions that a signature cannot describe.
 use super::calls::{Argument, Site};
 use super::narrow::instance_of;
+use super::tables::position_key;
 use crate::check::{Checker, Code};
 use crate::check::program::constant;
 use crate::check::state::{Dead, Effects};
@@ -56,8 +57,8 @@ impl Checker {
                 Some(self.protected(node, first, arguments.get(2..).unwrap_or_default()))
             }
             Intrinsic::Setmetatable => Some(one(self.call_setmetatable(node, first, *arguments.get(1)?, want))),
-            Intrinsic::Pairs => Some(one(self.call_pairs(node, first))),
-            Intrinsic::Ipairs => Some(one(self.call_ipairs(first))),
+            Intrinsic::Pairs => Some(self.call_pairs(node, first)),
+            Intrinsic::Ipairs => Some(self.call_ipairs(first)),
             _ => None,
         }
     }
@@ -88,13 +89,7 @@ impl Checker {
         if others.first().is_some_and(|second| matches!(file.tree().kind(*second), Kind::Vararg { .. })) {
             return None;
         }
-        let (packs, branches) = match file.tree().kind(first) {
-            Kind::Call { .. } => (self.multi(first, None), self.split(first)),
-            _ => {
-                let (t, branches) = self.test(first, None);
-                (vec![Pack::of(vec![t])], branches)
-            }
-        };
+        let (packs, branches) = self.test_all(first, None, Self::multi);
         for other in others {
             self.swap_state(branches.no.clone());
             self.expr(*other, None);
@@ -125,7 +120,7 @@ impl Checker {
             Key::Number(index) if index >= 1.0 => index as usize - 1,
             _ => return None,
         };
-        let mut packs = self.values(others, |_| None);
+        let mut packs = self.values(others, |_| None).packs;
         for pack in &mut packs {
             pack.items.drain(..skipped.min(pack.items.len()));
         }
@@ -273,29 +268,42 @@ impl Checker {
         value
     }
 
-    fn call_pairs(&self, node: NodeId, target: NodeId) -> Type {
-        use TypeKind::*;
+    fn call_pairs(&self, node: NodeId, target: NodeId) -> Vec<Pack> {
         let t = self.need(target, &self.expr(target, None), "iterate over");
         self.record_all(node, &t);
+        let (key, val) = self.items_of(target, &t);
+        self.iterate(t, self.nil(), key, val)
+    }
+
+    /// The keys and the values that `next` gives for the table `t` of `target`.
+    pub(super) fn items_of(&self, target: NodeId, t: &Type) -> (Type, Type) {
+        use TypeKind::*;
         let (mut keys, mut vals) = (Vec::new(), Vec::new());
         let mut add = |key: Type, val: Type| {
             keys.push(key);
             vals.push(val);
         };
-        for member in self.members(&t) {
+        for member in self.members(t) {
             match &member.kind {
                 Map(key, val) => add(key.clone(), val.clone()),
                 Array(item) => add(self.integer(), item.clone()),
                 Tuple(_) => add(self.integer(), self.item_type(&member).unwrap_or_else(|| self.any())),
                 Shape(_) | Class(..) | Intersection(_) => {
+                    let string = &self.basic().string;
+                    let index = self.index_of(&member);
+                    // An object can have fields that its class does not declare, such as those of
+                    // a child class. Only an index with string keys gives their type.
+                    if member.class().is_some() && !index.iter().any(|entry| self.is_sub(string, &entry.key)) {
+                        let names = self.fields(&member).unwrap_or_default().into_keys().map(|name| self.literal(name));
+                        let keys = names.chain(index.into_iter().map(|entry| entry.key));
+                        add(self.union(keys.chain([string.clone()]).collect()), self.unknown());
+                        continue;
+                    }
                     for (name, field) in self.fields(&member).unwrap_or_default() {
                         add(self.literal(name), field.ty);
                     }
-                    for entry in self.index_of(&member) {
+                    for entry in index {
                         add(entry.key, entry.val);
-                    }
-                    if member.class().is_some() {
-                        add(self.basic().string.clone(), self.any());
                     }
                 }
                 kind => {
@@ -309,21 +317,24 @@ impl Checker {
             }
         }
         let all = |list: Vec<Type>| if list.is_empty() { self.any() } else { self.union(list) };
-        let next = Behavior { intrinsic: Some(Intrinsic::Next), ..Behavior::default() };
-        self.iterator(all(keys), self.non_nil(&all(vals)), Some(Rc::new(next)))
+        (all(keys), self.non_nil(&all(vals)))
     }
 
-    fn iterator(&self, key: Type, val: Type, behavior: Option<Rc<Behavior>>) -> Type {
-        self.new_fn(Function {
+    /// The three values that a `for` takes: a function that gives the items of its state, that
+    /// state, and what stands before the first key.
+    fn iterate(&self, state: Type, start: Type, key: Type, val: Type) -> Vec<Pack> {
+        let next = Behavior { intrinsic: Some(Intrinsic::Next), ..Behavior::default() };
+        let iterator = self.new_fn(Function {
             vararg: Some(self.any()),
             rets: Some(Rc::new(vec![Pack::of(vec![key, val])])),
-            behavior,
+            behavior: Some(Rc::new(next)),
             is_library: true,
             ..Function::default()
-        })
+        });
+        vec![Pack::of(vec![iterator, state, start])]
     }
 
-    fn call_ipairs(&self, target: NodeId) -> Type {
+    fn call_ipairs(&self, target: NodeId) -> Vec<Pack> {
         let given = self.list_in_place(target).unwrap_or_else(|| self.expr(target, None));
         let t = self.need(target, &given, "iterate over");
         let mut item = None;
@@ -342,7 +353,7 @@ impl Checker {
             }
         }
         let item = item.map_or_else(|| self.any(), |item| self.non_nil(&item));
-        self.iterator(self.integer(), item, None)
+        self.iterate(t, self.literal(position_key(0)), self.integer(), item)
     }
 
     /// The table that `node` makes from several others, or None when a type does not say which

@@ -260,3 +260,33 @@ local async = {}
 --- @param func fun(...: T..., callback: fun(...: R...)): any
 --- @return async fun(...: T...): R...
 function async.wrap(argc, func) end
+
+--- The minor versions of Neovim, as `vim.fn.has` takes them, with some that do not exist yet.
+--- Each `neovim-<version>.lua` says which of them that version has.
+--- @alias vim.release
+---| 'nvim-0.5'|'nvim-0.5.0'
+---| 'nvim-0.6'|'nvim-0.6.0'
+---| 'nvim-0.7'|'nvim-0.7.0'
+---| 'nvim-0.8'|'nvim-0.8.0'
+---| 'nvim-0.9'|'nvim-0.9.0'
+---| 'nvim-0.10'|'nvim-0.10.0'
+---| 'nvim-0.11'|'nvim-0.11.0'
+---| 'nvim-0.12'|'nvim-0.12.0'
+---| 'nvim-0.13'|'nvim-0.13.0'
+---| 'nvim-0.14'|'nvim-0.14.0'
+---| 'nvim-0.15'|'nvim-0.15.0'
+---| 'nvim-0.16'|'nvim-0.16.0'
+---| 'nvim-0.17'|'nvim-0.17.0'
+---| 'nvim-0.18'|'nvim-0.18.0'
+---| 'nvim-0.19'|'nvim-0.19.0'
+---| 'nvim-0.20'|'nvim-0.20.0'
+---| 'nvim-0.21'|'nvim-0.21.0'
+---| 'nvim-0.22'|'nvim-0.22.0'
+---| 'nvim-0.23'|'nvim-0.23.0'
+---| 'nvim-0.24'|'nvim-0.24.0'
+---| 'nvim-0.25'|'nvim-0.25.0'
+---| 'nvim-0.26'|'nvim-0.26.0'
+---| 'nvim-0.27'|'nvim-0.27.0'
+---| 'nvim-0.28'|'nvim-0.28.0'
+---| 'nvim-0.29'|'nvim-0.29.0'
+---| 'nvim-0.30'|'nvim-0.30.0'

@@ -132,3 +132,42 @@ function M.right() conf, size = 'a', 2 end
 "#,
     );
 }
+
+/// Nothing declares these, so a test through `_G` is the only proof that they exist.
+#[test]
+fn a_test_through_the_table_of_globals_proves_that_a_global_exists() {
+    expects(
+        r#"
+function M.compared()
+  if _G.Other ~= nil then print(Other) end
+  if _G.Other == nil then print(Other) end -- expect: undefined-global
+  print(Other) -- expect: undefined-global
+end
+function M.truthy()
+  if _G.Other then print(Other.get) end -- expect: need-check-unknown
+  if not _G.Other then return end
+  print(Other)
+end
+function M.by_its_own_name()
+  if Other ~= nil then print(Other) end -- expect: undefined-global
+  if Other and Other.x then return end -- expect: undefined-global
+  if type(Other) == 'table' then return end -- expect: undefined-global
+end
+function M.typed()
+  if type(_G.Other) == 'string' then need(Other) end
+  if type(_G.Other) ~= 'string' then print(Other) end -- expect: undefined-global
+end
+function M.emptied(value) -- expect: missing-param-type
+  _G.Own = value -- expect: shared-name
+  if not _G.Own then return end
+  print(Own)
+  _G.Own = nil -- expect: shared-name
+  print(Own) -- expect: undefined-global
+end
+function M.in_a_later_function()
+  if not _G.Other then return end
+  return function() print(Other) end -- expect: undefined-global
+end
+"#,
+    );
+}

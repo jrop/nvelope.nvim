@@ -1489,7 +1489,22 @@ impl Checker {
         known.or_else(|| Some(self.returned(self.find_module(name)?, &format!("require '{name}'"))))
     }
 
+    /// What the file at `path` returns. When that is what another file returns, this follows it.
     fn exports(&self, path: &str) -> Type {
+        let mut seen = vec![path.to_string()];
+        loop {
+            let found = self.own_exports(&seen[seen.len() - 1]);
+            let TypeKind::Ref(decl, _) = &found.kind else { return found };
+            let Expansion::Exports(next) = &decl.expansion else { return found };
+            if seen.contains(next) {
+                // Files that return only each other's value never load.
+                return self.any();
+            }
+            seen.push(next.clone());
+        }
+    }
+
+    fn own_exports(&self, path: &str) -> Type {
         let file = self.file(path);
         self.learn(&file);
         // What this says depends on another file, so no cache may keep an answer.

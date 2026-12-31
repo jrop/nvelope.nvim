@@ -2,8 +2,8 @@
 use crate::check::{Checker, Code};
 use crate::check::place::Step;
 use crate::check::program::constant;
-use crate::check::state::{Change, Effects};
-use crate::check::types::{ClassDecl, Field, Kind as TypeKind, Pack, Shape, Type};
+use crate::check::state::{Change, Effects, State};
+use crate::check::types::{ClassDecl, Field, Kind as TypeKind, Shape, Type};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op};
 use std::rc::Rc;
@@ -27,6 +27,15 @@ fn holds_any(t: &Type) -> bool {
 fn states(shape: &Shape, key: &Type) -> bool {
     let Some(name) = key.literal() else { return false };
     shape.fields.borrow().get(name).is_some_and(|field| field.stated)
+}
+
+/// A number that counts from the length of a list.
+pub(super) struct Count {
+    pub list: NodeId,
+    /// How much more than the length it is.
+    pub past: f64,
+    /// The state in which a variable got the length, or None when the code reads it here.
+    read_in: Option<State>,
 }
 
 /// Variables
@@ -153,6 +162,7 @@ impl Checker {
         self.check_object(node, &base, &key);
         self.check_access(node, &base, &key);
         let place = self.place(node);
+        let writes_last = matches!(self.past_last(left, right), Some(0.0 | 1.0));
         if key.string_literal().is_some() && file.is_vendorable && is_environment(&base) {
             self.report(node, Code::SharedName, || {
                 "every copy of this module writes this global; give each copy its own name".into()
@@ -209,15 +219,13 @@ impl Checker {
             tables: table.map(|table| (table, now.clone())).into_iter().collect(),
             ..Effects::default()
         });
-        if let Some(place) = place.filter(|_| !now.is_any() || value.is_some()) {
+        // The last item is another one after a nil, and nothing is known about that one.
+        let last = self.place(left).filter(|_| writes_last).map(|list| self.last_place(list));
+        if let Some(place) = place.filter(|place| last != Some(*place) && (!now.is_any() || value.is_some())) {
             self.know(place, now.clone());
         }
-        let is_operator = matches!(
-            tree.kind(tree.strip(right)),
-            Kind::Binary { .. } | Kind::Unary { .. } | Kind::Index { .. } | Kind::Call { .. }
-        );
-        if is_computed && is_operator && let Some(list) = self.place(left) {
-            self.know(self.last_place(list), now);
+        if let Some(last) = last.filter(|_| !now.is_nil()) {
+            self.know(last, now);
         }
     }
 
@@ -248,10 +256,12 @@ impl Checker {
     ) -> Type {
         let file = self.current();
         let tree = file.tree();
-        let (class, at) = match tree.kind(node) {
+        let (class, at, is_past_last) = match tree.kind(node) {
             // A cast may have made the variable more than the class, such as callable.
-            Kind::Index { left, right, .. } => (self.class_table(*left), *right),
-            _ => (None, node),
+            Kind::Index { left, right, .. } => {
+                (self.class_table(*left), *right, self.past_last(*left, *right).is_some_and(|by| by >= 0.0))
+            }
+            _ => (None, node, false),
         };
         if let (Some(class), None) = (&class, key.literal()) {
             self.find_next_in(class, Some(self.any()));
@@ -283,7 +293,7 @@ impl Checker {
             return got.clone();
         };
         if got.is_nil() && is_indexed && matches!(base.kind, TypeKind::Array(_) | TypeKind::Tuple(_)) {
-            if !matches!(tree.kind(tree.strip(at)), Kind::Unary { op: Op::Length, .. }) {
+            if !is_past_last {
                 self.report(node, Code::AssignTypeMismatch, || {
                     "a nil inside a list ends it early; use table.remove".into()
                 });
@@ -342,24 +352,48 @@ impl Checker {
 
     /// Runs `read`, which evaluates what a statement assigns to `targets`. A function in it runs
     /// after the assignment, as in `id = on_event(function() stop(id) end)`.
-    pub(super) fn while_assigning(&self, targets: &[NodeId], read: impl FnOnce() -> Vec<Pack>) -> Vec<Pack> {
+    pub(super) fn while_assigning<T>(&self, targets: &[NodeId], read: impl FnOnce() -> T) -> T {
         let before = self.flow().assigning.borrow().clone();
         let mut assigning = (*before).clone();
         assigning.extend(targets.iter().filter_map(|target| self.binding(*target)));
         *self.flow().assigning.borrow_mut() = assigning.into();
-        let packs = read();
+        let out = read();
         *self.flow().assigning.borrow_mut() = before;
-        packs
+        out
     }
 
-    /// Whether `node` is 1 or more for certain, as in `1` and `#list + 1`.
-    pub(super) fn is_index(&self, node: NodeId) -> bool {
+    /// The length that `node` counts from, as in `#list + 1`.
+    pub(super) fn counted_from(&self, node: NodeId) -> Option<Count> {
         let file = self.current();
         let tree = file.tree();
-        if let Some(Key::Number(value)) = constant(tree, node) {
-            return value >= 1.0;
-        }
-        let Kind::Binary { left, op: Op::Add, right, .. } = tree.kind(node) else { return false };
-        matches!(tree.kind(tree.strip(*left)), Kind::Unary { op: Op::Length, .. }) && self.is_index(tree.strip(*right))
+        let node = tree.strip(node);
+        let (counted, by, op) = match tree.kind(node) {
+            Kind::Name { .. } => {
+                let (state, variable) = (self.copy_state(), self.place(node)?);
+                let count = self.counted_from(self.meaning_in(&state, variable)?.node)?;
+                let (_, then) = self.condition_in(&state, variable)?;
+                return Some(Count { read_in: count.read_in.or(Some(then)), ..count });
+            }
+            Kind::Unary { op: Op::Length, right, .. } => {
+                return Some(Count { list: *right, past: 0.0, read_in: None });
+            }
+            Kind::Binary { left, op: op @ (Op::Add | Op::Subtract), right, .. } => match constant(tree, *right) {
+                Some(Key::Number(by)) => (*left, by, *op),
+                _ => match constant(tree, *left)? {
+                    Key::Number(by) if *op == Op::Add => (*right, by, *op),
+                    _ => return None,
+                },
+            },
+            _ => return None,
+        };
+        let count = self.counted_from(counted)?;
+        Some(Count { past: if op == Op::Add { count.past + by } else { count.past - by }, ..count })
+    }
+
+    /// How far `key` goes past the last item of `list`: 0 for that item, and 1 for a new one.
+    fn past_last(&self, list: NodeId, key: NodeId) -> Option<f64> {
+        let count = self.counted_from(key)?;
+        let is_longer = count.read_in.is_some_and(|then| self.copy_state().gains_items(&then));
+        (!is_longer && self.place(count.list)? == self.place(list)?).then_some(count.past)
     }
 }

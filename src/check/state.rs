@@ -12,7 +12,7 @@ pub struct Condition {
     pub node: NodeId,
     pub uses: Vec<Place>,
     /// What it says about other places when it is truthy, and when it is not.
-    pub told: Option<[Told; 2]>,
+    pub told: [Told; 2],
 }
 
 /// What a test of a variable says about other places.
@@ -21,11 +21,33 @@ pub struct Told {
     pub dead: Option<Dead>,
 }
 
-/// The values of one call, which vary together.
+/// The values of a list of expressions.
+pub struct Values {
+    pub packs: Vec<Pack>,
+    /// For each expression, the state after it, and what its first value says when it is truthy,
+    /// and when it is not.
+    pub told: Vec<(State, [Told; 2])>,
+}
+
+impl Values {
+    /// A value that code does not test, such as a class.
+    pub fn of(t: Type) -> Values {
+        Values { packs: vec![Pack::of(vec![t])], told: Vec::new() }
+    }
+}
+
+/// Values that vary together, such as those of one call, or two that are equal.
 pub struct Group {
     /// Each place, by its position among the values.
     pub places: Rc<Vec<(usize, Place)>>,
     pub packs: Vec<Pack>,
+}
+
+impl Group {
+    /// The last position of a place among the values.
+    pub fn slot_of(&self, place: Place) -> Option<usize> {
+        self.places.iter().rev().find(|(_, other)| *other == place).map(|(slot, _)| *slot)
+    }
 }
 
 /// Why no run reaches a point.
@@ -63,6 +85,13 @@ pub enum Change {
     Assigned(Place),
     /// Code changed tables that other places may hold too.
     Did(Rc<Effects>),
+}
+
+impl Change {
+    /// Whether it can end what was known before it.
+    fn can_undo(&self) -> bool {
+        matches!(self, Change::Assigned(_) | Change::Did(_))
+    }
 }
 
 struct Link {
@@ -128,6 +157,12 @@ impl State {
         out
     }
 
+    /// Whether code gave some list an item after `then`.
+    pub fn gains_items(&self, then: &State) -> bool {
+        let adds = |effects: &Effects| effects.fields.contains_key(&Step::Item);
+        self.since(then).any(|change| matches!(change, Change::Did(effects) if adds(effects)))
+    }
+
     /// The point where two states went apart.
     fn fork(&self, other: &State) -> State {
         let (mut a, mut b) = (self.last.as_ref(), other.last.as_ref());
@@ -188,8 +223,12 @@ impl Checker {
         let (is_item, value) = {
             let places = self.places.borrow();
             let step = places.step(place);
-            if effects.unknown && step.is_some() || effects.shrinks && places.goes_through_item(place) {
+            let is_length = step == Some(&Step::Length);
+            if effects.unknown && step.is_some() || effects.shrinks && (is_length || places.goes_through_item(place)) {
                 return true;
+            }
+            if is_length {
+                return effects.fields.get(&Step::Item).is_some_and(|value| self.has_nil(value));
             }
             (step == Some(&Step::Item), step.and_then(|step| effects.fields.get(step)))
         };
@@ -241,14 +280,13 @@ impl Checker {
     pub(super) fn group_in(&self, state: &State, place: Place) -> Option<Rc<Group>> {
         let of_place = state.changes().find_map(|change| match change {
             Change::OneOf(other, group) if *other == place => Some(Some(group.clone())),
-            Change::Assigned(other) if *other == place => Some(None),
-            _ => None,
+            _ => self.undoes(change, place, None).then_some(None),
         });
         of_place.flatten()
     }
 
     /// The expression that a variable stands for, and the state in which it got it.
-    fn condition_in(&self, state: &State, variable: Place) -> Option<(Rc<Condition>, State)> {
+    pub(super) fn condition_in(&self, state: &State, variable: Place) -> Option<(Rc<Condition>, State)> {
         let link = state.links().find(|link| match &link.change {
             Change::Means(other, _) | Change::Assigned(other) => *other == variable,
             _ => false,
@@ -260,11 +298,23 @@ impl Checker {
     /// The expression that a variable stands for, when it still means the same.
     pub(super) fn meaning_in(&self, state: &State, variable: Place) -> Option<Rc<Condition>> {
         let (condition, then) = self.condition_in(state, variable)?;
+        self.are_unchanged(state, &then, &condition.uses).then_some(condition)
+    }
+
+    /// Whether the places still hold in `state` what they held in the earlier `then`.
+    pub(super) fn are_unchanged(&self, state: &State, then: &State, places: &[Place]) -> bool {
+        let later: Vec<&Change> = state.since(then).filter(|change| change.can_undo()).collect();
         let is_stale = |place: &Place| {
-            let fact = self.fact_in(&then, *place);
-            state.since(&then).any(|change| self.undoes(change, *place, fact.as_ref()))
+            let fact = self.fact_in(then, *place);
+            later.iter().any(|change| self.undoes(change, *place, fact.as_ref()))
         };
-        (!condition.uses.iter().any(is_stale)).then_some(condition)
+        later.is_empty() || !places.iter().any(is_stale)
+    }
+
+    /// Whether code gave `place` another value after `then`, whatever happened to its fields.
+    pub(super) fn is_assigned(&self, state: &State, then: &State, place: Place) -> bool {
+        let places = self.places.borrow();
+        state.since(then).any(|change| matches!(change, Change::Assigned(other) if places.depends(place, *other)))
     }
 
     /// What each result of a test says that was not known before it.
@@ -279,12 +329,15 @@ impl Checker {
     /// What a test of a variable says about places that did not change since it got its value.
     pub(super) fn told_by(&self, state: &State, variable: Place) -> Option<[Told; 2]> {
         let (condition, then) = self.condition_in(state, variable)?;
+        Some(condition.told.each_ref().map(|told| self.still_told(state, &then, told)))
+    }
+
+    /// What is left of `told`, which held in `then`, in the later `state`.
+    pub(super) fn still_told(&self, state: &State, then: &State, told: &Told) -> Told {
         let is_fresh = |(place, t): &&(Place, Type)| {
-            !state.since(&then).any(|change| self.undoes(change, *place, Some(t)))
+            !state.since(then).any(|change| self.undoes(change, *place, Some(t)))
         };
-        Some(condition.told.as_ref()?.each_ref().map(|told| {
-            Told { facts: told.facts.iter().filter(is_fresh).cloned().collect(), dead: told.dead }
-        }))
+        Told { facts: told.facts.iter().filter(is_fresh).cloned().collect(), dead: told.dead }
     }
 
     /// What is known about these variables alone.
@@ -330,10 +383,7 @@ impl Checker {
         let mut out = fork.clone();
         for side in [&a, &b] {
             let changes: Vec<&Change> = side.since(&fork).collect();
-            let is_undoing = |change: &&&Change| {
-                !matches!(change, Change::Holds(..) | Change::Means(..) | Change::OneOf(..))
-            };
-            changes.iter().rev().filter(is_undoing).for_each(|change| out.add((*change).clone()));
+            changes.iter().rev().filter(|change| change.can_undo()).for_each(|change| out.add((*change).clone()));
         }
         for place in held(a.since(&fork).chain(b.since(&fork))) {
             if let (Some(t), Some(other)) = (self.fact_in(&a, place), self.fact_in(&b, place)) {

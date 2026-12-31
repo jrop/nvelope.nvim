@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// How many steps the check of one file can take. The largest file of a real project takes
-/// about 20,000.
+/// about 30,000.
 pub(super) const MOST_STEPS: u64 = 1_000_000;
 
 /// The work on one file.

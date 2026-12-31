@@ -80,3 +80,128 @@ For now, `types.check(value, 'myplugin.User')` stays the way to give an unknown
 value a type. Schemas would add two things: 1. output that differs from the
 input, such as a string parsed into a date, and 2. schemas built at runtime from
 smaller ones.
+
+## Compare what `nvl check` says about real plugins
+
+A change to the checker could show which findings it adds and removes in plugins that nobody wrote
+for `nvl`. The sibling plugins do not show this, because their code already pleases the checker. An
+example is a check of three plugins on 2026-12-30:
+
+1. `nvl` said that code in mini.surround never runs, although it runs each time.
+2. So it checked nothing below that code, and hid real findings.
+3. No sibling plugin had this problem. In mini.surround it was easy to see.
+
+The plan is to pin a few plugins, such as oil.nvim, flash.nvim, and mini.surround, each at a commit,
+and to record the findings of each one. A change to the checker then gives a difference to read.
+The record is not a list of right answers: some findings in it can be wrong.
+
+What is still open:
+
+- **Where the plugins come from.** A download makes the tests need a network, and a copy in this
+  repository brings the licenses of others with it.
+- **Which Neovim.** The findings depend on its version, so the record needs one that is pinned.
+- **Whether a difference fails CI**, or a script only prints it.
+
+## Read `any` as `unknown` (to consider)
+
+A project could ask `nvl check` for no unchecked `any` at all. This is not decided:
+the user wants to think about it more before nvelope commits to it.
+
+The current rules miss many values. `explicit-any` reports an `any` that somebody
+wrote, and `implicit-any` reports a variable that ended up as `any`. An example of
+what both miss is a function that takes `opts: table` and returns `opts.name` as a
+`string`. The field of a bare `table` is `any`, so nothing checks it.
+
+What the discussion settled:
+
+- The mode is opt-in and off by default. A project that does not ask for it sees no
+  change.
+- It is an option and not a diagnostic, because it changes types, and so also what
+  hover shows. A level under `diagnostics` changes only what is reported.
+- When it is on, the checker reads each `any` as `unknown`. Code then has to narrow
+  or cast the value before it uses it, and `need-check-unknown` reports the rest.
+- Casts stay allowed. `unchecked-cast` is the separate rule about them.
+
+A trial on 2026-12-29 needed about 10 changed lines. `Pool::new` put `unknown` in the
+place of `any`, and the fallback after a reported error stayed a real `any`, so that
+one mistake does not give many findings. With the option off, all 392 checker tests
+passed. With it on, 60 failed, and nobody has looked at each one. The 13 projects got
+537 new findings, 317 of them under `lua/`.
+
+What is still open:
+
+- **The name.** The user suggested `"compiler_options": { "any-is-unknown": true }`.
+  The other proposal is `"check": { "any_is_unknown": true }`, because `nvl check`
+  reads it and the manifest writes its keys with underscores.
+- **Callbacks.** `fun(...: any)` usually means any function, but `fun(...: unknown)`
+  rejects a function that takes an `integer`. Keeping `any` in the parameters of a
+  function type avoids that, and leaves a small hole.
+- **Variables with a type.** `--- @type string[]` above a variable is today's fix for
+  an `any`, also for a value from FFI. With the option it is an error, so such a value
+  needs a test or a cast, and `unchecked-cast` can then report the cast.
+- **Library types.** Better types for functions such as `vim.fn.mode()`, `select()`
+  and `assert()` would remove findings that are not the project's fault. That helps
+  every project, with or without the option.
+
+## A typed `match` (to consider)
+
+A project could pick code by the tag of a union, with `nvl check` proving that each case
+is covered. This is not decided: the user wants to think about it more before nvelope
+commits to it.
+
+```lua
+match(shape, { circle = c -> c.radius, square = q -> q.side })
+match(shape, { circle = c -> c.radius, _ = other -> #other.kind })
+match(event, { open = o -> #o.path, close = c -> c.code }, 'type')
+```
+
+The tag is the field `kind`, unless the last argument names another one. `_` takes every
+kind without an arm. The call gives the union of what the arms return.
+
+What `match` adds is an expression, not more safety. An `if` chain that misses a kind is
+already found, by `missing-return` or by a last call that takes `never`. Each call of
+`match` also makes a table and often closures, and a `return` in an arm leaves only that
+arm.
+
+What the discussion settled:
+
+- It is a plain Lua function with a plain annotation. It needs no code generator and no
+  intrinsic:
+
+  ```lua
+  --- @generic T, R
+  --- @param value T
+  --- @param arms { [K in T['kind']]: fun(v: T & { kind: K }): R }
+  --- @return R
+  ```
+
+- Its body needs casts, because the checker cannot link the arm to the value. A built-in
+  module, such as `nvl.match`, would keep them in one place.
+- Several kinds share an arm through a shared function, as in
+  `{ square = sided, tri = sided }`. This stays exhaustive, but `sided` needs a `@param`.
+- `_` gets the whole union, as in Rust. To give it only the kinds that are left would need
+  a new type feature.
+
+A trial on 2026-12-29 changed about 90 lines of the checker, and all the calls above got
+the right types and findings. These are the general rules that it needed:
+
+1. `{ [K in Keys]: V }` has a field for each literal in `Keys`. Today only `keyof` works, and
+   anything else becomes a table with string keys.
+2. The keys of a mapped type can come from an earlier argument, such as `T['kind']`.
+3. `Shape & { kind: 'circle' }` is only the members of `Shape` that have that tag.
+4. Each function in a table adds to the result `R`. Today the first one fixes it.
+5. `{ [F]: K }` has a named field once `F` is a literal. Only the tag name needs this.
+6. An overload does not fit a table that lacks a field it requires. Only `_` needs this.
+
+With rules 1 to 5, all checker tests passed and the findings in the 13 projects stayed the
+same. Rule 6 also left the projects alone, but broke the test
+`a_float_needs_its_size_and_its_position`.
+
+What is still open:
+
+- **Whether it is worth it.** The sibling plugins had few chains of `elseif` on a tag.
+- **A false error.** In the trial, a call with a value and arms keyed by `keyof M` was
+  reported although it was right.
+- **Rule 6.** It needs a form that keeps the finding of that test.
+- **A misspelled tag name.** It is an error, but the message does not name the mistake.
+- **Editors.** Nobody has tested whether LuaLS or emmylua can solve the annotation.

@@ -95,7 +95,6 @@ end
 --- not load.
 --- @param paths string[]
 --- @param path string  the file to write
---- @diagnostic disable-next-line: unused-function
 function M.list(paths, path)
   local out = assert(io.open(path, 'wb'))
   if pcall(require, 'jit.util') then
