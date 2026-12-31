@@ -192,6 +192,18 @@ function vim.tbl_isempty(...) end
 --- @return L
 function vim.list_extend(dst, src, start, finish) end
 
+--- Neovim leaves out that the list is empty for a mark that does not exist.
+--- @param buf integer
+--- @param ns_id integer
+--- @param id integer
+--- @param opts vim.api.keyset.get_extmark
+--- @return [integer, integer, vim.api.keyset.extmark_details?]|[]
+function vim.api.nvim_buf_get_extmark_by_id(buf, ns_id, id, opts) end
+
+--- Neovim leaves out that this returns something.
+--- @return boolean
+function vim.in_fast_event() end
+
 --- @shares_name name
 function vim.api.nvim_create_augroup(name, ...) end
 --- @shares_name name

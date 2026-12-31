@@ -62,6 +62,8 @@ pub struct Usage {
     pub escapes: HashSet<BindingId>,
     /// The calls whose first argument is the variable.
     pub given_to: HashMap<BindingId, Vec<NodeId>>,
+    /// What each declaration gives its variable.
+    pub values: HashMap<BindingId, NodeId>,
     /// The variables of a new table that the code only sets fields of, and then uses once. Such
     /// a variable says no more than its table in that place would.
     pub used_once: HashSet<BindingId>,
@@ -77,7 +79,7 @@ impl Usage {
         let mut callees: HashSet<NodeId> = HashSet::new();
         let mut call_of: HashMap<NodeId, NodeId> = HashMap::new();
         let mut writes: Vec<(BindingId, Option<NodeId>)> = Vec::new();
-        let (mut holds_new, mut filled) = (HashSet::new(), HashSet::new());
+        let mut filled = HashSet::new();
         let mut uses: HashMap<BindingId, usize> = HashMap::new();
         tree.visit(tree.root, |visit, node, _| {
             let kind = tree.kind(node);
@@ -103,9 +105,8 @@ impl Usage {
                 }
             }
             if let Kind::Local { names: declared, values, .. } = kind {
-                let tables = declared.items.iter().zip(&values.items);
-                let tables = tables.filter(|(_, value)| matches!(tree.kind(**value), Kind::Table { .. }));
-                holds_new.extend(tables.filter_map(|(name, _)| names.binding_of(*name)));
+                let given = declared.items.iter().zip(&values.items);
+                out.values.extend(given.filter_map(|(name, value)| Some((names.binding_of(*name)?, *value))));
             }
             if let Kind::Assign { targets, .. } = kind {
                 filled.extend(targets.items.iter().filter_map(|target| match tree.kind(*target) {
@@ -135,7 +136,8 @@ impl Usage {
             }
             Next::Go
         });
-        out.used_once = holds_new.into_iter().filter(|binding| uses.get(binding) == Some(&1)).collect();
+        let tables = out.values.iter().filter(|(_, value)| matches!(tree.kind(**value), Kind::Table { .. }));
+        out.used_once = tables.map(|(binding, _)| *binding).filter(|binding| uses.get(binding) == Some(&1)).collect();
         for (binding, owner) in writes {
             if declared_in.get(&binding).copied().flatten() != owner {
                 out.closure_writes.insert(binding);

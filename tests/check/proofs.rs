@@ -2,6 +2,27 @@
 use super::expects;
 
 #[test]
+fn what_a_recursive_call_proves_says_nothing_about_the_variables_of_its_caller() {
+    expects(
+        r#"
+local maps = { [2] = 'b' } --- @type table<integer, string>
+--- @param win integer
+--- @param again boolean
+--- @return boolean
+local function has(win, again)
+  if not again then return maps[win] ~= nil end
+  if has(2, false) then
+    print(maps[win]:upper()) -- expect: need-check-nil
+  end
+  return false
+end
+
+return has
+"#,
+    );
+}
+
+#[test]
 fn a_return_cast_can_name_the_type_that_the_call_solves() {
     expects(
         "

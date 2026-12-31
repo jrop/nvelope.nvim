@@ -235,12 +235,11 @@ function module(name, ...) end
 function newproxy(meta) end
 
 string = {}
---- @intrinsic string.byte
+--- @overload fun(s: string|number, from: integer, to: integer): integer?...
 --- @param s string|number
 --- @param from? integer
---- @param to? integer
---- @return integer ...
-function string.byte(s, from, to) end
+--- @return integer?
+function string.byte(s, from) end
 --- @param ... integer
 --- @return string
 function string.char(...) end

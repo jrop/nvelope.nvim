@@ -223,3 +223,34 @@ print(('x'):match('y'):upper()) -- expect: need-check-nil
 "#,
     );
 }
+
+#[test]
+fn shows_every_way_that_a_function_returns() {
+    let source = "--- @param count integer?
+local function text(count)
+  if count == nil then return 'none' end
+  return count
+end
+--- @param count integer?
+local function pair(count)
+  if count == nil then return nil, 'none' end
+  return count
+end
+--- @param count integer?
+local function quiet(count)
+  if count == nil then return end
+  return count
+end
+print(text(1), pair(1), quiet(1))
+local a = text --- @type string
+local b = pair --- @type string
+local c = quiet --- @type string
+return { a, b, c }
+";
+    let found = check(&project(&[("lua/demo/init.lua", source)]).0);
+    let mut shown = Vec::new();
+    for finding in &found {
+        shown.push(finding.message.split_once("): ").expect("the function returns").1);
+    }
+    assert_eq!(shown, ["integer|'none'`", "(nil, 'none')|(integer)`", "integer?`"]);
+}

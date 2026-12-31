@@ -1,6 +1,35 @@
 use crate::{expects, expects_with};
 
 #[test]
+fn a_comment_about_one_parameter_of_a_field_leaves_the_others_to_the_place_of_the_table() {
+    expects(
+        r#"
+--- @class demo.Options
+--- @field join fun(count: integer, name: string): string
+--- @param options demo.Options
+local function run(options) return options.join(1, 'x') end
+print(run({
+  --- @param count integer
+  join = function(count, name) return name:upper() .. (count + 1) end,
+}))
+print(run({
+  --- @param count integer
+  join = function(count, name) return name + count end, -- expect: operand-type-mismatch
+}))
+print(run({
+  --- @param count string
+  join = function(count, name) return name .. count end, -- expect: assign-type-mismatch
+}))
+--- @param options demo.Options
+return function(options)
+  --- @param count integer
+  options.join = function(count, name) return name:upper() .. (count + 1) end
+end
+"#,
+    );
+}
+
+#[test]
 fn lets_a_table_grow_and_knows_its_fields() {
     expects(
         r#"

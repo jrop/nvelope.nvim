@@ -7,7 +7,7 @@ use crate::check::lua_pattern::{self, Capture};
 use crate::check::place::Place;
 use crate::check::program::File;
 use crate::check::relate::Subst;
-use crate::check::state::{Change, Dead, Effects, State};
+use crate::check::state::{Change, Dead, Effects, State, Write};
 use crate::check::types::{BodyKey, ClassDecl, Closure, Function, Intrinsic, Kind as TypeKind, Pack, Param, Type};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, Next, NodeId, Op, Tree, Visit};
@@ -52,6 +52,24 @@ pub(super) struct Site {
 
 pub(super) fn is_function(tree: &Tree, node: NodeId) -> bool {
     matches!(tree.kind(tree.strip(node)), Kind::Function { .. } | Kind::Arrow { .. })
+}
+
+/// The call `make(...)` in a function that only does `return make(...)`.
+fn passing_call(tree: &Tree, body: NodeId) -> Option<NodeId> {
+    let value = match tree.kind(body) {
+        Kind::FunctionBody { body: code, .. } => match tree.statements(*code) {
+            [only] => match tree.kind(*only) {
+                Kind::Return { values, .. } => values.items.first().filter(|_| values.items.len() == 1).copied()?,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        Kind::Arrow { body: value, .. } => *value,
+        _ => return None,
+    };
+    let Kind::Call { arguments, .. } = tree.kind(value) else { return None };
+    let passes_rest = matches!(&arguments.items[..], [only] if matches!(tree.kind(*only), Kind::Vararg { .. }));
+    passes_rest.then_some(value)
 }
 
 /// Whether an argument has a literal that the parameter's type gives its type.
@@ -163,22 +181,37 @@ impl Checker {
     }
 
     pub(super) fn add_effects(&self, out: &mut Effects, more: &Effects) {
-        self.add_values(&mut out.fields, &more.fields);
-        self.add_values(&mut out.tables, &more.tables);
+        for (step, Write { value, holds }) in &more.fields {
+            let both = match out.fields.get(step) {
+                Some(known) => {
+                    Write { value: self.either(&known.value, value), holds: self.either(&known.holds, holds) }
+                }
+                None => Write { value: value.clone(), holds: holds.clone() },
+            };
+            out.fields.insert(step.clone(), both);
+        }
+        self.add_tables(&mut out.tables, &more.tables);
         out.unknown |= more.unknown;
         out.shrinks |= more.shrinks;
     }
 
-    fn add_values<K: Clone + Ord>(&self, out: &mut BTreeMap<K, Type>, more: &BTreeMap<K, Type>) {
-        for (key, t) in more {
-            let both = out.get(key).map_or_else(|| t.clone(), |known| self.either(known, t));
-            out.insert(key.clone(), both);
+    fn add_tables(&self, out: &mut BTreeMap<Place, Type>, more: &BTreeMap<Place, Type>) {
+        for (table, t) in more {
+            let both = out.get(table).map_or_else(|| t.clone(), |known| self.either(known, t));
+            out.insert(*table, both);
         }
     }
 
     /// Forgets what a call may have changed. Without a callee, nothing describes the code that
-    /// runs. `is_proven` says whether the call proved something that its own changes can end.
-    pub(super) fn after_call(&self, callee: Option<&Type>, arguments: &[Argument], is_proven: bool) {
+    /// runs. `is_proven` says whether the call proved something that its own changes can end, and
+    /// `left` what the callee leaves in the variables that the current code sees too.
+    pub(super) fn after_call(
+        &self,
+        callee: Option<&Type>,
+        arguments: &[Argument],
+        is_proven: bool,
+        left: &BTreeMap<Place, Type>,
+    ) {
         let (file, frame) = (self.current(), self.frame());
         let callee = callee.cloned().unwrap_or_else(|| self.any());
         let types = self.types_of(arguments);
@@ -195,12 +228,8 @@ impl Checker {
         let callbacks = types.iter().enumerate().filter(|(_, t)| t.body().is_some());
         calls.extend(callbacks.map(|(i, t)| Call { callee: callee.clone(), callback: Some((t.clone(), i)) }));
         frame.summary.calls.borrow_mut().extend(calls.iter().cloned());
-        let captured: Vec<(BindingId, Place)> = {
-            let closure_writes = &file.source.usage.closure_writes;
-            let visible = frame.visible.borrow();
-            let written = visible.iter().filter(|binding| closure_writes.contains(binding));
-            written.map(|binding| (*binding, self.root(*binding))).filter(|(_, place)| self.fact(*place).is_some()).collect()
-        };
+        let is_known = |(_, place): &(BindingId, Place)| left.contains_key(place) || self.fact(*place).is_some();
+        let captured: Vec<(BindingId, Place)> = self.rewritten().filter(is_known).collect();
         let has_fields = {
             let (state, places) = (frame.state.borrow(), self.places.borrow());
             let forgets_all = |change: &&Change| matches!(change, Change::Did(effects) if effects.unknown);
@@ -227,7 +256,7 @@ impl Checker {
         // Any table that it gets can be the one that it writes with a computed key.
         if !total.tables.is_empty() {
             let any_table = self.union(total.tables.values().cloned().collect());
-            self.add_values(&mut total.tables, &open.into_iter().map(|table| (table, any_table.clone())).collect());
+            self.add_tables(&mut total.tables, &open.into_iter().map(|table| (table, any_table.clone())).collect());
         }
         self.add_change(Change::Did(Rc::new(total)));
         let writes = |binding: &BindingId| {
@@ -238,7 +267,9 @@ impl Checker {
         };
         for (binding, place) in captured {
             if is_unknown || writes(&binding) {
-                self.give_place(place, self.binding_type(binding));
+                let t = self.binding_type(binding);
+                let left = left.get(&place).filter(|_| !is_unknown);
+                self.give_place(place, left.map_or_else(|| t.clone(), |left| self.narrowed(&t, left)));
             }
         }
     }
@@ -710,6 +741,7 @@ impl Checker {
                 || self.finds(t, &Key::String("__call".into()))
         };
         let function = self.call_of(t).filter(|_| t.class().is_none_or(defines_call));
+        let function = function.map(|function| self.passed_on(function));
         let may_be_called =
             matches!(t.kind, TypeKind::Any | TypeKind::Function | TypeKind::Never | TypeKind::Table);
         if function.is_none() && !may_be_called {
@@ -718,10 +750,51 @@ impl Checker {
         function
     }
 
+    /// The function `t`, with the parameters of the one that it only passes its `...` on to.
+    fn passed_on(&self, t: Type) -> Type {
+        let function = t.function().expect("only a function is called").clone();
+        let only_passes = |closure: &Closure| {
+            let body = &closure.body;
+            let is_loose = closure.has_untyped_rest && closure.contextual.is_none();
+            is_loose && passing_call(body.file.tree(), body.node).is_some()
+        };
+        if !function.closure.as_ref().is_some_and(only_passes) {
+            return t;
+        }
+        let other = self.summary_of(&t).and_then(|summary| summary.passes_on_to.borrow().clone());
+        let Some(other) = other else { return t };
+        let is_stated = function.closure.as_ref().is_some_and(|closure| closure.stated);
+        let joined = |other: &Type| {
+            let rets = if is_stated { function.rets.clone() } else { Some(self.returns(other)) };
+            let other = other.function().expect("only a function takes arguments");
+            Function {
+                params: function.params.iter().chain(&other.params).cloned().collect(),
+                tparams: function.tparams.iter().chain(&other.tparams).cloned().collect(),
+                vararg: other.vararg.clone(),
+                after_vararg: other.after_vararg,
+                rets,
+                ..function.clone()
+            }
+        };
+        let overloads = other.function().expect("only a function takes arguments").overloads.clone();
+        let overloads = overloads.iter().map(|overload| self.new_fn(joined(overload))).collect();
+        self.new_fn(Function { overloads, ..joined(&other) })
+    }
+
+    /// Notes the function that the call `node` calls, when the body does nothing else than to pass
+    /// its `...` on to it.
+    fn note_passed_on(&self, node: NodeId, callee: &Type, is_method: bool) {
+        let frame = self.frame();
+        let is_only = frame.body.and_then(|body| passing_call(self.current().tree(), body)) == Some(node);
+        let Some(other) = self.call_of(callee).filter(|_| is_only) else { return };
+        let other = self.passed_on(other);
+        *frame.summary.passes_on_to.borrow_mut() = Some(if is_method { self.without_self(&other) } else { other });
+    }
+
     pub(super) fn call(&self, node: NodeId, want: Option<&Type>) -> Vec<Pack> {
         let mut skipped = None;
         let mut results = self.call_step(node, want, &mut skipped);
-        if self.end_chain(skipped) {
+        if self.end_whole_chain(node, skipped) {
             results.insert(0, Pack::of(vec![self.nil()]));
         }
         results
@@ -772,6 +845,7 @@ impl Checker {
         }
         let mut arguments = self.arguments(&list.items);
         let is_method = receiver.is_some();
+        self.note_passed_on(node, &callee, is_method);
         arguments.list.splice(0..0, receiver);
         let combinations = self.combinations(&callee, arguments);
         let site = Site { node, callee: callee_node, is_method, is_only: combinations.len() == 1 };
@@ -833,7 +907,7 @@ impl Checker {
                     argument.ty = Some(self.expr(argument.node, Some(&self.any())));
                 }
                 results.push(Pack::repeating(self.any()));
-                self.after_call(None, &arguments.list, false);
+                self.after_call(None, &arguments.list, false, &BTreeMap::new());
                 continue;
             };
             let chosen = self.choose(&base, &arguments);
@@ -882,7 +956,8 @@ impl Checker {
             let before = self.copy_state();
             // An overload says only the types. The definition's body says the rest.
             let ran = if base.body().is_some() { &base } else { &chosen };
-            self.after_call(Some(ran), &given, proven.is_some());
+            let left = if is_known { self.left_by(site.callee, ran) } else { BTreeMap::new() };
+            self.after_call(Some(ran), &given, proven.is_some(), &left);
             self.keep_proof(site.node, &before, proven);
             self.write_argument(&function, &behavior, &given);
             if let (Some(Intrinsic::Sort), [list]) = (behavior.intrinsic, &given[..])
@@ -917,7 +992,11 @@ impl Checker {
             let t = known.map_or_else(|| t.clone(), |known| self.either(&known, &t));
             body.file.learned.passed.borrow_mut().entry(body.node).or_default().insert(i, t);
         }
-        if closure.has_untyped_rest {
+        // The call itself checks what the function only passes on.
+        let is_passed_on = body.file.learned.runs.borrow().bodies.get(&body.node).is_some_and(|summary| {
+            summary.passes_on_to.borrow().is_some()
+        });
+        if closure.has_untyped_rest && !is_passed_on {
             let items = arguments.list.iter().skip(params.len()).map(|argument| self.type_of(argument));
             let given = Pack { items: items.collect(), rest: arguments.rest.clone() };
             let mut rests = body.file.learned.passed_rest.borrow_mut();
@@ -1016,14 +1095,6 @@ impl Checker {
     ) -> Option<Vec<Pack>> {
         let first = types.first();
         match intrinsic {
-            Some(Intrinsic::StringByte) if (1..=2).contains(&arguments.len()) => {
-                let byte = self.place(arguments[0].node).and_then(|text| match arguments.get(1) {
-                    Some(at) => self.item_place(text, at.node),
-                    None => Some(self.field_place(text, &Key::Number(1.0))),
-                });
-                let is_known = byte.is_some_and(|byte| self.fact(byte).is_some());
-                return Some(vec![Pack::of(vec![self.optional_if(self.integer(), !is_known)])]);
-            }
             Some(Intrinsic::CoroutineYield) => {
                 self.frame().summary.yields.borrow_mut().push(Pack::of(types.to_vec()));
                 return self.received();
@@ -1072,6 +1143,10 @@ impl Checker {
     }
 
     fn unpacked(&self, list: &Type) -> Option<Vec<Pack>> {
+        if let TypeKind::Union(members) = &list.kind {
+            let each: Option<Vec<_>> = members.iter().map(|member| self.unpacked(member)).collect();
+            return each.map(|packs| packs.concat());
+        }
         if let TypeKind::Tuple(pack) = &list.kind {
             return Some(vec![pack.clone()]);
         }

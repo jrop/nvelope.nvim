@@ -205,3 +205,28 @@ What is still open:
 - **Rule 6.** It needs a form that keeps the finding of that test.
 - **A misspelled tag name.** It is an error, but the message does not name the mistake.
 - **Editors.** Nobody has tested whether LuaLS or emmylua can solve the annotation.
+
+## Remember which values belong together after a join (to consider)
+
+`nvl check` could remember that a branch gave two variables their values together, so a test of one
+would also say something about the other. An example of this is a function that takes
+`k: string|integer`:
+
+```lua
+local index, key
+if k == 'a' then
+  key, index = 'a', 1
+else
+  key = k
+end
+if index then print(key:upper()) end
+```
+
+1. Only the first branch gives `index` a value, and there `key` is `'a'`.
+2. After the `if`, the check joins each variable on its own, so `key` is `string|integer`.
+3. So `if index then` says nothing about `key`, and `nvl check` reports that `key` may be an integer.
+
+The code is correct, so the report is a false error. `range.nvim` has this pattern in
+`lua/range.lua`. This is not decided: the pattern is rare, and the check must have limits to what it
+tries to find out. For now, a test of `key` itself, such as `type(key) == 'string'`, is the way to
+write it.

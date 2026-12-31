@@ -3,13 +3,14 @@ use super::calls::{Argument, Site};
 use super::narrow::instance_of;
 use super::tables::position_key;
 use crate::check::{Checker, Code};
+use crate::check::place::Step;
 use crate::check::program::constant;
-use crate::check::state::{Dead, Effects};
+use crate::check::state::{Dead, Effects, Write};
 use crate::check::types::{Behavior, Field, Fields, Function, Intrinsic, Kind as TypeKind, Pack, Param, Shape, Type};
 use crate::literal::Key;
 use crate::{builtin, virtual_module};
 use crate::parser::{Kind, NodeId};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 fn meta_field(meta: &Type, name: &str) -> Option<Type> {
@@ -457,8 +458,16 @@ impl Checker {
         let list = self.place(written.node);
         let intrinsic = behavior.intrinsic;
         let appends_one = intrinsic == Some(Intrinsic::Append);
-        if !(appends_one && arguments.len() < 3 || intrinsic == Some(Intrinsic::AppendAll)) {
-            self.note_effects(Effects { shrinks: true, ..Effects::default() });
+        let only_adds = appends_one && arguments.len() < 3 || intrinsic == Some(Intrinsic::AppendAll);
+        match self.item_type(given).filter(|_| intrinsic == Some(Intrinsic::Sort)) {
+            // Each item is still there, but any of them can be in any place.
+            Some(item) => {
+                let write = Write { value: item.clone(), holds: item };
+                let fields = BTreeMap::from([(Step::Item, write)]);
+                self.note_effects(written.node, Effects { fields, ..Effects::default() });
+            }
+            None if !only_adds => self.note_effects(written.node, Effects { shrinks: true, ..Effects::default() }),
+            None => {}
         }
         let last = arguments.len() - 1;
         let Some(added) = arguments[last].ty.clone().filter(|_| last != position) else { return };

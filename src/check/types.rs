@@ -149,7 +149,6 @@ pub enum Intrinsic {
     Setmetatable,
     ShallowCopy,
     Sort,
-    StringByte,
     StringDump,
     StringFind,
     StringFormat,
@@ -189,7 +188,6 @@ impl Intrinsic {
             "setmetatable" => Intrinsic::Setmetatable,
             "shallow_copy" => Intrinsic::ShallowCopy,
             "sort" => Intrinsic::Sort,
-            "string.byte" => Intrinsic::StringByte,
             "string.dump" => Intrinsic::StringDump,
             "string.find" => Intrinsic::StringFind,
             "string.format" => Intrinsic::StringFormat,
@@ -1151,11 +1149,16 @@ impl Checker {
     fn show_union(&self, members: &[Type], depth: u32) -> String {
         let (nils, others): (Vec<&Type>, Vec<&Type>) = members.iter().partition(|member| member.is_nil());
         let mut out: Vec<String> = Vec::new();
-        for member in others.iter().take(6) {
+        for member in others {
             let text = self.show_at(member, depth);
-            out.push(if member.is_fn() { format!("({text})") } else { text });
+            let text = if member.is_fn() { format!("({text})") } else { text };
+            // Two comments that say the same make two types, which read as one.
+            if !out.contains(&text) {
+                out.push(text);
+            }
         }
-        if others.len() > 6 {
+        if out.len() > 6 {
+            out.truncate(6);
             out.push("...".into());
         }
         let text = out.join("|");
@@ -1166,9 +1169,20 @@ impl Checker {
         }
     }
 
+    /// Every way that a function returns: `string|integer`, or `(nil, string)|(integer)` for several values.
+    fn show_returns(&self, packs: &[Pack], depth: u32) -> String {
+        if let [only] = packs {
+            return self.show_pack(only, depth);
+        }
+        if packs.iter().all(|pack| pack.items.len() < 2 && pack.rest.is_none()) {
+            let values = packs.iter().map(|pack| pack.items.first().unwrap_or(&self.basic().nil).clone());
+            return self.show_at(&self.union(values.collect()), depth);
+        }
+        packs.iter().map(|pack| format!("({})", self.show_pack(pack, depth))).collect::<Vec<_>>().join("|")
+    }
+
     fn show_function(&self, function: &Function, depth: u32) -> String {
-        let rets = function.rets.as_ref().and_then(|rets| rets.first());
-        let rets = rets.map(|pack| self.show_pack(pack, depth)).unwrap_or_default();
+        let rets = function.rets.as_ref().map(|rets| self.show_returns(rets, depth)).unwrap_or_default();
         format!(
             "{}fun({}){}",
             if function.is_async { "async " } else { "" },

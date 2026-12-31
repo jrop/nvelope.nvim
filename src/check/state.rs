@@ -60,11 +60,19 @@ pub enum Dead {
     NoValue,
 }
 
+/// What code assigns.
+#[derive(Clone)]
+pub struct Write {
+    pub value: Type,
+    /// What the place can hold. Another path leads to it only when what is known there fits this.
+    pub holds: Type,
+}
+
 /// What code may do to tables, whatever variables hold them.
 #[derive(Clone, Default)]
 pub struct Effects {
     /// What it assigns to fields, by the step that leads to them.
-    pub fields: BTreeMap<Step, Type>,
+    pub fields: BTreeMap<Step, Write>,
     /// What it assigns in a table with a computed name, which can be any field of that table.
     pub tables: BTreeMap<Place, Type>,
     /// Whether it runs code that nothing describes, which may assign any field.
@@ -210,66 +218,109 @@ impl Checker {
         match change {
             Change::Holds(..) | Change::Means(..) | Change::OneOf(..) => false,
             Change::Assigned(other) => self.places.borrow().depends(place, *other),
-            Change::Did(effects) => {
-                self.replaces(effects, place, fact) || self.may_add(effects, place, fact).is_some()
-            }
+            Change::Did(effects) => self.is_undone_by(effects, place, fact),
         }
     }
 
+    fn is_undone_by(&self, effects: &Effects, place: Place, fact: Option<&Type>) -> bool {
+        let about = self.places.borrow().about(place);
+        let (place, fact) = about.map_or((place, fact), |other| (other, None));
+        self.forgets(effects, place) || self.written(effects, place, fact).next().is_some()
+    }
+
     /// Whether what was known about `place` says nothing after code that did this.
-    fn replaces(&self, effects: &Effects, place: Place, fact: Option<&Type>) -> bool {
+    fn forgets(&self, effects: &Effects, place: Place) -> bool {
         // To compare two types can read another file, which adds places. So no borrow of
         // `places` lives until then.
-        let (is_item, value) = {
+        let is_length = {
             let places = self.places.borrow();
             let step = places.step(place);
             let is_length = step == Some(&Step::Length);
             if effects.unknown && step.is_some() || effects.shrinks && (is_length || places.goes_through_item(place)) {
                 return true;
             }
-            if is_length {
-                return effects.fields.get(&Step::Item).is_some_and(|value| self.has_nil(value));
-            }
-            (step == Some(&Step::Item), step.and_then(|step| effects.fields.get(step)))
+            is_length
         };
-        // Another path may reach the same table, so a fact about a field with this name holds
-        // only when the new value agrees with it.
-        let (Some(value), Some(fact)) = (value, fact) else { return value.is_some() };
-        // A number that is put in `rows[i][j]` is not put in `rows`, whose items are tables,
-        // although both are items.
-        let may_be_same =
-            !is_item || self.non_nil(value).is_never() || self.is_sub(&self.widen(fact), &self.widen(value));
-        may_be_same && !self.is_sub(value, fact)
+        let ends_list = || effects.fields.get(&Step::Item).is_some_and(|write| self.has_nil(&write.value));
+        is_length && ends_list() || self.moves(effects, place)
     }
 
-    /// What `place` may hold in place of `fact` after code that did this, when the code assigned
-    /// a computed name in its table.
-    fn may_add<'a>(&self, effects: &'a Effects, place: Place, fact: Option<&Type>) -> Option<&'a Type> {
-        let table = self.places.borrow().base(place)?;
-        effects.tables.get(&table).filter(|value| fact.is_none_or(|fact| !self.is_sub(value, fact)))
+    /// Whether code that did this may have put another table on the way to `place`.
+    fn moves(&self, effects: &Effects, place: Place) -> bool {
+        let Some(table) = self.places.borrow().base(place) else { return false };
+        let write = self.places.borrow().step(table).and_then(|step| effects.fields.get(step));
+        write.is_some_and(|write| self.overlap(&write.value, &self.basic().table)) || self.moves(effects, table)
+    }
+
+    /// What `place` may hold in place of `fact` after code that did this. Another path may reach
+    /// the same table, and a computed name can be that of any field.
+    fn written<'a>(
+        &self,
+        effects: &'a Effects,
+        place: Place,
+        fact: Option<&Type>,
+    ) -> impl Iterator<Item = &'a Type> {
+        let (write, added) = {
+            let places = self.places.borrow();
+            let write = places.step(place).and_then(|step| effects.fields.get(step));
+            (write, places.base(place).and_then(|table| effects.tables.get(&table)))
+        };
+        // A number that is put in `rows[i][j]` is not put in `rows`, whose items are tables,
+        // although both are items.
+        let may_be_same = |Write { holds, .. }: &&Write| {
+            let fits = |fact| self.is_sub(&self.non_nil(&self.widen(fact)), &self.widen(holds));
+            fact.is_none_or(fits) || self.has_vars(holds)
+        };
+        let is_other = |value: &Type| fact.is_none_or(|fact| !self.is_sub(value, fact));
+        let write = write.filter(|write| is_other(&write.value) && may_be_same(write)).map(|write| &write.value);
+        write.into_iter().chain(added.filter(|value| is_other(value)))
+    }
+
+    /// `t`, or what the code in `later` may have put in its place. It is None when nothing is
+    /// known about that.
+    fn after_writes<'a>(&self, place: Place, t: &Type, later: impl Iterator<Item = &'a Effects>) -> Option<Type> {
+        let mut now = vec![t.clone()];
+        for effects in later {
+            if self.forgets(effects, place) {
+                return None;
+            }
+            now.extend(self.written(effects, place, Some(t)).cloned());
+        }
+        // A nil can say that a field still has to get its value, which the code may have given it.
+        let is_open = |value: &Type| value.is_any() || value.is_unknown() || self.has_vars(value);
+        let is_known = now.len() == 1 || !self.has_nil(t) && !now[1..].iter().any(is_open);
+        is_known.then(|| self.union(now))
+    }
+
+    /// What `place` may hold when only the type `t` of the field says it. That type leaves out what
+    /// code assigned a computed name in its table, because the assignment names no field.
+    pub(super) fn with_computed(&self, state: &State, place: Place, t: Type) -> Type {
+        let Some(table) = self.places.borrow().base(place) else { return t };
+        let mut added = Vec::new();
+        for change in state.changes() {
+            match change {
+                Change::Assigned(other) if self.places.borrow().depends(place, *other) => break,
+                Change::Did(effects) => added.extend(effects.tables.get(&table).cloned()),
+                _ => {}
+            }
+        }
+        added.retain(|t| !t.is_any() && !t.is_unknown());
+        added.push(t);
+        self.union(added)
     }
 
     pub(super) fn fact_in(&self, state: &State, place: Place) -> Option<Type> {
-        let mut later: Vec<&Effects> = Vec::new();
+        // Most places have no fact, so what code did counts only once there is one.
+        let mut later = Vec::new();
         for change in state.changes() {
             match change {
                 Change::Holds(other, t) if *other == place => {
-                    let mut now = vec![t.clone()];
-                    for effects in later {
-                        if self.replaces(effects, place, Some(t)) {
-                            return None;
-                        }
-                        // The field has this value, or still the one it had.
-                        let Some(value) = self.may_add(effects, place, Some(t)) else { continue };
-                        if value.is_any() || value.is_unknown() {
-                            return None;
-                        }
-                        now.push(value.clone());
+                    if self.places.borrow().about(place).is_none() {
+                        return self.after_writes(place, t, later.into_iter());
                     }
-                    return Some(self.union(now));
+                    return (!later.iter().any(|effects| self.is_undone_by(effects, place, None))).then(|| t.clone());
                 }
-                Change::Did(effects) if self.undoes(change, place, None) => later.push(effects),
-                Change::Did(_) => {}
+                Change::Did(effects) => later.push(&**effects),
                 _ if self.undoes(change, place, None) => return None,
                 _ => {}
             }

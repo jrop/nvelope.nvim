@@ -1,6 +1,77 @@
 use crate::{check, expects, project};
 
 #[test]
+fn the_values_of_a_list_that_may_be_empty_come_together() {
+    expects(
+        r#"
+--- @param place [integer, string]|[]
+return function(place)
+  local size, name = unpack(place)
+  print(size + 1) -- expect: need-check-nil
+  if not name then return end
+  print(size + 1, name:upper())
+end
+"#,
+    );
+}
+
+#[test]
+fn a_function_that_this_neovim_lacks_is_nil_where_a_test_says_so() {
+    expects(
+        r#"
+if not vim.api.nvim_get_option_value then
+  vim.api.nvim_get_option_value('tabstop', {}) -- expect: need-check-nil
+end
+if vim.system == nil then
+  print(vim.system + 1) -- expect: need-check-nil
+  return
+end
+vim.system({ 'ls' })
+if not vim.uv then vim.uv = vim.loop end -- expect: deprecated
+print(vim.uv.cwd())
+"#,
+    );
+}
+
+#[test]
+fn neovim_functions_say_what_they_give_in_every_case() {
+    expects(
+        r#"
+--- @param ns integer
+--- @param id integer
+return function(ns, id)
+  if vim.in_fast_event() then return 0 end
+  local mark = vim.api.nvim_buf_get_extmark_by_id(0, ns, id, { details = true })
+  print(mark[1] + 1) -- expect: need-check-nil
+  if not mark[1] then return 0 end
+  local row, col, details = mark[1], mark[2], mark[3]
+  if details then print(details.virt_text) end
+  return row + col
+end
+"#,
+    );
+}
+
+#[test]
+fn a_byte_of_a_string_may_be_missing_whatever_a_test_of_its_length_says() {
+    expects(
+        r#"
+--- @param s string
+--- @param i integer
+return function(s, i)
+  if #s > 0 then print(s:byte() + 1) end -- expect: need-check-nil
+  if i > 0 and i <= #s then print(s:byte(i) + 1) end -- expect: need-check-nil
+  if i <= #s then print(s[i]) end -- expect: undefined-field
+  local first, second = s:byte(1, 2)
+  if first and second then print(first + second) end
+  for _, byte in ipairs({ s:byte(1, -1) }) do print(byte + 1) end
+  print(string.byte(s, i) + 1) -- expect: need-check-nil
+end
+"#,
+    );
+}
+
+#[test]
 fn takes_decoded_json_for_unknown_until_it_is_tested() {
     expects(
         r#"

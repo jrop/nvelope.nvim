@@ -393,8 +393,8 @@ impl Checker {
             Kind::Intersection(members) => members.iter().find_map(|member| self.member(member, key)),
             Kind::String | Kind::Literal(Key::String(_)) => self.member(&self.namespace("string"), key),
             Kind::Namespace(path) => {
-                let found = self.namespace_member(path, key);
-                if key.literal().is_none() { found.or_else(|| Some((self.any(), false))) } else { found }
+                let is_computed = key.literal().is_none() && self.overlap(key, &self.basic().string);
+                self.namespace_member(path, key).or_else(|| is_computed.then(|| (self.any(), false)))
             }
             Kind::Array(item) => (key.is_any() || self.is_sub(key, number)).then(|| (item.clone(), true)),
             Kind::Map(keys, val) => self.map_member(keys, val, key),

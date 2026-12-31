@@ -12,7 +12,7 @@ use crate::check::types::{Intrinsic, Kind as TypeKind, Pack, Type, Vars};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op};
 use crate::types::docs::{Doc, DocCast, without_comment};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 /// The value at `i`, or the last one, which may give several.
@@ -269,7 +269,9 @@ impl Checker {
             Kind::CompoundAssign { target, op, value, .. } => {
                 self.where_target_exists(*target, || {
                     let t = self.compound(*op, *target, *value);
+                    let is_positive = *op == Op::Add && self.is_sum_positive(*target, *value, self.place(*target));
                     self.assign(*target, &t, Some(*value), false);
+                    self.keep_sign(*target, is_positive);
                 });
             }
             Kind::CallStatement { expression } => {
@@ -379,7 +381,9 @@ impl Checker {
             let is_global =
                 !self.has_writes(binding) && values.get(i).is_some_and(|value| self.is_global(*value));
             self.change_info(binding, |info| info.is_global = is_global);
+            let is_positive = values.get(i).is_some_and(|value| self.is_positive(*value, Some(self.root(binding))));
             self.declare(binding, &t, true);
+            self.keep_sign(*name, is_positive);
             if values.get(i).is_some_and(|value| is_function(file.tree(), *value)) {
                 self.name_function(&t, binding);
             }
@@ -540,7 +544,7 @@ impl Checker {
                 _ => None,
             };
             let owner = Owner { vars, ..Owner::default() };
-            Values::of(self.closure_of(values[0], body, doc, None, owner))
+            Values::of(self.closure_of(values[0], body, doc, self.wanted(targets[0]).as_ref(), owner))
         } else {
             let Values { mut packs, told } = self.while_assigning(targets, || {
                 self.assigned_values(values, |i| match types.get(i) {
@@ -562,9 +566,12 @@ impl Checker {
             }
             Values { packs, told }
         };
+        let sign = |(target, value): (&NodeId, &NodeId)| self.is_positive(*value, self.place(*target));
+        let signs: Vec<bool> = targets.iter().zip(values).map(sign).collect();
         for (i, target) in targets.iter().enumerate() {
             let is_stated = types.len() > i || doc.is_some_and(|doc| doc.has_signature);
             self.assign(*target, &self.at(&packs, i), value_for(values, i), is_stated);
+            self.keep_sign(*target, signs.get(i) == Some(&true));
         }
         for ((target, value), told) in targets.iter().zip(values).zip(&told) {
             // Other code can change a field without this function.
@@ -697,7 +704,13 @@ impl Checker {
             if is_visible {
                 let place = self.root(*binding);
                 let now = self.fact(place).unwrap_or_else(|| self.binding_type(*binding));
+                let positive = self.places.borrow_mut().positive(place);
+                let is_positive = self.fact(positive).is_some();
                 self.give_place(place, self.either(&now, &self.binding_type(*binding)));
+                // The body starts with this, so the pass finds out whether it also keeps it.
+                if is_positive {
+                    self.know_positive(place);
+                }
             }
         }
     }
@@ -754,6 +767,9 @@ impl Checker {
             let is_whole = |part: NodeId| self.is_sub(&self.look(part), &basic.integer);
             let counts_whole = is_whole(from) && step.is_none_or(is_whole);
             self.declare(binding, if counts_whole { &basic.integer } else { &basic.number }, true);
+            if step.is_none_or(|step| self.is_positive(step, None)) && self.is_positive(from, None) {
+                self.know_positive(self.root(binding));
+            }
             lists.iter().for_each(|list| self.in_bounds(*list, &then, binding));
             None
         };
@@ -825,7 +841,7 @@ impl Checker {
         }
         let enter = || {
             for function in &called {
-                self.after_call(Some(function), &[], false);
+                self.after_call(Some(function), &[], false, &BTreeMap::new());
             }
             for (i, name) in names.iter().enumerate() {
                 let t = self.at(&rets, i);

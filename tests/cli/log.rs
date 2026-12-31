@@ -123,3 +123,18 @@ return box
     let log = project.nvl(&["log", "lua/my/init.lua"]).ok();
     has_in_order(&log, &["-> effect writes 1 in each item, writes 1 in any field of a table"]);
 }
+
+#[test]
+fn shows_a_type_of_a_comment_once_after_a_loop() {
+    let log = log("--- @param make? fun(): string
+--- @param box? { size: integer }
+return function(make, box)
+  for _ = 1, 2 do
+    if make then print(make()) end
+    if box then print(box.size) end
+  end
+end
+");
+    assert!(!log.contains("fun(): string|fun(): string") && !log.contains("(fun(): string)|(fun(): string)"), "{log}");
+    assert!(!log.contains("{ size: integer }|{ size: integer }"), "{log}");
+}

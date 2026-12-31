@@ -3,7 +3,7 @@ use super::calls::is_function;
 use crate::check::{Checker, Code};
 use crate::check::place::Place;
 use crate::check::program::constant;
-use crate::check::state::{Branches, Dead, State, Values};
+use crate::check::state::{Branches, Dead, State, Told, Values};
 use crate::check::types::{Pack, Type, key_text};
 use crate::literal::Key;
 use crate::parser::{BindingId, Edit, Kind, NodeId, Op, Tree};
@@ -553,17 +553,50 @@ impl Checker {
         true
     }
 
+    /// The same for the chain `node`. A truthy value says that nothing skipped a part of it.
+    pub(super) fn end_whole_chain(&self, node: NodeId, skipped: Option<State>) -> bool {
+        let whole = self.copy_state();
+        if !self.end_chain(skipped) {
+            return false;
+        }
+        let (file, frame) = (self.current(), self.frame());
+        let mut facts = Vec::new();
+        let mut step = node;
+        loop {
+            let (left, is_guarded) = match file.tree().kind(step) {
+                Kind::Index { left, op, .. } => (*left, op.is_guarded()),
+                Kind::Call { left, op, .. } => (*left, op.is_some_and(Op::is_guarded)),
+                _ => break,
+            };
+            let place = self.place(left).filter(|_| is_guarded);
+            facts.extend(place.and_then(|place| Some((place, self.fact_in(&whole, place)?))));
+            step = left;
+        }
+        let known = frame.told.borrow_mut().remove(&node);
+        facts.extend(known.into_iter().flat_map(|(_, [yes, _])| yes.facts));
+        let told = [facts, Vec::new()].map(|facts| Told { facts, dead: None });
+        frame.told.borrow_mut().insert(node, (self.copy_state(), told));
+        true
+    }
+
     fn read_index(&self, node: NodeId, base: &Type, key: &Type, has_nil_key: bool) -> Type {
-        let fact = self.place(node).and_then(|place| self.fact(place));
+        let place = self.place(node);
+        if let Some(fact) = place.and_then(|place| self.fact(place)) {
+            return fact;
+        }
+        let t = self.read_member(node, base, key);
+        let t = match place.filter(|_| base.open_shape().is_some()) {
+            Some(place) => self.with_computed(&self.copy_state(), place, t),
+            None => t,
+        };
         // Reading with a nil key is allowed, and gives nil.
-        let can_lack = has_nil_key && fact.is_none();
-        self.optional_if(fact.unwrap_or_else(|| self.read_member(node, base, key)), can_lack)
+        self.optional_if(t, has_nil_key)
     }
 
     fn index_expr(&self, node: NodeId) -> Type {
         let mut skipped = None;
         let t = self.index_step(node, &mut skipped);
-        self.optional_if(t, self.end_chain(skipped))
+        self.optional_if(t, self.end_whole_chain(node, skipped))
     }
 
     fn index_step(&self, node: NodeId, skipped: &mut Option<State>) -> Type {
@@ -901,15 +934,23 @@ impl Checker {
         // An operand that never returns, as in `x or error()`, leaves only the paths where the
         // first operand decided.
         let is_reached = !is_skipped && !second.is_never();
-        let after = if is_reached { self.copy_state() } else { never() };
+        // A value that is never nil has no use for the other side of `??`, nor has one that is
+        // never falsy for that of `or`. An older Neovim can lack a value that the types have.
+        let has_use = match op {
+            Op::Coalesce => self.may_be_nil(&first),
+            Op::Or => !self.falsy(&first).is_never() || self.may_be_absent(left, &first),
+            _ => true,
+        };
+        let is_used = is_reached && has_use;
+        let after = if is_used { self.copy_state() } else { never() };
         self.swap_state(self.join(self.join(decided.yes.clone(), decided.no.clone()), after));
-        // A value that is never nil has no use for the other side of `??`.
-        let is_used = is_reached && (op != Op::Coalesce || self.may_be_nil(&first));
         let branches = branches.map(|second| {
             let Branches { yes, no } = if is_used { second } else { Branches { yes: never(), no: never() } };
             Branches { yes: self.join(decided.yes, yes), no: self.join(decided.no, no) }
         });
         let t = match op {
+            Op::Coalesce if !has_use => self.non_nil(&first),
+            Op::Or if !has_use => self.truthy(&first),
             Op::And if first.is_any() => self.union(vec![self.nil(), self.basic().no.clone(), second]),
             Op::And => self.union(vec![self.falsy(&first), second]),
             Op::Coalesce => self.union(vec![self.non_nil(&first), second]),

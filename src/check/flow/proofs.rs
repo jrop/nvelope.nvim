@@ -8,6 +8,7 @@ use crate::check::relate::Subst;
 use crate::check::state::{Branches, Change, State, Told};
 use crate::check::types::{Kind as TypeKind, Type};
 use crate::parser::{BindingId, NodeId};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// What a body can test, as its caller names it.
@@ -45,6 +46,7 @@ impl Checker {
     /// there. `value` is the type of the first value that the body gives, and `exit` is what holds
     /// when that is truthy, and when it is not.
     pub(super) fn note_exit(&self, node: NodeId, value: &Type, exit: Branches) {
+        self.note_left();
         let frame = self.frame();
         let trial = self.trial_here().filter(|trial| frame.body == Some(trial.body));
         if trial.is_none() && frame.cast.is_none() {
@@ -67,6 +69,32 @@ impl Checker {
         });
     }
 
+    /// Notes what the variables around the body hold where it returns.
+    fn note_left(&self) {
+        let frame = self.frame();
+        if self.is_dead() {
+            return;
+        }
+        let known = frame.summary.left.take();
+        let places: Vec<Place> = match &known {
+            Some(known) => known.keys().copied().collect(),
+            None => self.rewritten().map(|(_, place)| place).filter(|place| self.is_around(*place)).collect(),
+        };
+        let left = places.into_iter().filter_map(|place| {
+            let now = self.fact(place)?;
+            let before = known.as_ref().and_then(|known| known.get(&place));
+            Some((place, before.map_or_else(|| now.clone(), |before| self.either(before, &now))))
+        });
+        *frame.summary.left.borrow_mut() = Some(left.collect());
+    }
+
+    /// The variables in sight that some nested function assigns.
+    pub(super) fn rewritten(&self) -> impl Iterator<Item = (BindingId, Place)> {
+        let visible = self.frame().visible.borrow().clone();
+        let written = visible.into_iter().filter(|binding| self.has_closure_writes(*binding));
+        written.map(|binding| (binding, self.root(binding)))
+    }
+
     /// Notes that the body tests a parameter, or a variable around it, so what it knows may help its callers.
     pub(super) fn note_test(&self, place: Place) {
         let frame = self.frame();
@@ -81,16 +109,17 @@ impl Checker {
 
 /// Calls
 impl Checker {
-    /// Whether a place is in a variable from outside the function that runs.
-    fn is_around(&self, place: Place) -> bool {
+    /// Whether a place has only variables from outside the function that runs.
+    pub(super) fn is_around(&self, place: Place) -> bool {
         let Some(body) = self.frame().body else { return false };
-        let Some(variable) = self.places.borrow().variable_of(place).map(BindingId) else { return false };
         let file = self.current();
         let names = &file.source.names;
-        match names.variable(variable).declaration {
+        let is_outside = |variable: &u32| match names.variable(BindingId(*variable)).declaration {
             Some(name) => !file.tree().span(body).range().contains(&(file.tree().span(name).start as usize)),
-            None => names.self_of.get(&body) != Some(&variable),
-        }
+            None => names.self_of.get(&body) != Some(&BindingId(*variable)),
+        };
+        let variables = self.places.borrow().variables_of(place);
+        !variables.is_empty() && variables.iter().all(is_outside)
     }
 
     /// The values that `known` and `t` both allow, as far as the types can say it.
@@ -191,26 +220,38 @@ impl Checker {
     /// made the function that a field or a parameter holds.
     fn shared_with(&self, name: NodeId, callee: &Type, summary: &Summary) -> Vec<Place> {
         let tested = summary.tested_around.borrow();
-        let file = self.current();
-        let is_here = callee.body().is_some_and(|body| Rc::ptr_eq(&body.file, &file));
-        if tested.is_empty() || !is_here {
-            return Vec::new();
+        tested.iter().filter(|place| self.is_shared(name, callee, **place)).copied().collect()
+    }
+
+    fn is_shared(&self, name: NodeId, callee: &Type, place: Place) -> bool {
+        if !self.is_of_this_file(callee) {
+            return false;
         }
+        let file = self.current();
+        let variables = self.places.borrow().variables_of(place);
+        let is_of_file = variables.iter().all(|variable| file.source.usage.shared.contains(&BindingId(*variable)));
         let name_of = callee.function().and_then(|function| function.closure.as_ref()?.name_of);
-        let is_named = name_of.is_some() && name_of == self.binding(self.meaning(name));
-        let is_shared = |place: &&Place| {
-            let variable = self.places.borrow().variable_of(**place);
-            is_named || variable.is_some_and(|variable| file.source.usage.shared.contains(&BindingId(variable)))
-        };
-        tested.iter().filter(is_shared).copied().collect()
+        is_of_file || name_of.is_some() && name_of == self.binding(self.meaning(name))
+    }
+
+    fn is_of_this_file(&self, callee: &Type) -> bool {
+        callee.body().is_some_and(|body| Rc::ptr_eq(&body.file, &self.current()))
+    }
+
+    /// What a call of `name` leaves in the variables that the current code sees too.
+    pub(super) fn left_by(&self, name: NodeId, callee: &Type) -> BTreeMap<Place, Type> {
+        if !self.is_of_this_file(callee) {
+            return BTreeMap::new();
+        }
+        let left = self.summary_of(callee).and_then(|summary| summary.left.borrow().clone()).unwrap_or_default();
+        let is_known = |place: &Place, t: &Type| !self.has_vars(t) && self.is_shared(name, callee, *place);
+        left.into_iter().filter(|(place, t)| is_known(place, t)).map(|(place, t)| (place, self.widen(&t))).collect()
     }
 
     /// The type of a place without the code that reads it, or None for a field without a fact.
     fn type_in(&self, place: Place) -> Option<Type> {
         self.fact(place).or_else(|| {
-            let places = self.places.borrow();
-            let variable = places.variable_of(place).filter(|_| places.base(place).is_none())?;
-            drop(places);
+            let variable = self.places.borrow().variable_at(place)?;
             Some(self.binding_type(BindingId(variable)))
         })
     }

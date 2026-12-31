@@ -45,6 +45,8 @@ enum PlaceKey {
     Offset(Place, u64),
     /// Whether there is a value in the place.
     Presence(Place),
+    /// Whether the number in the place is above 0.
+    Positive(Place),
 }
 
 /// A key that can be hashed.
@@ -62,6 +64,8 @@ struct PlaceData {
     step: Option<Step>,
     /// Each place that this one is made of, with itself: `rows[i]` has `rows` and `i`.
     parts: Vec<Place>,
+    /// The place whose value this one describes.
+    about: Option<Place>,
 }
 
 #[derive(Default)]
@@ -86,7 +90,11 @@ impl Places {
             PlaceKey::Variable { id, .. } => Some(id),
             _ => None,
         };
-        self.data.push(PlaceData { variable, base, step, parts });
+        let about = match origin {
+            PlaceKey::Presence(of) | PlaceKey::Positive(of) => Some(of),
+            _ => None,
+        };
+        self.data.push(PlaceData { variable, base, step, parts, about });
         self.known.insert(origin, place);
         place
     }
@@ -108,6 +116,7 @@ impl Places {
             PlaceKey::Length(list) => format!("#{}", show(list)),
             PlaceKey::Offset(from, bits) => format!("{} + {}", show(from), f64::from_bits(*bits)),
             PlaceKey::Presence(of) => format!("(presence of {})", show(of)),
+            PlaceKey::Positive(of) => format!("({} > 0)", show(of)),
         }
     }
 
@@ -156,10 +165,18 @@ impl Places {
         self.get(PlaceKey::Offset(place, delta.to_bits()), None, None, Some(place))
     }
 
-    /// What code does to the place, it also does to its presence, so both have the same step.
     pub fn presence(&mut self, place: Place) -> Place {
-        let step = self.step(place).cloned();
-        self.get(PlaceKey::Presence(place), Some(place), step, None)
+        self.get(PlaceKey::Presence(place), None, None, Some(place))
+    }
+
+    pub fn positive(&mut self, place: Place) -> Place {
+        self.get(PlaceKey::Positive(place), None, None, Some(place))
+    }
+
+    /// The place whose value `place` describes, so whatever may change that value ends what was
+    /// known here.
+    pub fn about(&self, place: Place) -> Option<Place> {
+        self.data[place.0 as usize].about
     }
 
     /// Nothing for a variable or `_G`.
@@ -172,10 +189,14 @@ impl Places {
         self.data[place.0 as usize].base
     }
 
-    /// The variable that the way to `place` starts from, by its number.
-    pub fn variable_of(&self, place: Place) -> Option<u32> {
-        let data = &self.data[place.0 as usize];
-        data.base.map_or(data.variable, |base| self.variable_of(base))
+    /// The number of the variable that `place` is, or None for what a step leads to.
+    pub fn variable_at(&self, place: Place) -> Option<u32> {
+        self.data[place.0 as usize].variable
+    }
+
+    /// Each variable that `place` is made of, by its number: `rows[i]` has those of `rows` and `i`.
+    pub fn variables_of(&self, place: Place) -> Vec<u32> {
+        self.data[place.0 as usize].parts.iter().filter_map(|part| self.data[part.0 as usize].variable).collect()
     }
 
     /// Whether a change of `part` can change what `place` means.

@@ -59,6 +59,10 @@ pub struct Summary {
     dumped: RefCell<BTreeMap<Place, (String, u32)>>,
     /// The positions of the parameters that it tests.
     tested: RefCell<BTreeSet<usize>>,
+    /// The function that its only statement passes its `...` on to, as in `return make(...)`.
+    passes_on_to: RefCell<Option<Type>>,
+    /// What the variables around it hold wherever it returns, or None when it never does.
+    left: RefCell<Option<BTreeMap<Place, Type>>>,
     /// The places that it tests in the variables around it.
     tested_around: RefCell<BTreeSet<Place>>,
     /// What it gives `coroutine.yield`.
@@ -485,13 +489,32 @@ impl Checker {
         self.frame().state.borrow_mut().add(change);
     }
 
-    /// Notes what the code did to tables, for the code after it and for each caller of this body.
-    fn note_effects(&self, effects: Effects) {
-        let summary = self.frame().summary.clone();
-        let mut all = summary.effects.take();
-        self.add_effects(&mut all, &effects);
-        *summary.effects.borrow_mut() = all;
+    /// Notes what the code did to `table`, for the code after it and for each caller of this body.
+    /// No caller knows anything about a table that the body made.
+    fn note_effects(&self, table: NodeId, effects: Effects) {
+        if !self.is_made_here(table) {
+            let summary = self.frame().summary.clone();
+            let mut all = summary.effects.take();
+            self.add_effects(&mut all, &effects);
+            *summary.effects.borrow_mut() = all;
+        }
         self.add_change(Change::Did(Rc::new(effects)));
+    }
+
+    /// Whether `node` always gives a table that this run of the body made.
+    fn is_made_here(&self, node: NodeId) -> bool {
+        let file = self.current();
+        let node = file.tree().strip(node);
+        if let Some(binding) = self.binding(node) {
+            let value = file.source.usage.values.get(&binding);
+            return !self.has_writes(binding)
+                && !self.is_around(self.root(binding))
+                && value.is_some_and(|value| self.is_made_here(*value));
+        }
+        match self.call_to(node, Intrinsic::Setmetatable) {
+            Some(arguments) => arguments.first().is_some_and(|table| self.is_made_here(*table)),
+            None => matches!(file.tree().kind(node), Kind::Table { .. }),
+        }
     }
 
     fn fact(&self, place: Place) -> Option<Type> {

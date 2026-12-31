@@ -1,5 +1,39 @@
 //! Operators whose operands do not go together.
-use super::expects;
+use super::{expects, expects_with};
+
+#[test]
+fn a_default_adds_no_type_to_a_value_that_is_never_missing() {
+    expects_with(
+        r#"
+--- @class demo.Point
+--- @field row integer
+--- @field is_shown boolean
+--- @field size integer?
+--- @param point demo.Point
+--- @param other table<string, string>
+return function(point, other)
+  local a = point.row or other.a --- @type integer
+  local b = point.row ?? other.a --- @type integer
+  local c = point.is_shown ?? other.a --- @type boolean
+  local d = point.is_shown or other.a --- @type true -- expect: assign-type-mismatch
+  local e = point.size or other.a --- @type integer -- expect: assign-type-mismatch
+  local f = point.size ?? 1 --- @type integer
+  local g = (point.row or other.a) + 1
+  local h = require('demo.row')(point) --- @type integer
+  local schedule = vim.schedule or other.a
+  if type(schedule) == 'table' then schedule = nil end
+  print(a, b, c, d, e, f, g, h, schedule)
+end
+"#,
+        &[(
+            "lua/demo/row.lua",
+            r#"
+--- @param point demo.Point
+return function(point) return point.row or point.size end
+"#,
+        )],
+    );
+}
 
 #[test]
 fn a_comparison_needs_two_numbers_or_two_strings() {

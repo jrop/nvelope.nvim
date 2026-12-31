@@ -1,6 +1,74 @@
 use crate::{expects, expects_with};
 
 #[test]
+fn the_metatable_of_a_value_says_its_class_also_when_the_class_is_callable() {
+    expects(
+        r#"
+--- @class demo.Pos
+--- @field row integer
+local Pos = {}
+Pos.__index = Pos
+function Pos:up() return self.row - 1 end
+--- @param row integer
+--- @return demo.Pos
+function Pos.new(row) return setmetatable({ row = row }, Pos) end
+setmetatable(Pos, { __call = function(_, ...) return Pos.new(...) end })
+
+--- @cast Pos demo.Pos & fun(row: integer): demo.Pos
+--- @param value demo.Pos|string
+return function(value)
+  if getmetatable(value) == Pos then return value.row end
+  return value:upper()
+end
+"#,
+    );
+}
+
+#[test]
+fn a_function_that_only_passes_on_its_rest_takes_what_the_other_one_takes() {
+    expects_with(
+        r#"
+local Pos = require 'demo.pos'
+print(Pos(1):up().row, Pos.new(1).row)
+print(Pos('bad')) -- expect: param-type-mismatch
+print(Pos()) -- expect: missing-parameter
+print(Pos(1, 2)) -- expect: redundant-parameter
+print(Pos(1):nope()) -- expect: undefined-field
+local make = Pos --- @type fun(row: integer): demo.Pos
+print(make(1))
+
+local M = {}
+--- @param row integer
+--- @param name string?
+--- @return string
+local function show(row, name) return row .. (name or '') end
+--- @param _level integer
+function M.log(_level, ...) return show(...) end
+M.short = |...| -> show(...)
+print(M.log(1, 2, 'x'):upper(), M.short(1):upper())
+M.log(1, 'x') -- expect: param-type-mismatch
+M.short(1, 2) -- expect: param-type-mismatch
+return M
+"#,
+        &[(
+            "lua/demo/pos.lua",
+            r#"
+--- @class demo.Pos
+--- @field row integer
+local Pos = {}
+Pos.__index = Pos
+--- @param row integer
+--- @return demo.Pos
+function Pos.new(row) return setmetatable({ row = row }, Pos) end
+--- @return demo.Pos
+function Pos:up() return Pos(self.row - 1) end
+return setmetatable(Pos, { __call = function(_, ...) return Pos.new(...) end })
+"#,
+        )],
+    );
+}
+
+#[test]
 fn checks_arguments_their_number_and_what_a_function_returns() {
     expects(
         r#"

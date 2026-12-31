@@ -166,7 +166,10 @@ The type rules are stricter than those of `emmylua_check`:
 
 - A value that may be nil needs a test before use (`need-check-nil`). This includes list items and
   table values, such as `list[1]`. `for i = 1, #list`, a loop with `ipairs`, `pairs`, or
-  `next`, and a test of `#list` count as tests.
+  `next`, and a test of `#list` count as tests. A test of the length proves `list[i]` only when `i`
+  is also above 0, as in `if i > 0 and i <= #list`, because `list[0]` and `list[-1]` are nil. The
+  same is true for `s:byte(i)`, which gives nil past the ends of the string: write
+  `assert(s:byte(i))` where the code makes sure of it.
 - A test of one result says something about another only when the annotation
   does. With `--- @return string? path` and `--- @return string? err`, `err` may
   still be nil when `path` is nil. To say that a function gives one or the other,
@@ -180,7 +183,8 @@ The type rules are stricter than those of `emmylua_check`:
   callback, undoes the tests of all fields. Calls to `vim.*` undo none. This is
   also true inside a condition: in `if node.next and rename(node) then`, the call
   comes after the test. A write to `node[key]` undoes the tests of the fields that
-  `key` can name.
+  `key` can name. A write to a field also undoes the tests of that field in another variable that
+  may hold the same table.
 - A parameter needs a type (`missing-param-type`). A function that is passed to
   a call gets its types from that call, and a local function that is only ever
   called gets them from its calls.
@@ -222,7 +226,9 @@ The type rules are stricter than those of `emmylua_check`:
   certain.
 - The `...` of a local function without annotations holds what its calls in the file pass, as
   each of its parameters does. For a function that others call, write the types, as in
-  `--- @param ... string`, or `A...` to pass on whatever a call gives.
+  `--- @param ... string`, or `A...` to pass on whatever a call gives. A function that only passes
+  its `...` on, as in `function M.show(...) return show(...) end`, needs no types: it takes the
+  parameters of `show`.
 - A constructor may have a field that its class lacks only when a child class has it.
 - `Readonly<T>` is a table that nothing may write through that name, such as
   `fun(list: Readonly<(string|integer)[]>)`. That callback accepts a `string[]`,
@@ -485,6 +491,8 @@ itself, and does not assign to the parameter that it tests.
   proves. The same is true for `is_text ~= true`, and for `find(name) == nil`.
 - **An equal value.** After `a == b`, what a later test proves about `a` also holds for `b`. So
   `type(a) == type(b) and type(a) == 'string'` proves that both are strings.
+- **A chain.** In `if name?.:lower() == 'y' then`, `name` is not nil, because a nil `name` makes
+  the whole chain nil.
 - **A length.** `n > 0` after `local n = #list` proves that `list[1]` exists, until code removes an
   item, puts nil in the list, or calls a function that nothing describes.
 

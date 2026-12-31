@@ -134,7 +134,8 @@ impl Checker {
     }
 
     fn show_effects(&self, effects: &Effects) -> String {
-        let fields = effects.fields.iter().map(|(step, t)| format!("writes {} in {}", self.show(t), show_step(step)));
+        let show = |step, value| format!("writes {} in {}", self.show(value), show_step(step));
+        let fields = effects.fields.iter().map(|(step, write)| show(step, &write.value));
         // The table can be a variable of another file, so this file may not have a name for it.
         let tables = effects.tables.values().map(|t| format!("writes {} in any field of a table", self.show(t)));
         let mut out: Vec<String> = fields.chain(tables).collect();

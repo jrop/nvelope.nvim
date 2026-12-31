@@ -118,7 +118,11 @@ impl Checker {
             let (value, can_skip) = self.look_step(node);
             can_skip && !self.has_nil(&value)
         };
-        let held = if is_skip { self.non_nil(&t) } else { t.clone() };
+        let held = match &t {
+            t if is_skip => self.non_nil(t),
+            t if t.is_never() && may_be_absent => self.nil(),
+            t => t.clone(),
+        };
         if !is_skip || !held.is_never() {
             self.know(place, held);
         }
@@ -224,7 +228,7 @@ impl Checker {
 
     /// Whether an older Neovim may lack the value of `node`, which the types of this one
     /// always have. Examples are a function and a field of `vim`.
-    fn may_be_absent(&self, node: NodeId, t: &Type) -> bool {
+    pub(super) fn may_be_absent(&self, node: NodeId, t: &Type) -> bool {
         let file = self.current();
         let is_operator = matches!(
             file.tree().kind(file.tree().strip(node)),
@@ -419,8 +423,14 @@ impl Checker {
         }
         let meta = self.call_to(meaning, Intrinsic::Getmetatable).and_then(|arguments| arguments.first().copied());
         let other = self.look(right);
+        // The table of a class can be more than the class, such as callable. Its objects are not.
+        let parts = match &other.kind {
+            TypeKind::Intersection(parts) => &parts[..],
+            _ => std::slice::from_ref(&other),
+        };
+        let class = || parts.iter().find(|part| part.class().is_some()).cloned();
         if let Some(meta) = meta
-            && let Some(object) = instance_of(&other).or_else(|| other.class().is_some().then(|| other.clone()))
+            && let Some(object) = instance_of(&other).or_else(class)
         {
             // An object of a child class has another metatable, and a plain table can stand for an
             // object that has no methods.
@@ -510,6 +520,69 @@ impl Checker {
         self.has_nil(t) || t.is_any() || t.is_unknown()
     }
 
+    /// `value > 0`, or another test that says as much.
+    fn narrow_sign(&self, op: Op, left: NodeId, right: NodeId, yes: bool) {
+        let file = self.current();
+        let (op, left, right) = match constant(file.tree(), right) {
+            Some(_) => (op, left, right),
+            None => (flipped(op), right, left),
+        };
+        let Some(Key::Number(least)) = constant(file.tree(), right) else { return };
+        let is_positive = match if yes { op } else { opposite(op) } {
+            Op::Greater => least >= 0.0,
+            Op::GreaterEqual | Op::Equal => least > 0.0,
+            _ => false,
+        };
+        if let Some(place) = self.place(left).filter(|_| is_positive) {
+            self.know_positive(place);
+        }
+    }
+
+    pub(super) fn know_positive(&self, place: Place) {
+        let positive = self.places.borrow_mut().positive(place);
+        self.know(positive, self.basic().yes.clone());
+    }
+
+    /// Whether `node` is a number above 0. `target` is the place that gets it, if any.
+    pub(super) fn is_positive(&self, node: NodeId, target: Option<Place>) -> bool {
+        let file = self.current();
+        let tree = file.tree();
+        let node = tree.strip(node);
+        if let Some(Key::Number(number)) = constant(tree, node) {
+            return number > 0.0;
+        }
+        if let Kind::Binary { left, op: Op::Add, right, .. } = tree.kind(node) {
+            return self.is_sum_positive(*left, *right, target);
+        }
+        let Some(place) = self.place(node) else { return false };
+        // In a loop, the code after this can still make another variable 0 for the next pass.
+        let is_settled = target.is_none_or(|target| target == place) || self.frame().loops.borrow().is_empty();
+        let positive = self.places.borrow_mut().positive(place);
+        is_settled && self.fact(positive).is_some()
+            || matches!(self.look(node).literal(), Some(Key::Number(number)) if *number > 0.0)
+    }
+
+    pub(super) fn is_sum_positive(&self, left: NodeId, right: NodeId, target: Option<Place>) -> bool {
+        let is_sum = |a, b| self.is_positive(a, target) && self.is_length_or_more(b);
+        is_sum(left, right) || is_sum(right, left)
+    }
+
+    /// Notes what an assignment gave `target`.
+    pub(super) fn keep_sign(&self, target: NodeId, is_positive: bool) {
+        if let Some(place) = self.place(target).filter(|_| is_positive) {
+            self.know_positive(place);
+        }
+    }
+
+    /// Whether `node` is a number that cannot be below 0.
+    fn is_length_or_more(&self, node: NodeId) -> bool {
+        let file = self.current();
+        match file.tree().kind(self.meaning(node)) {
+            Kind::Unary { op: Op::Length, .. } => true,
+            _ => matches!(constant(file.tree(), node), Some(Key::Number(number)) if number >= 0.0),
+        }
+    }
+
     /// `#list` compared with a number, or an index compared with `#list`.
     fn narrow_length(&self, op: Op, left: NodeId, right: NodeId, yes: bool) {
         let file = self.current();
@@ -531,9 +604,7 @@ impl Checker {
             op = opposite(op);
         }
         let Some(list) = self.place(list_node) else { return };
-        let held = self.non_nil(&self.look(list_node));
-        // An index within a string gives a byte.
-        let item = if held.is_string() { Some(self.integer()) } else { self.item_type(&held) };
+        let item = self.item_type(&self.non_nil(&self.look(list_node)));
         let Some(item) = item.filter(|item| !item.is_any()) else { return };
         if let Some(Key::Number(count)) = constant(tree, right) {
             let least = match op {
@@ -553,7 +624,9 @@ impl Checker {
             }
             return;
         }
-        if let (Some(index), Op::GreaterEqual | Op::Greater) = (self.place(right), op) {
+        if let (Some(index), Op::GreaterEqual | Op::Greater) = (self.place(right), op)
+            && self.is_positive(right, None)
+        {
             self.know(self.place_of_item(list, index), item);
         }
     }
@@ -652,11 +725,15 @@ impl Checker {
                 if is_equal {
                     self.link_equal(*left, *right);
                 }
+                self.narrow_sign(*op, *left, *right, yes);
                 self.narrow_length(*op, *left, *right, yes);
             }
             Kind::Binary {
                 left, op: op @ (Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual), right, ..
-            } => self.narrow_length(*op, *left, *right, yes),
+            } => {
+                self.narrow_sign(*op, *left, *right, yes);
+                self.narrow_length(*op, *left, *right, yes);
+            }
             Kind::Index { op, right, .. } => {
                 // `map[key]` is nil for a nil key, so a value means that there is a key.
                 let is_computed = *op == Op::Bracket && constant(tree, *right).is_none();

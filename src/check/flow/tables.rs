@@ -86,15 +86,15 @@ impl Checker {
 
     /// The type of a field's value, and whether a comment gives it.
     pub(super) fn field_value(&self, table: NodeId, field: NodeId, want: Option<&Type>) -> (Type, bool) {
-        self.commented_value(table, field).unwrap_or_else(|| {
+        self.commented_value(table, field, want).unwrap_or_else(|| {
             let file = self.current();
             (self.expr(field_parts(file.tree(), field).1, want), false)
         })
     }
 
     /// The same, for a value that a comment describes.
-    fn commented_value(&self, table: NodeId, field: NodeId) -> Option<(Type, bool)> {
-        if let Some(stated) = self.stated_value(table, field) {
+    fn commented_value(&self, table: NodeId, field: NodeId, want: Option<&Type>) -> Option<(Type, bool)> {
+        if let Some(stated) = self.stated_value(table, field, want) {
             return Some((stated, true));
         }
         let file = self.current();
@@ -104,7 +104,7 @@ impl Checker {
 
     /// The items that a positional field gives, which are several for a call at the end.
     pub(super) fn field_items(&self, table: NodeId, field: NodeId, want: Option<&Type>) -> Spread {
-        if let Some((t, _)) = self.commented_value(table, field) {
+        if let Some((t, _)) = self.commented_value(table, field, want) {
             return self.spread(&[Pack::of(vec![t])]);
         }
         let file = self.current();
@@ -116,7 +116,7 @@ impl Checker {
     }
 
     /// The type that a comment gives a field's value.
-    pub(super) fn stated_value(&self, table: NodeId, field: NodeId) -> Option<Type> {
+    fn stated_value(&self, table: NodeId, field: NodeId, want: Option<&Type>) -> Option<Type> {
         let file = self.current();
         let tree = file.tree();
         let (_, value) = field_parts(tree, field);
@@ -126,7 +126,7 @@ impl Checker {
         }
         let doc = file.doc_at(span.line);
         if let (Some(body), Some(doc)) = (tree.function_body(value), doc.filter(|doc| doc.has_signature)) {
-            return Some(self.closure(value, body, Some(doc), None));
+            return Some(self.closure(value, body, Some(doc), want));
         }
         let beside = file.trailing_doc(span);
         if beside.is_some_and(|doc| doc.module.is_some()) {

@@ -891,6 +891,377 @@ return M
 }
 
 #[test]
+fn a_write_with_a_computed_key_may_change_a_field_that_the_table_started_with() {
+    expects(
+        r#"
+local M = {}
+--- @param t table<string, integer?>
+--- @param k string
+local function clear(t, k) t[k] = nil end
+--- @param t table<string, integer|string>
+--- @param k string
+local function set(t, k) t[k] = 's' end
+--- @param t table<string, integer>
+local function show(t) print(t.x) end
+
+--- @param k string
+function M.own(k)
+  local t = { x = 1 }
+  print(t.x + 1)
+  t[k] = nil
+  print(t.x + 1) -- expect: need-check-nil
+end
+
+--- @param k string
+function M.other_type(k)
+  local t = { x = 1 }
+  t[k] = 's'
+  print(t.x + 1) -- expect: operand-type-mismatch
+end
+
+function M.called()
+  local t, u, box = { x = 1 }, { x = 1 }, { t = { x = 1 } }
+  clear(t, 'x')
+  print(t.x + 1) -- expect: need-check-nil
+  set(u, 'x')
+  print(u.x + 1) -- expect: operand-type-mismatch
+  clear(box.t, 'x')
+  print(box.t.x + 1) -- expect: need-check-nil
+end
+
+function M.kept()
+  local t, u = { x = 1 }, { x = 1 }
+  show(t)
+  clear(u, 'y')
+  print(t.x + 1)
+  u.x = 2
+  print(u.x + 1)
+  u = { x = 3 }
+  print(u.x + 1)
+end
+return M
+"#,
+    );
+}
+
+#[test]
+fn a_write_ends_what_was_known_about_each_table_that_can_be_the_written_one() {
+    expects(
+        r#"
+local M = {}
+--- @param t table<integer, string|number>
+--- @param rows boolean[][]
+--- @param k integer
+function M.item(t, rows, k)
+  if type(t[1]) ~= 'string' or not rows[1] or not rows[1][1] then return end
+  t[k] = 42
+  local row = rows[1][1] --- @type boolean
+  print(row)
+  print(t[1]:upper()) -- expect: undefined-field
+end
+
+--- @generic T
+--- @param list T[]
+--- @param value T
+local function set(list, value) list[1] = value end
+--- @param list ('a'|'b')[]
+function M.generic(list)
+  if list[1] ~= 'a' then return end
+  set(list, 'b')
+  local first = list[1] --- @type 'a'? -- expect: assign-type-mismatch
+  print(first)
+end
+
+--- @class demo.Name
+--- @field value string?
+--- @class demo.Count
+--- @field value integer?
+--- @param name demo.Name
+--- @param count demo.Count
+--- @param other demo.Name
+function M.field(name, count, other)
+  if not name.value then return end
+  count.value = 1
+  print(name.value:upper())
+  count.value = nil
+  print(name.value:upper())
+  other.value = nil
+  print(name.value:upper()) -- expect: need-check-nil
+end
+return M
+"#,
+    );
+}
+
+#[test]
+fn a_call_keeps_what_is_known_when_the_function_only_writes_a_table_that_it_makes() {
+    expects(
+        r#"
+local M = {}
+--- @class demo.Bag
+--- @field name string?
+--- @field items string[]
+local Bag = {}
+Bag.__index = Bag
+
+--- @return demo.Bag
+function Bag.new()
+  local self = setmetatable({ items = {} }, Bag)
+  self.name = nil
+  return self
+end
+
+local function own()
+  local list = {} --- @type string[]
+  table.remove(list)
+  return list
+end
+
+--- @param given string[]
+local function given_too(given)
+  local list = given
+  table.remove(list)
+end
+
+--- @param given string[]
+local function given_later(given)
+  local list = {} --- @type string[]
+  list = given
+  table.remove(list)
+end
+
+local shared = { 'a' } --- @type string[]
+local function around() table.remove(shared) end
+
+--- @param bag demo.Bag
+--- @param list string[]
+function M.run(bag, list)
+  if not bag.name or not list[1] then return end
+  Bag.new()
+  own()
+  print(bag.name:upper(), list[1]:upper())
+  given_too(list)
+  print(list[1]:upper()) -- expect: need-check-nil
+end
+
+--- @param list string[]
+function M.later(list)
+  if not list[1] or not shared[1] then return end
+  given_later(list)
+  print(list[1]:upper()) -- expect: need-check-nil
+end
+
+function M.around()
+  if not shared[1] then return end
+  around()
+  print(shared[1]:upper()) -- expect: need-check-nil
+end
+return M
+"#,
+    );
+}
+
+#[test]
+fn a_call_that_puts_another_table_in_a_field_ends_what_was_known_inside_it() {
+    expects(
+        r#"
+local M = {}
+--- @class demo.Cache
+--- @field list string[]
+--- @field size integer?
+
+--- @param cache demo.Cache
+local function reset(cache) cache.list = {} end
+--- @param cache demo.Cache
+local function count(cache) cache.size = #cache.list end
+
+--- @param cache demo.Cache
+function M.run(cache)
+  if #cache.list == 0 then return end
+  local list = cache.list
+  if not list[1] or not cache.list[1] then return end
+  count(cache)
+  print(cache.list[1]:upper())
+  reset(cache)
+  print(list[1]:upper())
+  print(cache.list[1]:upper()) -- expect: need-check-nil
+end
+return M
+"#,
+    );
+}
+
+#[test]
+fn a_sort_keeps_every_item_but_may_move_each_one() {
+    expects(
+        r#"
+--- @param names string[]
+return function(names)
+  if #names == 0 or names[1] ~= 'b' then return end
+  local first = names[1] --- @type 'b'
+  table.sort(names)
+  print(first, names[1]:upper(), names[#names]:upper())
+  local now = names[1] --- @type 'b' -- expect: assign-type-mismatch
+  table.remove(names)
+  print(now, names[1]:upper()) -- expect: need-check-nil
+end
+"#,
+    );
+}
+
+#[test]
+fn a_call_gives_an_outside_variable_what_the_function_always_leaves_in_it() {
+    expects(
+        r#"
+local M = {}
+local size --- @type integer?
+--- @param by integer
+local function set(by) size = by end
+--- @param by integer
+local function set_once(by)
+  if not size then size = by end
+end
+--- @param by integer
+local function set_large(by)
+  if by > 1 then size = by end
+end
+--- @param by integer?
+local function clear(by) size = nil; print(by) end
+--- @param run fun()
+local function set_and_run(run)
+  size = 1
+  run()
+end
+set(1)
+print(size + 1)
+size = nil
+set_once(1)
+print(size + 1)
+
+function M.set() set(1); print(size + 1) end
+function M.set_once() set_once(1); print(size + 1) end
+function M.set_large() set_large(1); print(size + 1) end -- expect: need-check-nil
+function M.set_and_run() set_and_run(clear); print(size + 1) end -- expect: need-check-nil
+--- @param is_set boolean
+function M.either(is_set)
+  (is_set and set or clear)(1)
+  print(size + 1) -- expect: need-check-nil
+end
+
+--- @param other { set: fun() }
+function M.counter(other)
+  local count --- @type integer?
+  local function start() count = 1 end
+  if other then other.set() else start() end
+  print(count + 1) -- expect: need-check-nil
+  return { set = start }
+end
+return M
+"#,
+    );
+}
+
+#[test]
+fn an_index_up_to_the_length_is_in_the_list_only_when_it_is_above_0() {
+    expects(
+        r#"
+local M = {}
+--- @param t string[]
+--- @param i integer
+function M.tested(t, i)
+  if i <= #t then print(t[i]:upper()) end -- expect: need-check-nil
+  if i > 0 and i <= #t then print(t[i]:upper()) end
+  if 1 <= i and #t >= i then print(t[i]:upper()) end
+  if i >= 0 and i <= #t then print(t[i]:upper()) end -- expect: need-check-nil
+  if i < 1 or i > #t then return end
+  print(t[i]:upper())
+  i = i - 1
+  if i <= #t then print(t[i]:upper()) end -- expect: need-check-nil
+end
+
+--- @param t string[]
+--- @param from integer
+function M.loops(t, from)
+  local i = 1
+  while i <= #t do
+    print(t[i]:upper())
+    if t[i] == 'x' then i = i + 2 else i += 1 end
+  end
+  local j = 1
+  while j <= #t do
+    print(t[j]:upper()) -- expect: need-check-nil
+    j = t[1] == 'x' and j - 1 or 5
+  end
+  local a, b = 1, from
+  while a <= #t do
+    print(t[a]:upper()) -- expect: need-check-nil
+    a, b = b, b - 1
+  end
+  for k = 1, 10 do
+    if k <= #t then print(t[k]:upper()) end
+  end
+  for k = from, 10 do
+    if k <= #t then print(t[k]:upper()) end -- expect: need-check-nil
+  end
+end
+
+--- @class demo.Reader
+--- @field at integer
+--- @field lines string[]
+
+--- @param reader demo.Reader
+local function back(reader) reader.at = reader.at - 1 end
+--- @param reader demo.Reader
+function M.field(reader)
+  reader.at = 1
+  while reader.at <= #reader.lines do
+    print(reader.lines[reader.at]:upper())
+    reader.at = reader.at + 1
+  end
+  if reader.at < 1 then return end
+  back(reader)
+  if reader.at <= #reader.lines then
+    print(reader.lines[reader.at]:upper()) -- expect: need-check-nil
+  end
+end
+return M
+"#,
+    );
+}
+
+#[test]
+fn a_value_from_a_guarded_call_proves_that_nothing_skipped_the_call() {
+    expects(
+        r#"
+--- @class demo.Item
+--- @field next demo.Item?
+--- @field run (fun(self: demo.Item): string?)?
+local M = {}
+--- @param s string?
+--- @param item demo.Item?
+function M.calls(s, item)
+  if s?.:lower() == 'y' then print(s:upper()) end
+  if s?.:lower() then print(s:upper()) end
+  if s?.:lower() ~= nil then print(s:upper()) end
+  if item?.next?.run?.(item.next) == 'a' then print(item.next) end
+  local low = s?.:lower()
+  if low == 'y' then print(s:upper()) end
+  if s?.:lower() ~= 'y' then print(s:upper()) end -- expect: need-check-nil
+  if s?.:lower() == nil then return end
+  print(s:upper())
+end
+
+--- @param item demo.Item?
+function M.changed(item)
+  local function drop() item = nil; return true end
+  if item?.next?.run?.(item) and drop() then print(item.next) end -- expect: need-check-nil
+end
+return M
+"#,
+    );
+}
+
+#[test]
 fn a_test_in_a_variable_tells_what_each_part_of_it_says() {
     expects(
         r#"
@@ -930,7 +1301,7 @@ fn a_call_in_a_loop_condition_undoes_the_tests_before_it() {
 return function()
   local text = os.getenv 'HOME'
   local function drop()
-    text = nil
+    text = os.getenv 'USER'
     return math.random() > 0.5
   end
   while text and drop() do

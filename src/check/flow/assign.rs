@@ -2,7 +2,7 @@
 use crate::check::{Checker, Code};
 use crate::check::place::Step;
 use crate::check::program::constant;
-use crate::check::state::{Change, Effects, State};
+use crate::check::state::{Change, Effects, State, Write};
 use crate::check::types::{ClassDecl, Field, Kind as TypeKind, Shape, Type};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op};
@@ -143,8 +143,9 @@ impl Checker {
         let now = self.assign_declared(node, &globals, &self.literal(name.clone()), got, value, is_stated);
         let place = self.global_place(&name);
         self.add_change(Change::Assigned(place));
-        let fields = steps_to(&globals, Some(&name)).map(|step| (step, now.clone())).collect();
-        self.note_effects(Effects { fields, ..Effects::default() });
+        let write = self.write_of(&globals, &self.literal(name.clone()), &now);
+        let fields = steps_to(&globals, Some(&name)).map(|step| (step, write.clone())).collect();
+        self.note_effects(node, Effects { fields, ..Effects::default() });
         self.know(place, now);
     }
 
@@ -214,8 +215,9 @@ impl Checker {
         if let Some(place) = place {
             self.add_change(Change::Assigned(place));
         }
-        self.note_effects(Effects {
-            fields: steps.map(|step| (step, now.clone())).collect(),
+        let write = self.write_of(&base, &key, &now);
+        self.note_effects(left, Effects {
+            fields: steps.map(|step| (step, write.clone())).collect(),
             tables: table.map(|table| (table, now.clone())).into_iter().collect(),
             ..Effects::default()
         });
@@ -227,6 +229,13 @@ impl Checker {
         if let Some(last) = last.filter(|_| !now.is_nil()) {
             self.know(last, now);
         }
+    }
+
+    /// What code writes that gives `base` the value `now` under `key`.
+    fn write_of(&self, base: &Type, key: &Type, now: &Type) -> Write {
+        let place = self.member(base, key).filter(|(found, _)| !found.is_any());
+        let holds = place.map_or_else(|| now.clone(), |(found, is_indexed)| self.optional_if(found, is_indexed));
+        Write { value: now.clone(), holds: self.either(&holds, now) }
     }
 
     /// The table that a write goes to instead, as the `__newindex` of a class says in Lua.
