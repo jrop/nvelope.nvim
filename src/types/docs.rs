@@ -7,6 +7,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
+/// Whether a source only describes code that is somewhere else: it opens with `---@meta`.
+pub fn only_declares(source: &[u8]) -> bool {
+    let tag = source.strip_prefix(b"---").and_then(|rest| rest.trim_ascii_start().strip_prefix(b"@meta"));
+    tag.is_some_and(|rest| rest.first().is_none_or(u8::is_ascii_whitespace))
+}
+
 /// One comment that holds an annotation, or a `---` line of text.
 #[derive(Clone, Debug)]
 pub struct Comment {

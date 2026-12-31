@@ -592,3 +592,21 @@ return {}
 "#,
     );
 }
+
+#[test]
+fn keeps_what_a_module_that_opens_with_meta_uses() {
+    leaves(
+        r#"
+local M = {}
+function M.used() return 1 end
+function M.old() return 2 end
+return M
+"#,
+        "---@meta\nlocal util = require 'demo.util'\nreturn { value = util.used() }\n",
+        r#"
+local M = {}
+function M.used() return 1 end
+return M
+"#,
+    );
+}

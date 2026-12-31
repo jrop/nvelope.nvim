@@ -435,7 +435,7 @@ impl Checker {
     /// Finds what to report in a file of the project.
     pub(super) fn check_file(&self, file: &Rc<File>) {
         self.learn(file);
-        if file.learned.is_checked.replace(true) || self.given_up(file).is_some() {
+        if file.learned.is_checked.replace(true) || file.is_definition || self.given_up(file).is_some() {
             return;
         }
         // What the first run read may have had less exact types.

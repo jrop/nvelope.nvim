@@ -210,8 +210,8 @@ your users get. See
 ### At home outside Neovim, too
 
 nvelope also works for a plain LuaJIT project. Neovim is a library that a project
-names in `nvelope.json`, as `"libs": ["neovim"]`. Without it, the check knows
-only LuaJIT, and the specs run in the LuaJIT inside `nvl`. See
+names in `nvelope.json`, as `"libs": ["neovim"]`. Without it, the specs run
+in the LuaJIT inside `nvl`. The check knows only LuaJIT and the libraries that you name. See
 [Libraries](docs/reference.md#libraries).
 
 ## Install

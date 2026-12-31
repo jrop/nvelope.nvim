@@ -293,6 +293,10 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   asked on 2026-12-28 to close the known gaps. 17 programs that crash passed the check).
   The same is true for the fields of a class's own table, and for a global that no library
   declares (owner: jrop, 2026-12-28).
+- A project describes the globals of its host in files of its own that open with `---@meta`, without
+  a setting. The order of the files changes nothing, and two that disagree are a finding (owner:
+  jrop, 2026-12-31. The check read such a file as code, reported each stub in it, and did not know
+  its globals anywhere else).
 - A file knows the globals that it defines, and an assignment to a new global inside a function is
   still an error (owner: jrop, 2026-12-31. The check called a global unknown on the line that
   defined it).

@@ -4,6 +4,7 @@
 //! run, i.e., a worker or a Neovim that a spec starts, writes the lines that it runs to a file
 //! of its own (`lua/nvl/test/coverage.lua`).
 use super::worker::Start;
+use crate::types::docs::only_declares;
 use crate::{Error, Result, bail, files};
 use colored::{Color, Colorize};
 use std::collections::{BTreeSet, HashMap};
@@ -16,11 +17,6 @@ pub struct Coverage {
     files: Vec<(String, Code)>,
 }
 
-/// Whether a file only declares types: it opens with `---@meta`.
-fn is_meta(source: &[u8]) -> bool {
-    source.strip_prefix(b"---").is_some_and(|rest| rest.trim_ascii_start().starts_with(b"@meta"))
-}
-
 /// The project's modules: each Lua file below `lua/`, but none of another project, nor one that
 /// only declares types.
 fn modules() -> Result<Vec<(String, Vec<u8>)>> {
@@ -28,7 +24,7 @@ fn modules() -> Result<Vec<(String, Vec<u8>)>> {
     for path in files::lua_files(Path::new("lua"), |folder| !format!("/{folder}/").contains("/vendor/"))? {
         let path = format!("lua/{path}");
         let source = files::read(Path::new(&path))?.unwrap_or_default();
-        if !is_meta(&source) {
+        if !only_declares(&source) {
             found.push((path, source));
         }
     }

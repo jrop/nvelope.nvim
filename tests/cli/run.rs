@@ -116,6 +116,8 @@ fn stops_with_a_hint_to_install_when_a_vendored_dependency_is_missing() {
 #[test]
 fn runs_a_lua_file_in_its_own_luajit_with_the_arguments_and_the_projects_modules() {
     let project = Project::new(&[
+        ("nvelope.json", r#"{ "name": "words", "libs": ["./types/love"] }"#),
+        ("types/love/love.lua", "love = {}\n"),
         ("lua/words.lua", "return { join = function(...) return table.concat({ ... }, '|') end }\n"),
         ("tools/show.lua", "print(jit.version ~= nil, vim, arg[0], arg[1], require('words').join(...))\nos.exit(3)\n"),
     ]);

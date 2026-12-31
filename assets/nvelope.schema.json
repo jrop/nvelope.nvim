@@ -68,6 +68,15 @@
             "off"
           ]
         },
+        "definition-body": {
+          "description": "A function with code in a file that opens with `---@meta`, which nothing checks.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
         "deprecated": {
           "description": "A use of a field whose definition has `--- @deprecated`.",
           "default": "warning",
@@ -105,7 +114,7 @@
           ]
         },
         "duplicate-type": {
-          "description": "A class with a field, or an alias, that has another type in another file.",
+          "description": "A class with a field, an alias, or a global of a definition file, that has another type in another file.",
           "default": "warning",
           "enum": [
             "error",
@@ -420,7 +429,7 @@
           ]
         },
         "undefined-global": {
-          "description": "A global that neither LuaJIT, nor a library of the project, nor the file itself defines.",
+          "description": "A global that neither LuaJIT, nor a library or a definition file of the project, nor the file itself defines.",
           "default": "error",
           "enum": [
             "error",

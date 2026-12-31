@@ -600,3 +600,52 @@ return M
 "#,
     );
 }
+
+#[test]
+fn a_function_does_not_get_its_parameters_from_itself() {
+    expects(
+        r#"
+--- @class demo.Parent
+--- @field stop fun(code: number)
+local M = {}
+function M.first(x) return x end -- expect: missing-param-type
+M.second = function(x) return x end -- expect: missing-param-type
+--- @class demo.Own
+local Own = {}
+function Own.first(x) return x end -- expect: missing-param-type
+Own.second = function(x) return x end -- expect: missing-param-type
+function Own:third(x) return x end -- expect: missing-param-type
+function _G.third(x) return x end -- expect: missing-param-type, shared-name
+_G.fourth = function(x) return x end -- expect: missing-param-type, shared-name
+
+--- @class demo.Child: demo.Parent
+local Child = {}
+function Child.stop(code) return code:upper() end -- expect: undefined-field
+Child.stop = function(code) return code:upper() end -- expect: undefined-field
+return { M, Own, Child }
+"#,
+    );
+}
+
+#[test]
+fn a_function_that_replaces_one_of_another_file_gets_its_parameters() {
+    let other = "
+--- @class demo.Img
+local M = {}
+--- @param rows integer
+--- @return integer
+function M.show(rows) return rows end
+return M
+";
+    expects_with(
+        r#"
+local img = require 'demo.img'
+do
+  img.show = function(rows) return rows.nope end -- expect: undefined-field
+  function img.show(rows) return rows.nope end -- expect: undefined-field
+end
+print(img.show(1))
+"#,
+        &[("lua/demo/img.lua", other)],
+    );
+}

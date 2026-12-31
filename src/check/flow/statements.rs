@@ -8,7 +8,7 @@ use crate::check::{Checker, Code};
 use crate::check::place::Place;
 use crate::check::program::{File, constant};
 use crate::check::state::{Branches, Change, Condition, Dead, State, Told, Values};
-use crate::check::types::{Intrinsic, Kind as TypeKind, Pack, Type, Vars};
+use crate::check::types::{Intrinsic, Pack, Type, Vars};
 use crate::literal::Key;
 use crate::parser::{BindingId, Kind, NodeId, Op};
 use crate::types::docs::{Doc, DocCast, without_comment};
@@ -470,28 +470,13 @@ impl Checker {
         }
     }
 
-    /// The type that a comment, not an assignment, gives a field of `base`.
-    fn declared_field(&self, base: &Type, name: Key) -> Option<Type> {
-        let is_declared = match &base.kind {
-            TypeKind::Map(..) => true,
-            TypeKind::Class(decl, _) => decl.declared.borrow().contains_key(&name),
-            _ => false,
-        };
-        if is_declared { self.member_type(base, &self.literal(name)) } else { None }
-    }
-
     fn function_statement(&self, node: NodeId, target: NodeId, is_method: bool, body: NodeId) {
         let (file, frame) = (self.current(), self.frame());
         let doc = file.doc_above(file.tree().span(node));
         let mut owner = Owner::default();
-        let want;
-        if let Kind::Index { left, right, .. } = file.tree().kind(target) {
+        let want = if is_method { None } else { self.wanted(target) };
+        if let Kind::Index { left, .. } = file.tree().kind(target) {
             let base = self.look(*left);
-            want = if is_method {
-                None
-            } else {
-                self.declared_field(&base, Key::String(file.tree().node_text(*right).to_vec()))
-            };
             if let Some(class) = base.class() {
                 let mut vars = (*class.vars).clone();
                 for (name, var) in frame.vars.iter() {
@@ -503,8 +488,6 @@ impl Checker {
                 }
             }
             owner.this = is_method.then(|| self.receiver_of(base));
-        } else {
-            want = self.wanted(target);
         }
         let made = self.closure_of(node, body, doc, want.as_ref(), owner);
         self.assign(target, &made, Some(node), doc.is_some_and(|doc| doc.has_signature));

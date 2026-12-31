@@ -134,8 +134,7 @@ pub fn run(options: &Options) -> Result<u8> {
 fn run_on(options: &Options, paths: &[String], libs: &[String], neovim: Option<&Neovim>) -> Result<u8> {
     let interpreter = match &options.host {
         Some(command) => Interpreter::from_command(command)?,
-        None => Interpreter::new(libs, neovim)
-            .map_err(|Error(message)| Error(format!("{message}: add --host '<command that runs a Lua file>'")))?,
+        None => Interpreter::new(libs, neovim)?,
     };
     let folder = files::TemporaryFolder::new()?;
     let ran = folder.0.join("ran");

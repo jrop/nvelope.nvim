@@ -633,6 +633,7 @@ nvl run --neovim 0.10.4,0.11.7,nightly test   # on each, then exit 1 if any fail
 | `... .vendor.nvl.types is now nvl.types` | A build script has the old name. Write `require('nvl.types')`. |
 | `cannot find the module ...: add "embed" to \`virtual\` ...` | The project does not list this virtual module. Do what the message says. |
 | `undefined-global: 'vim' ...` | `nvelope.json` does not say that the project runs in Neovim. Add `"libs": ["neovim"]`. |
+| `undefined-global` for a global of another host | Describe it in a file of the project that opens with `---@meta`, or in a folder that `libs` names. |
 | `unresolved-require` for an installed plugin | In a configuration of Neovim, add `"neovim-plugins"` to `libs`. In a plugin that others install, vendor the dependency, or use `pcall(require, 'name')`. |
 | `more than one installed plugin has the module ...` | Remove the copy that Neovim does not load. |
 | `<script> failed on Neovim <versions>` | Run one of them alone: `nvl run --neovim <version> <script>`. |

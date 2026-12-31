@@ -78,11 +78,12 @@ impl Checker {
         if self.has_nil(got) { declared.clone() } else { self.non_nil(declared) }
     }
 
-    /// The type that an assignment to `node` must fit.
+    /// The type that an assignment to `node` must fit. When that assignment is what gives a field its
+    /// type, only a parent of the class can say it: a function would get its parameters from itself.
     pub(super) fn wanted(&self, node: NodeId) -> Option<Type> {
         let file = self.current();
         let node = file.tree().strip(node);
-        let Kind::Index { left, .. } = file.tree().kind(node) else {
+        let Kind::Index { left, right, .. } = file.tree().kind(node) else {
             return self.info(self.binding(node)?).declared;
         };
         let base = self.non_nil(&self.look(*left));
@@ -90,11 +91,28 @@ impl Checker {
             return None;
         }
         let key = self.key_of(node);
+        if self.is_new_global(&base, &key) {
+            return None;
+        }
         if base.open_shape().is_some_and(|shape| !states(shape, &key)) {
             return None;
         }
-        let (found, is_indexed) = self.member(&base, &key)?;
+        let field = key.literal().and_then(|name| match (base.shape(), base.class()) {
+            (Some(shape), _) => shape.fields.borrow().get(name).cloned(),
+            (_, Some(class)) => self.class_member(class, name),
+            _ => None,
+        });
+        let is_from_here = field.is_some_and(|field| field.from == Some(self.origin(*right)));
+        let holders = if is_from_here { self.parents(&base) } else { vec![base] };
+        let (found, is_indexed) = holders.iter().find_map(|holder| self.member(holder, &key))?;
         Some(self.optional_if(found, is_indexed))
+    }
+
+    /// Whether `key` of `base` is a global that no library declares, so that it is what the code
+    /// gives it.
+    fn is_new_global(&self, base: &Type, key: &Type) -> bool {
+        let Some(Key::String(name)) = key.literal() else { return false };
+        is_environment(base) && self.global(&String::from_utf8_lossy(name)).is_none()
     }
 
     /// `is_stated` says whether a comment gives the type `got`.
@@ -298,12 +316,8 @@ impl Checker {
                 return got.clone();
             }
         }
-        // As in a table without a declared type, a new global is what the code gives it.
-        if let Some(only @ Key::String(name)) = key.literal()
-            && is_environment(base)
-            && self.global(&String::from_utf8_lossy(name)).is_none()
-        {
-            self.add_global(base, only, got, at);
+        if let Some(name) = key.literal().filter(|_| self.is_new_global(base, key)) {
+            self.add_global(base, name, got, at);
             return got.clone();
         }
         let Some((declared, is_indexed)) = self.member(base, key) else {

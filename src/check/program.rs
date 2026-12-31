@@ -14,7 +14,7 @@ use super::types::{
 use super::{Checker, lint};
 use crate::literal::Key;
 use crate::parser::{Constant, Kind, Next, NodeId, Span, Tree, Visit, parse};
-use crate::types::docs::{Access, Block, Doc, DocClass, DocReturn, SourceDocs};
+use crate::types::docs::{Access, Block, Doc, DocClass, DocReturn, SourceDocs, only_declares};
 use crate::types::syntax::{self, FieldKey, Literal, TypeKind as Written, TypeParam};
 use crate::builtin::{self, Builtin};
 use crate::{Error, Result, files, in_parallel};
@@ -66,6 +66,7 @@ pub struct File {
     pub signal: Rc<Signal>,
     pub path: String,
     pub is_own: bool,
+    pub is_definition: bool,
     pub source: Rc<Source>,
     pub docs: Arc<SourceDocs>,
     pub disables: Vec<Disable>,
@@ -245,7 +246,11 @@ impl Checker {
             Query::Paths => entry(|catalog| &catalog.paths),
             Query::Children => entry(|catalog| &catalog.children),
             Query::Extended => entry(|catalog| &catalog.extended),
-            Query::IsOwn => Value::Truth(self.own().has(key)),
+            Query::IsOwn => Value::Truth(self.own().has(key) && !self.is_definition(key)),
+            // Whoever loads a module of a bundle runs all of it, so there each file is code.
+            Query::IsDefinition => {
+                Value::Truth(!self.is_sealed && self.own().has(key) && only_declares(&self.text(key)))
+            }
             Query::Source => Value::Source(self.read_source(key)),
             Query::GlobalWrites => {
                 let source = self.source(key);
@@ -269,6 +274,11 @@ impl Checker {
 
     fn get_truth(&self, query: Query, key: &str) -> bool {
         matches!(self.get(query, key), Value::Truth(true))
+    }
+
+    /// Whether a file of the project only describes code that is somewhere else.
+    fn is_definition(&self, path: &str) -> bool {
+        self.get_truth(Query::IsDefinition, path)
     }
 
     /// The entry of a list in the catalog.
@@ -399,6 +409,8 @@ impl Checker {
         } else if self.libraries.has_source(path) {
             let names = docs.definable.iter().map(|name| String::from_utf8_lossy(name).into_owned());
             out.paths = names.filter(|name| self.libraries.standard.is_library(name)).collect();
+        } else if self.is_definition(path) {
+            out.paths = self.global_writes(path).keys().cloned().collect();
         }
         out.paths.sort();
         out
@@ -411,6 +423,9 @@ impl Checker {
             let listed = self.listed(Query::Listing, dir);
             paths.extend(listed.iter().filter(|path| self.libraries.standard.source(path).is_none()).cloned());
         }
+        // The first source that gives something a type decides, and a library comes before the
+        // definitions of the project.
+        paths.sort_by_key(|path| self.is_definition(path));
         for path in &paths {
             let Value::Index(index) = self.get(Query::Index, path) else { unreachable!("an index is one") };
             index.types.iter().for_each(|name| add(&mut out.names, name, path));
@@ -438,7 +453,7 @@ impl Checker {
         let listed: Vec<_> = self.source_folders().map(|dir| self.listed(Query::Listing, dir)).collect();
         let standard = &self.libraries.standard;
         let paths: BTreeSet<&String> = listed.iter().flat_map(|paths| paths.iter()).chain(&own.paths).collect();
-        let texts: Vec<_> = paths.iter().map(|path| (*path, self.text(path), own.has(path))).collect();
+        let texts: Vec<_> = paths.iter().map(|path| (*path, self.text(path), self.get_truth(Query::IsOwn, path))).collect();
         let read = in_parallel(&texts, |(path, text, is_own)| {
             let source = is_own.then(|| Source::new(path, text, Some(standard)));
             Ok((SourceDocs::new(text.clone()), source))
@@ -473,6 +488,7 @@ impl Checker {
 
     fn make_file(&self, path: &str, signal: &Rc<Signal>) -> File {
         let is_own = self.get_truth(Query::IsOwn, path);
+        let is_definition = self.is_definition(path);
         let (docs, source) = (self.docs(path), self.source(path));
         let is_shipped = is_own && path.starts_with(&format!("{}/lua/", self.root));
         File {
@@ -481,7 +497,8 @@ impl Checker {
             signal: signal.clone(),
             path: path.to_string(),
             is_own,
-            disables: if is_own { disable::read(&docs.source, &docs.comments) } else { Vec::new() },
+            is_definition,
+            disables: if is_own || is_definition { disable::read(&docs.source, &docs.comments) } else { Vec::new() },
             is_shipped,
             is_vendorable: is_shipped && self.get_truth(Query::IsVendorable, ""),
             source,
@@ -781,7 +798,8 @@ impl Checker {
             class
         });
         class.docs.borrow_mut().push(doc.clone());
-        if self.libraries.standard.source(path).is_some() || self.libraries.has_source(path) {
+        let is_host = self.libraries.standard.source(path).is_some() || self.libraries.has_source(path);
+        if is_host || self.is_definition(path) {
             class.is_library.set(true);
         }
         if is_last {
@@ -1245,7 +1263,7 @@ impl Checker {
     }
 
     /// The type that one write gives a global path.
-    fn defined(&self, file: &Rc<File>, path: &str, write: GlobalWrite) -> Option<Type> {
+    pub(super) fn defined(&self, file: &Rc<File>, path: &str, write: GlobalWrite) -> Option<Type> {
         let tree = file.tree();
         let doc = file.doc_at(tree.span(write.statement).line);
         let vars = Vars::default();
@@ -1515,6 +1533,12 @@ impl Checker {
         let exports = file.learned.exports.borrow().clone();
         let is_unknown = || file.learned.is_running() || self.given_up(&file).is_some();
         exports.unwrap_or_else(|| if is_unknown() { self.any() } else { self.nil() })
+    }
+
+    /// Whether a library, or a definition file of the project, declares a global or something in it.
+    pub(super) fn is_known_global(&self, name: &str) -> bool {
+        let catalog = self.catalog();
+        catalog.paths.contains_key(name) || catalog.children.contains_key(name)
     }
 
     /// The names of the globals that Lua and Neovim define.

@@ -47,6 +47,9 @@ function M.log(_level, ...) return show(...) end
 M.short = |...| -> show(...)
 print(M.log(1, 2, 'x'):upper(), M.short(1):upper())
 M.log(1, 'x') -- expect: param-type-mismatch
+--- @param _level integer
+M.note = function(_level, ...) return show(...) end
+M.note(1, 'x') -- expect: param-type-mismatch
 M.short(1, 2) -- expect: param-type-mismatch
 return M
 "#,

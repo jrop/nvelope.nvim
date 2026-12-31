@@ -733,7 +733,7 @@ struct Test {
     paths: Vec<String>,
 
     /// The command that runs a Lua file where the project's code runs (default:
-    /// 'nvim --clean -l' with "neovim" in `libs`, and the LuaJIT inside nvl without `libs`)
+    /// 'nvim --clean -l' with "neovim" in `libs`, and the LuaJIT inside nvl otherwise)
     #[arg(long, value_name = "command")]
     host: Option<String>,
 
@@ -808,7 +808,7 @@ impl Test {
 /// script, `nvl` is this nvl, and VIMRUNTIME is the runtime of the script's Neovim.
 ///
 /// Runs <file.lua> where the project's code runs: in Neovim with "neovim" in `libs`
-/// or with --neovim, and in the LuaJIT inside nvl without `libs`. The file can
+/// or with --neovim, and in the LuaJIT inside nvl otherwise. The file can
 /// require the project's modules.
 #[derive(Args)]
 #[command(

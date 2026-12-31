@@ -28,7 +28,10 @@ pub enum Query {
     Paths,
     Children,
     Extended,
+    /// Whether a file holds code of the project, which the check reports on.
     IsOwn,
+    /// Whether a file of the project only describes code that is somewhere else.
+    IsDefinition,
     Source,
     GlobalWrites,
     HasMembers,
@@ -55,8 +58,8 @@ impl Query {
         use Query::*;
         matches!(
             self,
-            Listing | Own | Index | Names | Paths | Children | Extended | IsOwn | HasMembers | Declaration
-                | Enumeration
+            Listing | Own | Index | Names | Paths | Children | Extended | IsOwn | IsDefinition | HasMembers
+                | Declaration | Enumeration
         )
     }
 }

@@ -733,11 +733,14 @@ fn runs_the_specs_on_each_listed_neovim_and_names_every_one_that_fails() {
 }
 
 #[test]
-fn asks_for_the_host_of_a_library_that_it_does_not_know() {
-    let project = project(&[("spec/a_spec.lua", "it('passes', function() end)")]);
-    project.write("nvelope.json", r#"{ "name": "myplug", "libs": ["love"] }"#);
-    project.nvl(&["test"]).fails("nvl: no interpreter is known for \"love\", which `libs` in nvelope.json names: add --host");
-    passes(&project, &["--host", "nvim --clean -l"]);
+fn runs_in_nvl_when_no_library_names_a_host() {
+    let source = "local M = {}\nfunction M.has_vim() return vim ~= nil end\nreturn M\n";
+    let spec = "it('has no host', function() assert.equal(require('myplug').has_vim(), false) end)";
+    let project = project(&[("lua/myplug/init.lua", source), ("spec/a_spec.lua", spec)]);
+    project.write("types/love/love.lua", "love = {}\n");
+    project.write("nvelope.json", r#"{ "name": "myplug", "libs": ["./types/love"] }"#);
+    passes(&project, &[]);
+    fails(&project, &["--host", "nvim --clean -l"]);
 }
 
 #[test]

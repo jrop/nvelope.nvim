@@ -205,7 +205,7 @@ impl Checker {
 
     /// What is wrong with a file, without what its comments turn off. `others` are the findings
     /// that depend on the rest of the project.
-    fn findings_of(&self, file: &File, others: Vec<Finding>, reports_unused: bool) -> Vec<Finding> {
+    fn findings_of(&self, file: &Rc<File>, others: Vec<Finding>, reports_unused: bool) -> Vec<Finding> {
         // A question about a file with an error finds more, but a parser that guesses is no
         // proof.
         let mut unread = syntax_errors(&file.path, file.tree());
@@ -218,8 +218,15 @@ impl Checker {
         }
         let mut findings: Vec<Finding> = file.learned.findings.borrow().values().cloned().collect();
         findings.extend(self.check_annotations(file));
+        if file.is_definition {
+            findings.extend(self.check_definitions(file));
+        }
         let present = file.learned.present.borrow();
-        let is_wrong = |finding: &&Finding| finding.code == Code::UndefinedGlobal && present.contains(&finding.span.start);
+        let is_wrong = |finding: &&Finding| {
+            let name = || String::from_utf8_lossy(&file.tree().source[finding.span.range()]);
+            finding.code == Code::UndefinedGlobal
+                && (present.contains(&finding.span.start) || self.is_known_global(&name()))
+        };
         findings.extend(file.source.lint.iter().filter(|finding| !is_wrong(finding)).cloned());
         findings.extend(others);
         disable::apply(file, findings, reports_unused)

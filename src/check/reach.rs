@@ -540,7 +540,7 @@ impl Checker {
     /// nothing follows keeps every field. Only the entry modules are public then, because a copy
     /// of the project is for the code that vendors it, and not for users who load any module.
     pub(super) fn unreached(&self, own: &[Rc<File>], removes: bool) -> (Vec<Rc<Reachable>>, Vec<Rc<Reachable>>) {
-        let own: Vec<Rc<File>> = own.iter().filter(|file| file.tree().errors.is_empty()).cloned().collect();
+        let own: Vec<Rc<File>> = own.iter().filter(|file| file.is_own && file.tree().errors.is_empty()).cloned().collect();
         let (mut list, mut made) = (Vec::new(), HashSet::new());
         for file in &own {
             let (definitions, tables) = self.find_definitions(file);

@@ -6,6 +6,7 @@ mod captures;
 mod casts;
 mod comments;
 mod coroutines;
+mod definitions;
 mod generics;
 mod globals;
 mod incremental;

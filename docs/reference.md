@@ -675,16 +675,18 @@ These rules need no types. They report:
 - an `if` that wraps a whole function body (`if-wraps-function-body`)
 - blocks nested more than 4 deep (`nesting-depth`)
 - locals that are never read, except names that start with `_` (`unused-local`)
-- globals that neither LuaJIT, nor a [library](#libraries), nor the file itself defines
-  (`undefined-global`)
+- globals that neither LuaJIT, nor a [library](#libraries), nor a
+  [definition file](#definition-files), nor the file itself defines (`undefined-global`)
 - a `require` of a module that does not exist (`unresolved-require`), see below
 - names that every vendored copy of a library would share (`shared-name`)
 - functions in the project's tables that nothing uses (`unused-function`), see
   below
 - type names in LuaCATS annotations that nothing declares (`undefined-type`)
 - types in LuaCATS annotations that cannot be read (`invalid-type`)
-- a class with a field, or an alias, that has another type in another file
-  (`duplicate-type`), see below
+- a class with a field, an alias, or a global of a [definition file](#definition-files), that has
+  another type in another file (`duplicate-type`), see below
+- a function with code in a [definition file](#definition-files), which nothing checks
+  (`definition-body`)
 - each `any` in a LuaCATS annotation (`explicit-any`), see [Values of type `any`](#values-of-type-any)
 - each variable that is `any` although no annotation says so (`implicit-any`), see
   below
@@ -902,7 +904,7 @@ comment is there. A comment inside a string or a `--[[ ]]` comment has no effect
 
 The codes are those of `emmylua_check` where both report the same mistake, so
 one `--- @diagnostic disable-next-line: need-check-nil` comment serves both.
-`duplicate-type`, `explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
+`definition-body`, `duplicate-type`, `explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
 `never-equal`, `never-true`, `not-yieldable`, `operand-type-mismatch`, `override-type-mismatch`,
 `require-cycle`, `unmet-expect`, `use-before-assign`, `zero-step`, `gave-up`, `lost-variable`, and the codes of the rules about how the code is written exist only here. Of those rules, `duplicate-index`,
 `duplicate-doc-param`, `redefined-local`, and `unreachable-code` have the names that emmylua
@@ -970,7 +972,7 @@ but needs a cleanup. These codes are warnings, and all others are errors:
   `unreachable-code`
 - `access-invisible`, `deprecated`, `discard-returns`, and `never-true`
 - `explicit-any`, `implicit-any`, `redundant-cast`, and `missing-async`
-- `duplicate-type`
+- `duplicate-type` and `definition-body`
 
 `unchecked-cast` is off.
 
@@ -1389,8 +1391,9 @@ matched.
 
 The specs run where the project's code runs, by the same rule as a Lua file under
 [`run`](#run): `--neovim` first, then the host of `libs`, then the LuaJIT inside `nvl`.
-`--host 'nvim --clean -l'` names another command, whose words are split at spaces. A
-library that nvl does not know needs it.
+`--host 'nvim --clean -l'` names another command, whose words are split at spaces. Use
+it for a spec that needs a host that nvl does not know: the LuaJIT inside `nvl` lacks the
+functions of that host, although `check` knows their types.
 
 `--lower` is for a source with syntax that only the newest LuaJIT loads, such as
 `a?.b ?? c` (see [LuaJIT syntax](#luajit-syntax)). It runs the specs in a temporary copy of the project, whose Lua files are as
@@ -1408,7 +1411,7 @@ Coverage
 ```
 
 - **Files.** It lists each Lua file below `lua/`, also one that no spec loads. It leaves out
-  `vendor/`, and files that open with `---@meta`.
+  `vendor/`, and [definition files](#definition-files).
 - **Lines.** A line counts when the LuaJIT of the host has an instruction for it, so a comment
   does not count. Two versions of Neovim can differ by a few lines. Lines from
   `-- luacov: disable` to `-- luacov: enable`, or to the end of the file, do not count. Each
@@ -1508,7 +1511,7 @@ A name that is no script and ends in `.lua` is a Lua file, as in
 | -------------------------------- | -------------------------------------------- |
 | `--neovim <versions>`            | `nvim --clean -l`, on each of these versions |
 | `libs` in the manifest has `neovim` | `nvim --clean -l`, with the `nvim` on `PATH` |
-| no `libs`                        | the LuaJIT inside `nvl`                      |
+| anything else, also with other `libs` | the LuaJIT inside `nvl`                 |
 
 The file gets `<args>` in `arg` and `...`, and it can require the project's modules,
 because `run` puts `lua/` in `LUA_PATH`.
@@ -2043,6 +2046,40 @@ Its own `nvelope.json` can say more under `lib`:
 | `called`      | The end of a file's path → the functions that the host calls there, so that `unused-function` keeps them. |
 | `application` | A folder that only an application has, not a library. A project with this folder may use a fixed name in `shared-name`. An example is `plugin` for Neovim. |
 
+#### Definition files
+
+A definition file describes code that is somewhere else, such as a global that a host adds. It is a
+Lua file of the project whose first line starts with `---@meta`, as in LuaLS:
+
+```lua
+---@meta
+
+--- @class game.Entity
+--- @field hp number
+
+game = {}
+
+--- @param name string
+--- @return game.Entity
+function game.spawn(name) end
+```
+
+`check` and `lsp` then know `game` in the whole project. The file can be in any folder of the
+project, and `libs` does not name it. Use a folder in `libs` instead for definitions that several
+projects share, or that need the settings under `lib`.
+
+- **The order of the files does not matter.** `check` finds what every file declares before it
+  asks for the type of a name.
+- **A library wins.** When a definition file gives a global another type than a library does,
+  `check` uses the type of the library. Of two definition files, it uses the one whose path comes
+  first. In both cases, it reports the other one (`duplicate-type`).
+- **Nothing checks the code.** So a function with a body that is not empty is a finding
+  (`definition-body`). `check` still reports mistakes in the annotations.
+- **The definition files of a dependency do not count.** A file in `vendor/` gives the project its
+  types, but no globals. To use its globals, name the dependency in `libs`.
+- **The name after `@meta` has no effect.** `---@meta engine.sound` does not make a module for
+  `require 'engine.sound'`.
+
 #### Installed plugins
 
 Without `neovim-plugins`, a `require` of a plugin that you installed is an
@@ -2354,7 +2391,7 @@ setting for it. Which program can run it depends on its LuaJIT:
 | ------------------------------------------------------------------ | ----------------- |
 | Neovim 0.13 or newer, with LuaJIT                                  | works             |
 | Neovim 0.12 or older                                               | needs lowering    |
-| the LuaJIT inside `nvl`: a build script, and a spec or a file of a project without a host in `libs` | works |
+| the LuaJIT inside `nvl`: a build script, and a spec or a file of a project without `neovim` in `libs` | works |
 
 **Lowering** writes the same code in Lua 5.1, the language that every Neovim build loads.
 [`publish`](#publish), [`bundle`](#bundle), and [`install`](#install) lower what they write,

@@ -1,6 +1,6 @@
 //! The program that runs a Lua file of the project, i.e., the host of its code. An example is
-//! `nvim --clean -l` for a project with the library `neovim`. A project that names no library
-//! gets the LuaJIT of this program.
+//! `nvim --clean -l` for a project with the library `neovim`. When no library of the project has
+//! a host that this program knows, the code runs in the LuaJIT of this program.
 use crate::check::host_of;
 use crate::nvim::Neovim;
 use crate::{Error, Result, bail, files, manifest};
@@ -46,9 +46,6 @@ impl Interpreter {
         }
         if let Some(host) = host_of(libs) {
             return Interpreter::from_command(host.command);
-        }
-        if let Some(lib) = libs.first() {
-            bail!("no interpreter is known for {lib:?}, which `libs` in {MANIFEST} names");
         }
         let program = std::env::current_exe();
         let program = program.map_err(|error| Error(format!("cannot find this program: {error}")))?;

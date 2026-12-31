@@ -9,7 +9,7 @@ use super::types::{ClassDecl, Type, key_text};
 use super::Checker;
 use crate::literal::Key;
 use crate::parser::lint::Problem;
-use crate::parser::{Kind, Span, Tree, lint, scope};
+use crate::parser::{Kind, Next, Span, Tree, Visit, lint, scope};
 use crate::types::docs::{DocAlias, DocClass, DocField};
 use crate::types::syntax::{Field, FieldKey, TypeKind};
 use std::collections::BTreeSet;
@@ -142,6 +142,36 @@ impl Checker {
                 }
                 _ => {}
             });
+        }
+        out
+    }
+
+    /// What a definition file says that has no effect: code in a function, and a global whose type
+    /// another source decides.
+    pub(super) fn check_definitions(&self, file: &Rc<File>) -> Vec<Finding> {
+        let tree = file.tree();
+        let mut out = Vec::new();
+        let mut report = |span, code, message| {
+            out.push(Finding { path: file.path.clone(), span, code, message, fix: None });
+        };
+        tree.visit(tree.root, |visit, node, _| {
+            let Kind::FunctionBody { body, .. } = tree.kind(node) else { return Next::Go };
+            if visit == Visit::Enter && let Some(first) = tree.statements(*body).first() {
+                let message = "nothing checks this code, because the file opens with `---@meta`";
+                report(tree.span(*first), Code::DefinitionBody, message.into());
+            }
+            Next::Skip
+        });
+        for (name, writes) in self.global_writes(&file.path).iter() {
+            let Some((source, _)) = self.typed_by(name).filter(|(source, _)| *source != file.path) else { continue };
+            for write in writes {
+                if let Some(here) = self.defined(file, name, *write)
+                    && let Some(there) = self.global(name)
+                    && let Some(message) = self.contradiction(name, &here, &there, &source)
+                {
+                    report(tree.span(write.statement), Code::DuplicateType, message);
+                }
+            }
         }
         out
     }

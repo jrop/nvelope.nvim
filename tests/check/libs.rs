@@ -46,6 +46,36 @@ fn reads_a_library_from_a_folder_of_the_project() {
 }
 
 #[test]
+fn gives_a_callback_its_parameters_however_the_code_assigns_it() {
+    let engine = "
+--- @class engine
+--- @field draw fun(dt: number)
+engine = {}
+--- @param dt number
+function engine.update(dt) end
+--- @type fun(dt: number)
+engine.quit = nil
+
+events = {}
+--- @param key string
+function events.pressed(key) end
+";
+    let source = "
+function engine.draw(dt) return dt:upper() end
+engine.draw = function(dt) return dt:upper() end
+function engine.update(dt) return dt:upper() end
+engine.update = function(dt) return dt:upper() end
+function engine.quit(dt) return dt:upper() end
+engine.quit = function(dt) return dt:upper() end
+function events.pressed(key) return key.nope end
+events.pressed = function(key) return key.nope end
+";
+    let folder = project(&[("nvelope.json", USES_GAME), ("types/game/game.lua", engine), ("lua/demo/init.lua", source)]);
+    let wanted: Vec<_> = (1..=8).map(|line| format!("lua/demo/init.lua:{line} undefined-field")).collect();
+    assert_eq!(lines(&folder.0), wanted);
+}
+
+#[test]
 fn reads_the_sources_that_a_library_names() {
     let folder = project(&[
         ("nvelope.json", USES_GAME),

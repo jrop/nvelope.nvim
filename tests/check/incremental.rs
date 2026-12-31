@@ -239,3 +239,23 @@ fn reports_only_the_syntax_error_of_a_file_that_hover_read() {
         assert_eq!(brief(&checker.check().unwrap().findings), brief(&check(&folder.0)));
     });
 }
+
+#[test]
+fn follows_a_file_that_becomes_a_definition_file_and_back() {
+    let (types, main) = ("types/game.lua", "lua/demo/init.lua");
+    let stub = |rest: &str| format!("game = {{}}\n--- @return integer\nfunction game.{rest}() end\n");
+    let (code, definition, renamed) =
+        (stub("now"), format!("---@meta\n{}", stub("now")), format!("---@meta\n{}", stub("time")));
+    let as_code = &["lua/demo/init.lua:1 undefined-global", "types/game.lua:3 missing-return"];
+    expect_steps(
+        &[(main, "return game.now() + 1\n"), (types, &code)],
+        &[
+            (&[(types, Some(&definition))], &[]),
+            (&[(types, Some(&renamed))], &["lua/demo/init.lua:1 undefined-field"]),
+            (&[(types, Some(&definition))], &[]),
+            (&[(types, Some(&code))], as_code),
+            (&[(types, None)], &["lua/demo/init.lua:1 undefined-global"]),
+            (&[(types, Some(&definition))], &[]),
+        ],
+    );
+}
