@@ -19,7 +19,7 @@ pub fn apply(root: &Path, findings: &[Finding]) -> Result<usize> {
     let mut by_path: BTreeMap<&str, Vec<Edit>> = BTreeMap::new();
     let mut taken: BTreeSet<(&str, u32)> = BTreeSet::new();
     let mut count = 0;
-    for finding in findings {
+    for finding in findings.iter().filter(|finding| !finding.code.needs_judgment()) {
         let path = &*finding.path;
         let Some(fix) = finding.fix.as_ref().filter(|_| writable.contains(path)) else { continue };
         if fix.iter().any(|edit| taken.contains(&(path, edit.start))) {

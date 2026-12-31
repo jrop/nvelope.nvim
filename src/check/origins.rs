@@ -165,7 +165,7 @@ impl Checker {
     /// The fields that the current file gives a table of another file.
     fn added_fields(&self, shape: &Type) -> Fields {
         let file = self.flow().file.borrow().clone();
-        file.and_then(|file| file.learned.added.borrow().get(&shape.id).cloned()).unwrap_or_default()
+        file.and_then(|file| file.learned.added.borrow().get(shape).cloned()).unwrap_or_default()
     }
 
     /// Where the sources of Lua and Neovim define a global path.

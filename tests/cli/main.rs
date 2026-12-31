@@ -146,8 +146,10 @@ fn stops_a_program_that_does_not_end_and_shows_its_output() {
     finish_within(Duration::from_secs(3), &mut project.nvl_command(&["test"]), "");
 }
 
+/// It starts in an empty folder, so no file of this checkout has a part in a test.
 fn nvl_command(arguments: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_nvl"));
+    command.current_dir(env!("CARGO_TARGET_TMPDIR"));
     command.args(arguments).env_remove("NO_COLOR").env_remove("CLICOLOR_FORCE");
     command
 }

@@ -1,13 +1,16 @@
 //! Functions: what each one is, what running its body shows, and what it returns.
-use super::{Env, Frame, Locals, Mode, Summary};
+use super::expressions::has_function;
+use super::{Env, Frame, Locals, Mode, Summary, Uses};
 use crate::check::{Checker, Code};
 use crate::check::place::Place;
 use crate::check::state::{Branches, Change, Group, State};
 use crate::check::types::{Closure, Function, Intrinsic, Pack, Param, Type, Vars};
-use crate::parser::{BindingId, Kind, NodeId, Tree};
-use crate::types::docs::Doc;
+use crate::check::program::File;
+use crate::parser::{BindingId, Edit, Kind, NodeId, Tree};
+use crate::types::docs::{Comment, Doc, NamePlace};
+use crate::types::syntax::{TypeKind, parse_whole};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 /// The parameters that a body names, and whether it has `...`.
@@ -18,6 +21,35 @@ fn header(tree: &Tree, body: NodeId) -> (&[NodeId], bool) {
         }
         _ => unreachable!("a function has a body"),
     }
+}
+
+/// The edit that describes the parameter `name` in the comment of a function: above the parameters
+/// after it, and above what the function returns. None when a comment there describes another
+/// function, because the line has one before this.
+fn add_param(file: &File, body: NodeId, name: NodeId, t: &str) -> Option<Edit> {
+    let tree = file.tree();
+    let span = tree.span(body);
+    let line_start = (span.start + 1 - span.column) as usize;
+    let before = &tree.source[line_start..span.start as usize];
+    let own_word = before.windows(8).rposition(|word| word == b"function");
+    let is_arrow = matches!(tree.kind(body), Kind::Arrow { .. });
+    if has_function(&before[..own_word.filter(|_| !is_arrow).unwrap_or(before.len())]) {
+        return None;
+    }
+    let docs = &file.docs;
+    let block = docs.before(span.line);
+    let names = header(tree, body).0;
+    let later: Vec<String> = names.iter().skip_while(|other| **other != name).map(|name| file.text(*name)).collect();
+    let is_below = |comment: &Comment| {
+        let range = comment.span.start as usize..comment.span.end as usize;
+        let describes_later = |tag: &NamePlace| range.contains(&tag.start) && later.contains(&tag.name);
+        comment.tag(&docs.source).starts_with("return")
+            || block.is_some_and(|block| docs.doc(block).param_names.iter().any(describes_later))
+    };
+    let mut comments = block.into_iter().flat_map(|block| &docs.comments[docs.blocks[block].comments.clone()]);
+    let blank = before.iter().take_while(|byte| byte.is_ascii_whitespace()).count();
+    let start = comments.find(|comment| is_below(comment)).map_or((line_start + blank) as u32, |found| found.span.start);
+    Some(Edit { start, end: start, text: format!("--- @param {} {t}\n", file.text(name)).into_bytes() })
 }
 
 /// What a method's function gets from the class or the place around it.
@@ -236,6 +268,7 @@ impl Checker {
 
     fn run_frame(&self, t: &Type, function: &Function, closure: &Closure, frame: &Frame) {
         let node = closure.body.node;
+        self.solve_params(t, function, closure);
         self.bind_params(&function.params, closure);
         closure.lacks.iter().for_each(|place| self.know(*place, self.nil()));
         let file = self.current();
@@ -391,22 +424,75 @@ impl Checker {
         vec![Pack::repeating(vararg.cloned().unwrap_or_else(|| self.any()))]
     }
 
-    /// The type of a parameter that no annotation or caller's signature gives. A local function
-    /// that is only ever called has the types that its calls pass.
+    /// Finds out what the untyped parameters are from the places that the body gives them to, when
+    /// other code can call the function. If it cannot, the calls say it.
+    fn solve_params(&self, t: &Type, function: &Function, closure: &Closure) {
+        let (body, learned) = (&closure.body, &closure.body.file.learned);
+        let open: Vec<usize> = (0..function.params.len()).filter(|i| function.params[*i].ty.is_none()).collect();
+        let is_solved = learned.solved.borrow().contains_key(&body.node);
+        let calls_say = closure.name_of.is_some_and(|name| !self.escapes(name));
+        if open.is_empty() || calls_say || is_solved || self.is_quiet() || self.trial().is_some() {
+            return;
+        }
+        let mut copy = function.clone();
+        for i in &open {
+            (copy.params[*i].ty, copy.params[*i].contextual) = (Some(self.any()), true);
+        }
+        let uses = self.try_body(copy).uses;
+        let solve = |i: usize| {
+            let place = self.place_of_param(function, i).filter(|_| !self.is_param_written(function, i))?;
+            let Uses { places, tested } = uses.get(&place)?;
+            let goes_to = places.iter().cloned().reduce(|a, b| self.meet(&a, &b))?;
+            let found = self.union([vec![goes_to], tested.clone()].concat());
+            let passes = self.passes_with(t, i, &self.any(), &found);
+            passes.then(|| self.log("solved", || format!("`{}` is {}", function.params[i].name, self.show(&found))));
+            passes.then_some((i, found))
+        };
+        let solved = open.into_iter().filter_map(solve).collect();
+        learned.solved.borrow_mut().insert(body.node, solved);
+    }
+
+    /// The type of a parameter that no annotation or caller's signature gives. The calls of a
+    /// local function that is only ever called say what it gets.
     fn untyped(&self, closure: &Closure, i: usize, name: NodeId, binding: BindingId) -> Type {
         let (file, node) = (self.current(), closure.body.node);
+        let of = |known: &RefCell<HashMap<NodeId, BTreeMap<usize, Type>>>| {
+            known.borrow().get(&node).and_then(|types| types.get(&i)).cloned().unwrap_or_else(|| self.any())
+        };
         if closure.name_of.is_some_and(|name| !self.escapes(name)) {
-            let passed = file.learned.passed.borrow();
-            return passed.get(&node).and_then(|passed| passed.get(&i)).cloned().unwrap_or_else(|| self.any());
+            return of(&file.learned.passed);
         }
         let is_read = file.source.names.variable(binding).is_read;
         let is_loose = closure.contextual.as_ref().is_some_and(Type::is_any);
+        let solved = of(&file.learned.solved);
         if is_read && closure.contextual.is_none() {
-            self.report(name, Code::MissingParamType, || format!("`{}` has no type", file.text(name)));
+            let text = file.text(name);
+            let written = self.as_comment(&solved);
+            let message = || match &written {
+                Some(t) => format!("`{text}` has no type: the body uses it as `{t}`"),
+                None => format!("`{text}` has no type"),
+            };
+            let fix = || Some(vec![add_param(&file, node, name, written.as_ref()?)?]);
+            self.report_at(file.tree().span(name), Code::MissingParamType, message, fix);
         } else if is_loose && !file.learned.covered.borrow().contains(&node) {
             self.check_implicit(binding, &self.any(), name, None);
         }
-        self.any()
+        solved
+    }
+
+    /// `t` as a comment can write it, or None when nothing is known about it, or when its short
+    /// form leaves something out.
+    fn as_comment(&self, t: &Type) -> Option<String> {
+        let text = self.show(t);
+        let mut is_whole = !t.is_any() && !text.contains('\n');
+        parse_whole(text.as_bytes()).ok()?.each(&mut |part| {
+            is_whole &= match &part.kind {
+                TypeKind::Invalid(_) => false,
+                TypeKind::Name { name, .. } => self.is_type(name),
+                _ => true,
+            }
+        });
+        is_whole.then_some(text)
     }
 
     /// Checks the bodies of the functions that the current body makes. They come last, because

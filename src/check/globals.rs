@@ -55,6 +55,11 @@ pub fn global_writes(tree: &Tree, names: &Names) -> GlobalWrites {
     out
 }
 
+/// Whether a source defines the global `name` when it loads, as `name = 1` and `_G.name = 1` do.
+pub fn defines(writes: &GlobalWrites, name: &str) -> bool {
+    writes.contains_key(name) || writes.contains_key(&format!("_G.{name}"))
+}
+
 /// A source that describes Lua or a host. Its path is a name such as `<std>` when this program
 /// carries it.
 pub struct Described {

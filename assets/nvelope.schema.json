@@ -420,7 +420,7 @@
           ]
         },
         "undefined-global": {
-          "description": "A global that neither LuaJIT nor a library of the project has.",
+          "description": "A global that neither LuaJIT, nor a library of the project, nor the file itself defines.",
           "default": "error",
           "enum": [
             "error",

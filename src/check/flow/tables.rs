@@ -361,10 +361,10 @@ impl Checker {
     /// Records a field that the current file gives a table of another file.
     fn add_here(&self, table: &Type, name: &Key, t: &Type, from: Option<Origin>) {
         let file = self.current();
-        let known = file.learned.added.borrow().get(&table.id).and_then(|fields| fields.get(name).cloned());
+        let known = file.learned.added.borrow().get(table).and_then(|fields| fields.get(name).cloned());
         let ty = known.as_ref().map_or_else(|| t.clone(), |known| self.either(&known.ty, t));
         let field = Field { ty, optional: false, stated: false, from: known.and_then(|known| known.from).or(from) };
-        file.learned.added.borrow_mut().entry(table.id).or_default().insert(name.clone(), field);
+        file.learned.added.borrow_mut().entry(table.clone()).or_default().insert(name.clone(), field);
     }
 
     /// Records a global that no library declares.
@@ -477,6 +477,7 @@ impl Checker {
         callee: Option<(&Type, usize)>,
     ) -> bool {
         self.log("fit", || format!("`{}` is {}, and its place wants {}", self.code(node), self.show(got), self.show(want)));
+        self.note_place(node, got, want);
         let fits = if self.is_dead() { self.is_sub(got, want) } else { self.constrain(got, want) };
         let takes = || callee.is_some_and(|(callee, i)| self.takes_table(callee, i, got));
         if fits || self.reads_fit(got, want) && takes() {

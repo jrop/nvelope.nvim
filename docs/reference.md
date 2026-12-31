@@ -187,7 +187,11 @@ The type rules are stricter than those of `emmylua_check`:
   may hold the same table.
 - A parameter needs a type (`missing-param-type`). A function that is passed to
   a call gets its types from that call, and a local function that is only ever
-  called gets them from its calls.
+  called gets them from its calls. When other code can call the function, the checker still
+  reports the parameter, and finds its type from the body. After `n - 1`, `n` is a `number`, and
+  after `n == 'auto'` it can be that text too. This type counts only when the body has no
+  error with it. If it has one, the parameter is `any`. The finding names the type, and an editor
+  offers to write it as a `--- @param` line.
 - A value of type `unknown` needs a test before use (`need-check-unknown`).
   `vim.json.decode` gives such a value, although Neovim's own annotation says
   `any`. So does a loop over the fields of an object, as in `for name, value in pairs(opts)`,
@@ -348,7 +352,9 @@ vim.api.nvim_open_win(0, false, options) -- expect: inject-field (no field `tite
 that the file itself gives it, such as `_G.count = 1`. A global that only another file sets is
 `unknown`, so test or cast it before you use it.
 
-A global that nothing declares, such as one of another plugin, is `undefined-global`. A test
+A global that nothing declares, such as one of another plugin, is `undefined-global`. A file
+declares a global when it gives it a value outside every function, as `function fib() end` does.
+An assignment inside a function does not, because it is often a forgotten `local`. A test
 through `_G` proves that it is there, and nothing is known about its type:
 
 ```lua check
@@ -669,7 +675,8 @@ These rules need no types. They report:
 - an `if` that wraps a whole function body (`if-wraps-function-body`)
 - blocks nested more than 4 deep (`nesting-depth`)
 - locals that are never read, except names that start with `_` (`unused-local`)
-- globals that neither LuaJIT nor a [library](#libraries) has (`undefined-global`)
+- globals that neither LuaJIT, nor a [library](#libraries), nor the file itself defines
+  (`undefined-global`)
 - a `require` of a module that does not exist (`unresolved-require`), see below
 - names that every vendored copy of a library would share (`shared-name`)
 - functions in the project's tables that nothing uses (`unused-function`), see
@@ -838,7 +845,7 @@ value that is `any` because a library says so.
 #### Names that copies share
 
 Each plugin that vendors a library loads its own copy, and all the copies run
-in one Neovim session. So `shared-name` reports a global written through `_G`,
+in one Neovim session. So `shared-name` reports a new global, a global written through `_G`,
 an augroup, or a namespace whose name is a fixed string. An example is
 `nvim_create_augroup('mylib', {})`: the second copy to load clears the
 handlers of the first. The id of an anonymous namespace is unique in the
@@ -1099,7 +1106,9 @@ It gives these things:
   open. It finds a field of a table type inside a comment, such as `{ x: integer }`, only in the
   code of the same file, and it finds nothing for a type parameter.
 - **Code actions.** It offers the fix of each finding that starts in the lines you ask about,
-  for the codes that [`nvl check --fix`](#fixes) can fix. It formats the file as part of the
+  for the codes that [`nvl check --fix`](#fixes) can fix. For `missing-param-type`, it also offers
+  the `--- @param` line with the type that the body uses the parameter as. `--fix` does not write
+  that line, because only you know whether a `number` has to be an `integer`. It formats the file as part of the
   fix, and reads the text that you have not saved. It offers nothing in a file that a tool
   writes, nor while an unsaved text in the project does not parse, because findings can then be wrong.
 - **Rename.** It gives a variable, a global, a field, or a type another name in every file of

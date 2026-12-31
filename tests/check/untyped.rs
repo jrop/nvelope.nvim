@@ -536,3 +536,67 @@ fn a_loop_over_an_object_can_give_fields_that_its_class_does_not_declare() {
   "#,
     );
 }
+
+#[test]
+fn a_function_that_calls_itself_gets_its_parameter_from_how_the_body_uses_it() {
+    expects(
+        r#"
+local function fib(n)
+  if n == 1 || n == 2 then return 1 end
+  print(n.nope) -- expect: undefined-field
+  return fib(n - 2) + fib(n - 1)
+end
+print(fib(10))
+"#,
+    );
+}
+
+#[test]
+fn a_parameter_that_other_code_gives_is_what_the_body_uses_it_as() {
+    expects(
+        r#"
+local M = {}
+function M.half(n) -- expect: missing-param-type
+  if n == 1 then return 1 end
+  return n / 2
+end
+print(M.half(3):upper()) -- expect: undefined-field
+--- @param node demo.Node
+--- @return demo.Node?
+local function after(node) return node.next end
+function M.show(node) -- expect: missing-param-type
+  print(after(node))
+  return node
+end
+print(M.show({ name = 'x' }).nope) -- expect: undefined-field
+return M
+"#,
+    );
+}
+
+#[test]
+fn a_parameter_can_be_what_the_body_tests_it_for() {
+    expects(
+        r#"
+local M = {}
+function M.word(x) -- expect: missing-param-type
+  if x == 'auto' or x == true then return 0 end
+  return x + 1
+end
+function M.kind(x) -- expect: missing-param-type
+  if type(x) == 'table' then return x.name end
+  return x + 1
+end
+function M.unset(x) -- expect: missing-param-type
+  if x == nil then return 0 end
+  return x + 1
+end
+function M.given(x) return x and x + 1 end -- expect: missing-param-type
+function M.list(items) -- expect: missing-param-type
+  local first, second = unpack(items)
+  return first, second
+end
+return M
+"#,
+    );
+}

@@ -174,6 +174,17 @@ struct Trial {
     keeps: Cell<bool>,
     /// What holds where the body returns something truthy, and where it returns anything else.
     exits: RefCell<Option<Branches>>,
+    /// How the body uses each variable without a type.
+    uses: RefCell<BTreeMap<Place, Uses>>,
+}
+
+/// What the code says about a value without a type.
+#[derive(Default)]
+struct Uses {
+    /// The types of the places that it goes to.
+    places: Vec<Type>,
+    /// The types that the code tests it for, so it can be each of them.
+    tested: Vec<Type>,
 }
 
 /// What a trial changes in a function. Types are named by their `id`.
@@ -272,9 +283,11 @@ pub struct Learned {
     pub doc_vars: RefCell<HashMap<usize, (Vec<Type>, Vars)>>,
     pub classes: RefCell<HashMap<u32, ClassCode>>,
     /// The fields that its code gives a table of another file.
-    pub(super) added: RefCell<HashMap<u32, Fields>>,
+    pub(super) added: RefCell<HashMap<Type, Fields>>,
     /// What calls give an untyped parameter.
     passed: RefCell<HashMap<NodeId, BTreeMap<usize, Type>>>,
+    /// What the body of a function says that its untyped parameters are, from how it uses them.
+    solved: RefCell<HashMap<NodeId, BTreeMap<usize, Type>>>,
     /// What each call gives an untyped `...`.
     passed_rest: RefCell<HashMap<NodeId, Vec<Pack>>>,
     runs: RefCell<Rc<Runs>>,
@@ -434,7 +447,7 @@ impl Checker {
     pub(super) fn added_field(&self, shape: &Type, name: &Key) -> Option<Type> {
         let file = self.flow().file.borrow().clone()?;
         let added = file.learned.added.borrow();
-        added.get(&shape.id)?.get(name).map(|field| field.ty.clone())
+        added.get(shape)?.get(name).map(|field| field.ty.clone())
     }
 }
 

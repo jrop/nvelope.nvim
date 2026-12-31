@@ -43,7 +43,7 @@ impl Source {
         let names = Names::new(&tree);
         let usage = Usage::new(&tree, &names);
         let rules = rules.filter(|_| tree.errors.is_empty());
-        let lint = rules.map(|standard| lint::code(path, &tree, standard)).unwrap_or_default();
+        let lint = rules.map(|standard| lint::code(path, &tree, &names, standard)).unwrap_or_default();
         Source { tree, names, usage, lint }
     }
 }

@@ -1,6 +1,7 @@
 //! What code may write to a table, and whether a function takes a table as it is.
 use super::calls::Argument;
-use super::{Errors, Mode, Runs, Trial, Variation};
+use super::assign::holds_any;
+use super::{Errors, Mode, Runs, Trial, Uses, Variation};
 use crate::check::{Checker, Code};
 use crate::check::layer::Layer;
 use crate::check::place::{Place, Step};
@@ -19,6 +20,7 @@ pub(super) struct Outcome {
     keeps: bool,
     rets: Rc<Vec<Pack>>,
     pub exits: Option<Branches>,
+    pub uses: BTreeMap<Place, Uses>,
 }
 
 /// What functions put in tables
@@ -151,6 +153,7 @@ impl Checker {
             errors: RefCell::default(),
             keeps: Cell::default(),
             exits: RefCell::default(),
+            uses: RefCell::default(),
         });
         let over = Rc::new(Runs::over(&learned.runs.borrow()));
         let runs = learned.runs.replace(over);
@@ -169,6 +172,7 @@ impl Checker {
             keeps: trial.keeps.get(),
             rets: rets.unwrap_or_default(),
             exits: trial.exits.take(),
+            uses: trial.uses.take(),
         }
     }
 
@@ -272,7 +276,7 @@ impl Checker {
 
     /// Whether the body of a function passes with `to` in place of the type `from` of parameter
     /// `i`.
-    fn passes_with(&self, callee: &Type, i: usize, from: &Type, to: &Type) -> bool {
+    pub(super) fn passes_with(&self, callee: &Type, i: usize, from: &Type, to: &Type) -> bool {
         if from == to {
             return true;
         }
@@ -354,6 +358,26 @@ impl Checker {
     /// the first passes of its loops only learn.
     pub(super) fn trial_here(&self) -> Option<Rc<Trial>> {
         self.trial().filter(|_| self.flow().mode.get() == Mode::Report)
+    }
+
+    /// Notes that a value goes to a place of the type `want`.
+    pub(super) fn note_place(&self, node: NodeId, got: &Type, want: &Type) {
+        if !holds_any(want) && !want.is_unknown() && !self.has_vars(want) {
+            self.note_use(node, got, |uses| uses.places.push(want.clone()));
+        }
+    }
+
+    /// Notes that a test finds out whether a value is a `kept`.
+    pub(super) fn note_tested(&self, node: NodeId, got: &Type, kept: &Type) {
+        if !kept.is_any() && !kept.is_never() {
+            self.note_use(node, got, |uses| uses.tested.push(kept.clone()));
+        }
+    }
+
+    fn note_use(&self, node: NodeId, got: &Type, add: impl FnOnce(&mut Uses)) {
+        if got.is_any() && let (Some(trial), Some(place)) = (self.trial_here(), self.place(node)) {
+            add(trial.uses.borrow_mut().entry(place).or_default());
+        }
     }
 
     /// Whether a trial met a table that exists outside it.

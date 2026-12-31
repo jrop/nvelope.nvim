@@ -102,3 +102,16 @@ print(names[1] and names[1]:upper())
 "#,
     );
 }
+
+#[test]
+fn misses_a_wrong_argument_of_a_function_that_calls_itself() {
+    expects(
+        r#"
+local function down(n)
+  if n == 1 then return 1 end
+  return down(n - 1) -- missed: operand-type-mismatch
+end
+print(down 'x')
+"#,
+    );
+}

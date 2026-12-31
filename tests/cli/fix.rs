@@ -324,3 +324,11 @@ end
     assert_eq!(project.read("lua/myplug/init.lua"), source);
     contains(&output.stderr, "0 errors, 4 warnings");
 }
+
+#[test]
+fn leaves_the_type_of_a_parameter_to_the_author() {
+    let source = "return function(n) return n / 2 end\n";
+    let (fixed, output) = fix(source);
+    assert_eq!(fixed, source);
+    contains(&output.stdout, "missing-param-type: `n` has no type: the body uses it as `number`");
+}

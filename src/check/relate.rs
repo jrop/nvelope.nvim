@@ -1261,7 +1261,7 @@ impl Checker {
     }
 
     /// The types of the values that `a` and `b` both take.
-    fn meet(&self, a: &Type, b: &Type) -> Type {
+    pub(super) fn meet(&self, a: &Type, b: &Type) -> Type {
         let both = self.either(&self.filter(a, |t| self.is_sub(t, b)), &self.filter(b, |t| self.is_sub(t, a)));
         if both.is_never() { a.clone() } else { both }
     }

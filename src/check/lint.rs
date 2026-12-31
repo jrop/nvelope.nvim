@@ -1,6 +1,7 @@
 //! The rules about how the code is written, which need no types.
 use super::finding::{Code, Finding};
-use super::globals::Standard;
+use super::globals::{Standard, defines, global_writes};
+use super::names::Names;
 use super::libraries::offered;
 use super::program::{Declaration, File, constant, key_of};
 use super::signals::Query;
@@ -44,9 +45,12 @@ fn duplicate_index(tree: &Tree) -> Vec<Problem> {
     out
 }
 
-pub fn code(path: &str, tree: &Tree, standard: &Standard) -> Vec<Finding> {
+pub fn code(path: &str, tree: &Tree, names: &Names, standard: &Standard) -> Vec<Finding> {
     let scope = scope(tree, None);
-    let is_known = |name: &[u8]| std::str::from_utf8(name).is_ok_and(|name| standard.declares(name));
+    let own = global_writes(tree, names);
+    let is_known = |name: &[u8]| {
+        std::str::from_utf8(name).is_ok_and(|name| standard.declares(name) || defines(&own, name))
+    };
     let rules = [
         (Code::NoGoto, lint::no_goto(tree)),
         (Code::ElseAfterReturn, lint::else_after_return(tree)),

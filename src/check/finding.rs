@@ -99,7 +99,7 @@ codes! {
     UncheckedCast "unchecked-cast" Off "A cast that says more about a value than the code proves."
     UndefinedDocParam "undefined-doc-param" Error "A `@param` or a `@writes` whose name the function does not have."
     UndefinedField "undefined-field" Error "A read of a field that the value does not have."
-    UndefinedGlobal "undefined-global" Error "A global that neither LuaJIT nor a library of the project has."
+    UndefinedGlobal "undefined-global" Error "A global that neither LuaJIT, nor a library of the project, nor the file itself defines."
     UndefinedType "undefined-type" Error "A type name that nothing declares."
     UnknownIntrinsic "unknown-intrinsic" Error "An `@intrinsic` that nvl does not know."
     UnmetExpect "unmet-expect" Error "An `-- expect:` comment in Markdown whose line has no such finding."
@@ -117,6 +117,11 @@ impl Code {
     /// this would pass without a reason.
     pub fn is_fixed(self) -> bool {
         matches!(self, Code::Syntax | Code::GaveUp)
+    }
+
+    /// Whether the fix is only a suggestion. An editor offers it, and `nvl check --fix` leaves it.
+    pub fn needs_judgment(self) -> bool {
+        self == Code::MissingParamType
     }
 }
 

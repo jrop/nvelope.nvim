@@ -159,7 +159,8 @@ The server then starts only in projects that have an `nvelope.json`. Save a file
 to see its findings, press `K` for the type of a name, and press `<C-]>` to go to its
 definition. In insert mode, `<C-s>` shows the parameters of the call. `grr` lists each
 use of the name under the cursor in the project, and `grn` renames it. `gra` offers the fixes
-of the findings on the line, the same ones as `nvl check --fix`. `gO` lists the
+of the findings on the line, the same ones as `nvl check --fix`, and the type of a parameter that
+has none. `gO` lists the
 symbols of the file, and `:lua vim.lsp.buf.format()` formats it. `K` also
 works on the types, the names, and the tags of an annotation.
 

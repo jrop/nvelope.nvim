@@ -1586,6 +1586,20 @@ impl Client {
         };
         answer.as_array().unwrap().iter().map(show).collect()
     }
+
+    /// Asserts that a fix on `line` gives the parameter `name` the type `t`, and that the finding
+    /// is gone after it.
+    #[track_caller]
+    fn expect_param(&mut self, line: usize, name: &str, t: &str, (from, to): (&str, &str)) {
+        let init = self.texts[INIT].clone();
+        let title = format!("Fix missing-param-type: `{name}` has no type: the body uses it as `{t}`");
+        let fixes = self.fixes(INIT, line..=line);
+        let (_, fixed) = fixes.iter().find(|(other, _)| *other == title).unwrap_or_else(|| panic!("{fixes:#?}"));
+        assert_eq!(*fixed, init.replacen(from, to, 1));
+        self.change(INIT, fixed);
+        assert!(!self.fixes(INIT, 0..=99).iter().any(|(other, _)| *other == title), "the finding stays");
+        self.change(INIT, &init);
+    }
 }
 
 #[test]
@@ -1647,6 +1661,33 @@ fn offers_a_fix_that_depends_on_the_rest_of_the_project() {
     let [(title, fixed)] = &fixes[..] else { panic!("{fixes:?}") };
     assert!(title.starts_with("Fix missing-async: "), "{title}");
     assert_eq!(*fixed, init.replace("function", "--- @async\nfunction"));
+}
+
+#[test]
+fn offers_the_type_that_the_body_uses_a_parameter_as() {
+    let init = "\
+local M = {}
+function M.half(n) return n / 2 end
+--- Joins two values.
+--- @param first string
+--- @return string
+function M.join(first, second, third) return first .. second .. vim.trim(third) end
+function M.word(x)
+  if x == 'auto' or x == nil then return 0 end
+  return x + 1
+end
+local list = { function(a) return a + 1 end, function(b) return b + 1 end }
+function M.show(value) print(value) end
+return { M, list }
+";
+    let mut client = Client::open(&[(INIT, init)]);
+    client.expect_param(1, "n", "number", ("function M.half", "--- @param n number\nfunction M.half"));
+    let at_return = "--- @return string";
+    client.expect_param(5, "second", "number|string", (at_return, "--- @param second number|string\n--- @return string"));
+    client.expect_param(6, "x", "(number|'auto')?", ("function M.word", "--- @param x (number|'auto')?\nfunction M.word"));
+    client.expect_param(10, "a", "number", ("local list", "--- @param a number\nlocal list"));
+    assert_eq!(client.fixes(INIT, 10..=10).len(), 1, "a comment cannot describe the second function of a line");
+    assert_eq!(client.fixes(INIT, 11..=11), []);
 }
 
 #[test]

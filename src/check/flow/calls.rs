@@ -983,11 +983,13 @@ impl Checker {
         results
     }
 
-    /// Records what a call gives the untyped parameters of a local function.
+    /// Records what a call gives the untyped parameters of a local function. A call from inside
+    /// its own body gives other values each time, such as `n - 1`, so only their type counts.
     fn pass(&self, params: &[Param], closure: &Closure, arguments: &Arguments) {
         let body = &closure.body;
         for (i, _) in params.iter().enumerate().filter(|(_, param)| param.ty.is_none()) {
             let t = arguments.list.get(i).map_or_else(|| self.nil(), |argument| self.type_of(argument));
+            let t = if closure.is_running.get() { self.widen(&t) } else { t };
             let known = body.file.learned.passed.borrow().get(&body.node).and_then(|passed| passed.get(&i).cloned());
             let t = known.map_or_else(|| t.clone(), |known| self.either(&known, &t));
             body.file.learned.passed.borrow_mut().entry(body.node).or_default().insert(i, t);

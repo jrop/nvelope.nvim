@@ -171,3 +171,24 @@ end
 "#,
     );
 }
+
+#[test]
+fn a_file_knows_the_global_that_it_defines() {
+    expects(
+        r#"
+--- @param n integer
+--- @return integer
+function count(n) -- expect: shared-name
+  if n == 1 then return 1 end
+  need 'a'
+  return count(n - 1) + count('a') -- expect: param-type-mismatch
+end
+total = 1 -- expect: shared-name
+function M.later() return count(total) end
+function M.other() return missing end -- expect: undefined-global
+function M.forgot_local()
+  item = 1 -- expect: undefined-global
+end
+"#,
+    );
+}

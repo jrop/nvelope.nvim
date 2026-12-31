@@ -369,7 +369,7 @@ impl Checker {
 }
 
 /// Whether the word `function` or the arrow of a short function is in a line.
-fn has_function(line: &[u8]) -> bool {
+pub(super) fn has_function(line: &[u8]) -> bool {
     let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
     line.split(|byte| !is_word(byte)).any(|word| word == b"function") || line.windows(2).any(|pair| pair == b"->")
 }
@@ -722,6 +722,7 @@ impl Checker {
     }
 
     pub(super) fn operand(&self, node: NodeId, t: &Type, wanted: &Type, what: &str) -> Type {
+        self.note_place(node, t, wanted);
         if t.is_any() || t.is_never() {
             return t.clone();
         }

@@ -293,6 +293,15 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   asked on 2026-12-28 to close the known gaps. 17 programs that crash passed the check).
   The same is true for the fields of a class's own table, and for a global that no library
   declares (owner: jrop, 2026-12-28).
+- A file knows the globals that it defines, and an assignment to a new global inside a function is
+  still an error (owner: jrop, 2026-12-31. The check called a global unknown on the line that
+  defined it).
+- A parameter without a type is what the calls or the body say that it is, before it is `any`
+  (owner: jrop, 2026-12-31. The check knew nothing about `n` after `n - 1`, and reported a
+  correct recursive function).
+- An author adds the type that the check found for a parameter from the editor. An automatic fix
+  never writes it, because the type is a promise to the callers (owner: jrop, 2026-12-31,
+  consumer: the author's editor).
 - A spec cannot send a function to another Neovim that uses a variable from outside, because
   that variable is nil there (owner: jrop, 2026-12-28).
 - The arguments that a function passes on with `...` are checked like the others (owner: jrop,

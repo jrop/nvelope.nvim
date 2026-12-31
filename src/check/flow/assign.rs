@@ -1,5 +1,6 @@
 //! What assignments do to variables and fields.
 use crate::check::{Checker, Code};
+use crate::check::globals::defines;
 use crate::check::place::Step;
 use crate::check::program::constant;
 use crate::check::state::{Change, Effects, State, Write};
@@ -9,7 +10,7 @@ use crate::parser::{BindingId, Kind, NodeId, Op};
 use std::rc::Rc;
 
 /// Whether a type is `any`, or a list, a map, or a union that holds `any`.
-fn holds_any(t: &Type) -> bool {
+pub(super) fn holds_any(t: &Type) -> bool {
     let holds = |list: &[Type]| list.iter().any(holds_any);
     match &t.kind {
         TypeKind::Any => true,
@@ -139,7 +140,11 @@ fn steps_to(base: &Type, key: Option<&Key>) -> impl Iterator<Item = Step> {
 impl Checker {
     /// A global is a field of `_G`.
     fn assign_global(&self, node: NodeId, got: &Type, value: Option<NodeId>, is_stated: bool) {
-        let (globals, name) = (self.namespace("_G"), Key::String(self.current().tree().node_text(node).to_vec()));
+        let (file, globals) = (self.current(), self.namespace("_G"));
+        let (text, name) = (file.text(node), Key::String(file.tree().node_text(node).to_vec()));
+        if self.global(&text).is_none() && defines(&self.global_writes(&file.path), &text) {
+            self.check_shared_global(node);
+        }
         let now = self.assign_declared(node, &globals, &self.literal(name.clone()), got, value, is_stated);
         let place = self.global_place(&name);
         self.add_change(Change::Assigned(place));
@@ -147,6 +152,14 @@ impl Checker {
         let fields = steps_to(&globals, Some(&name)).map(|step| (step, write.clone())).collect();
         self.note_effects(node, Effects { fields, ..Effects::default() });
         self.know(place, now);
+    }
+
+    fn check_shared_global(&self, node: NodeId) {
+        if self.current().is_vendorable {
+            self.report(node, Code::SharedName, || {
+                "every copy of this module writes this global; give each copy its own name".into()
+            });
+        }
     }
 
     fn assign_field(&self, node: NodeId, got: &Type, value: Option<NodeId>, is_stated: bool) {
@@ -164,10 +177,8 @@ impl Checker {
         self.check_access(node, &base, &key);
         let place = self.place(node);
         let writes_last = matches!(self.past_last(left, right), Some(0.0 | 1.0));
-        if key.string_literal().is_some() && file.is_vendorable && is_environment(&base) {
-            self.report(node, Code::SharedName, || {
-                "every copy of this module writes this global; give each copy its own name".into()
-            });
+        if key.string_literal().is_some() && is_environment(&base) {
+            self.check_shared_global(node);
         }
         if base.class().is_some() || base.shape().is_some() {
             file.learned.followed.borrow_mut().insert(node);

@@ -247,7 +247,9 @@ impl Checker {
     /// The same, for a place that holds `t`.
     fn narrow_held(&self, node: NodeId, t: &Type, asks_presence: bool, keep: impl Fn(&Type) -> Type) {
         let Some(place) = self.place(node) else { return };
-        self.refine(place, node, keep(t), asks_presence && self.may_be_absent(node, t));
+        let kept = keep(t);
+        self.note_tested(node, t, &kept);
+        self.refine(place, node, kept, asks_presence && self.may_be_absent(node, t));
         // The type `unknown` stays the same without its nil, so this is a fact of its own.
         if self.is_global_place(place) && keep(&self.nil()).is_never() {
             let presence = self.places.borrow_mut().presence(place);
