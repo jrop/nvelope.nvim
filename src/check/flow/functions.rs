@@ -285,7 +285,7 @@ impl Checker {
         }
         if !self.is_dead() {
             let wants_value = |pack: &Pack| {
-                pack.items.first().is_some_and(|t| !self.has_nil(t) && !t.is_any() && !t.is_unknown())
+                pack.items.first().is_some_and(|t| !self.has_nil(t) && !t.is_any())
             };
             if frame.want.as_ref().is_some_and(|want| !want.is_empty() && want.iter().all(wants_value)) {
                 let at = end.map_or(tree.span(node), |end| tree[end].span);

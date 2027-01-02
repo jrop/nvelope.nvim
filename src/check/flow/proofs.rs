@@ -159,7 +159,7 @@ impl Checker {
         let Some(summary) = self.summary_of(callee) else { return Rc::default() };
         let body = function.body().expect("it has a body").clone();
         let says_more = |t: &Type| {
-            t.is_any() || t.is_unknown() || matches!(t.kind, TypeKind::Boolean) || self.members(t).len() > 1
+            t.is_any() || matches!(t.kind, TypeKind::Boolean) || self.members(t).len() > 1
         };
         let tested = summary.tested.borrow().clone().into_iter();
         let arguments = tested

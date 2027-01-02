@@ -54,7 +54,7 @@ impl Checker {
             let member = self.writable(&self.force(&member));
             match &member.kind {
                 Intersection(parts) => parts.iter().for_each(|part| self.add_read(read, part)),
-                Any | Unknown | Function | Var { .. } => read.is_loose = true,
+                Any | Function | Var { .. } => read.is_loose = true,
                 Fn(_) => match member.body() {
                     Some(body) => {
                         read.bodies.insert(body.key());
@@ -83,10 +83,10 @@ impl Checker {
         self.change_read(node, |read| {
             for member in self.members(&self.force(t)) {
                 let member = self.writable(&self.force(&member));
-                read.is_blind |= matches!(
-                    member.kind,
-                    TypeKind::Any | TypeKind::Unknown | TypeKind::Table | TypeKind::Var { .. }
-                );
+                read.is_blind |= match &member.kind {
+                    TypeKind::Map(_, val) => val.is_any() || val.is_unknown(),
+                    kind => matches!(kind, TypeKind::Any | TypeKind::Var { .. }),
+                };
                 for (name, field) in self.all_fields(&member) {
                     let mut one = FieldRead::default();
                     self.add_read(&mut one, &field.ty);

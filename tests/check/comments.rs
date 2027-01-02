@@ -292,6 +292,7 @@ function Box.none() end
 return Box
 "#,
         &[
+            "5: bare-type: nothing says what a `table` holds: write its fields, or a type such as `table<string, integer>`",
             "10: undefined-doc-param: the function has no parameter `...`",
         ],
         Fixed::Same,

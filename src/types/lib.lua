@@ -139,8 +139,7 @@ function M.record(text, fields, opts)
         local problem = problems[#problems]
         if field.literal and problem and #problems > before then problem.literal_at = path end
       end
-      local entries = value --- @type table<unknown, unknown>
-      for key in pairs(entries) do
+      for key in pairs(value) do
         if fields[key] == nil then
           local at = path .. key_path(key)
           if key_type and value_type then

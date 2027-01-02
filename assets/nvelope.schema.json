@@ -50,6 +50,15 @@
             "off"
           ]
         },
+        "bare-type": {
+          "description": "A `table` or a `function` in an annotation, which does not say what it holds or takes.",
+          "default": "warning",
+          "enum": [
+            "error",
+            "warning",
+            "off"
+          ]
+        },
         "call-non-callable": {
           "description": "A call of a value that is not a function.",
           "default": "error",

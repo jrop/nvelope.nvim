@@ -107,10 +107,11 @@ What is still open:
 A project could ask `nvl check` for no unchecked `any` at all. This is not decided:
 the user wants to think about it more before nvelope commits to it.
 
-The current rules miss many values. `explicit-any` reports an `any` that somebody
+The current rules miss some values. `explicit-any` reports an `any` that somebody
 wrote, and `implicit-any` reports a variable that ended up as `any`. An example of
-what both miss is a function that takes `opts: table` and returns `opts.name` as a
-`string`. The field of a bare `table` is `any`, so nothing checks it.
+what both miss is a function that returns `vim.fn.readdir(dir)` as a `string[]`.
+No variable holds that `any`, so nothing reports it. The fields of a bare `table` were the
+largest gap, and they are `unknown` since 2027-01-01.
 
 What the discussion settled:
 

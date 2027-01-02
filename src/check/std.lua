@@ -1,5 +1,5 @@
 --- The annotations of LuaJIT's own library, which Neovim does not ship.
---- @diagnostic disable: assign-type-mismatch, missing-return, unused-local, unused-function, explicit-any -- no function here has a body
+--- @diagnostic disable: assign-type-mismatch, missing-return, unused-local, unused-function, explicit-any, bare-type -- no function here has a body
 
 --- @class file*
 local file = {}
@@ -660,6 +660,76 @@ function coroutine.wrap(fn) end
 --- @return unknown ...
 function coroutine.yield(...) end
 
+--- Only the C declaration says what a value of C is, so each one is `any`.
+--- @class ffi
+--- @field C any
+--- @field os 'Windows'|'Linux'|'OSX'|'BSD'|'POSIX'|'Other'
+--- @field arch string
+local ffi = {}
+--- @param def string
+--- @param ... any
+function ffi.cdef(def, ...) end
+--- @param name string
+--- @param global? boolean
+--- @return any
+function ffi.load(name, global) end
+--- @param ct any
+--- @param ... any
+--- @return any
+function ffi.new(ct, ...) end
+--- @param ct any
+--- @param ... any
+--- @return any
+function ffi.typeof(ct, ...) end
+--- @param ct any
+--- @param init any
+--- @return any
+function ffi.cast(ct, init) end
+--- @param ct any
+--- @param metatable table
+--- @return any
+function ffi.metatype(ct, metatable) end
+--- @generic T
+--- @param cdata T
+--- @param finalizer any
+--- @return T
+function ffi.gc(cdata, finalizer) end
+--- @param ct any
+--- @param count? integer
+--- @return integer
+function ffi.sizeof(ct, count) end
+--- @param ct any
+--- @return integer
+function ffi.alignof(ct) end
+--- @param ct any
+--- @param field string
+--- @return integer offset
+--- @return integer? position
+--- @return integer? size
+function ffi.offsetof(ct, field) end
+--- @param ct any
+--- @param value any
+--- @return boolean
+function ffi.istype(ct, value) end
+--- @param new? integer
+--- @return integer
+function ffi.errno(new) end
+--- @param pointer any
+--- @param length? integer
+--- @return string
+function ffi.string(pointer, length) end
+--- @param to any
+--- @param from any
+--- @param length? integer
+function ffi.copy(to, from, length) end
+--- @param to any
+--- @param length integer
+--- @param value? integer
+function ffi.fill(to, length, value) end
+--- @param param string
+--- @return boolean
+function ffi.abi(param) end
+
 package = {}
 --- @type table<string, any>
 package.loaded = {}
@@ -674,7 +744,7 @@ package.loaded['os'] = os
 package.loaded['package'] = package
 package.loaded['string'] = string
 package.loaded['table'] = table
---- @type any
+--- @type ffi
 package.loaded['ffi'] = nil
 --- @type any
 package.loaded['jit.opt'] = nil

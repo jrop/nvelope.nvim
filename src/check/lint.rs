@@ -11,8 +11,8 @@ use crate::literal::Key;
 use crate::parser::lint::Problem;
 use crate::parser::{Kind, Next, Span, Tree, Visit, lint, scope};
 use crate::types::docs::{DocAlias, DocClass, DocField};
-use crate::types::syntax::{Field, FieldKey, TypeKind};
-use std::collections::BTreeSet;
+use crate::types::syntax::{Field, FieldKey, TypeKind, TypeParam};
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 const NESTING_LIMIT: usize = 4;
@@ -87,6 +87,21 @@ impl Checker {
     pub(super) fn check_annotations(&self, file: &File) -> Vec<Finding> {
         let mut out = Vec::new();
         let (types, params) = file.docs.written();
+        // Where a limit such as `T: table` is, which only says what a type parameter can stand for.
+        let mut limits = HashSet::new();
+        let mut add_limits = |params: &[TypeParam]| {
+            for bound in params.iter().filter_map(|param| param.bound.as_ref()) {
+                bound.each(&mut |node| {
+                    limits.insert(node.start);
+                });
+            }
+        };
+        (0..file.docs.blocks.len()).for_each(|block| add_limits(&file.docs.doc(block).type_params));
+        for written in &types {
+            written.each(&mut |node| if let TypeKind::Function(function) = &node.kind {
+                add_limits(&function.type_params);
+            });
+        }
         let mut report = |start: usize, code, message: String| {
             let span = file.position(start);
             out.push(Finding { path: file.path.clone(), span, code, message, fix: None });
@@ -121,7 +136,7 @@ impl Checker {
         for written in types {
             written.each(&mut |node| match &node.kind {
                 TypeKind::Invalid(message) => report(node.start, Code::InvalidType, message.clone()),
-                TypeKind::Name { name, .. } => {
+                TypeKind::Name { name, args } => {
                     if !params.contains(&**name) && !self.is_type(name) {
                         let message = format!("nothing declares the type '{name}'");
                         report(node.start, Code::UndefinedType, message);
@@ -129,6 +144,15 @@ impl Checker {
                     if name == "any" {
                         let message = "nothing checks a value of type `any`: write its real type, or `unknown`";
                         report(node.start, Code::ExplicitAny, message.into());
+                    }
+                    let is_bare = args.is_none() && !limits.contains(&node.start);
+                    let message = match &**name {
+                        "table" => "nothing says what a `table` holds: write its fields, or a type such as `table<string, integer>`",
+                        "function" => "nothing checks a call of a `function`: write a type such as `fun(name: string): integer`",
+                        _ => return,
+                    };
+                    if is_bare {
+                        report(node.start, Code::BareType, message.into());
                     }
                 }
                 TypeKind::Function(function) => {

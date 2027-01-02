@@ -56,6 +56,7 @@ macro_rules! codes {
 codes! {
     AccessInvisible "access-invisible" Warning "A use of a private or a protected field in a file that may not use it."
     AssignTypeMismatch "assign-type-mismatch" Error "A value that does not fit the type of the variable or the field that gets it."
+    BareType "bare-type" Warning "A `table` or a `function` in an annotation, which does not say what it holds or takes."
     CallNonCallable "call-non-callable" Error "A call of a value that is not a function."
     CastTypeMismatch "cast-type-mismatch" Error "A cast to a type that the value cannot have."
     DefinitionBody "definition-body" Warning "A function with code in a file that opens with `---@meta`, which nothing checks."

@@ -44,7 +44,7 @@ impl Checker {
             (Literal(Key::Boolean(_)) | Boolean, b"boolean") => true,
             (Nil, b"nil") | (Thread(_), b"thread") => true,
             (Fn(_) | Function, b"function") => true,
-            (Userdata | Lightuserdata, b"userdata") => true,
+            (Userdata | Lightuserdata, b"userdata") | (Cdata, b"cdata") => true,
             (Intersection(_) | Table | Array(_) | Map(..) | Tuple(_), b"table") => true,
             (Shape(_) | Class(..) | Namespace(_), b"table") => true,
             (Class(..), b"userdata") => self.parents(t).iter().any(|parent| self.is_kind(parent, name)),
@@ -71,8 +71,14 @@ impl Checker {
 
     fn by_kind(&self, t: &Type, name: &[u8], yes: bool) -> Type {
         self.filter_map(t, |member| match &member.kind {
-            TypeKind::Any | TypeKind::Unknown | TypeKind::Var { .. } if !yes => Some(member.clone()),
-            TypeKind::Any | TypeKind::Unknown => (name != b"cdata").then(|| self.type_named(name)),
+            TypeKind::Any | TypeKind::Var { .. } if !yes => Some(member.clone()),
+            // LuaJIT's own library gives these, and no part of `unknown` is only for them.
+            TypeKind::Cdata if name == b"proto" => Some(member.clone()),
+            TypeKind::Any => Some(match name {
+                b"table" => self.basic().any_table.clone(),
+                b"function" => self.basic().any_function.clone(),
+                _ => self.type_named(name),
+            }),
             TypeKind::Var { .. } => {
                 let may_be = member.bound().is_none_or(|bound| !self.by_kind(&bound, name, true).is_never());
                 may_be.then(|| member.clone())
@@ -97,7 +103,7 @@ impl Checker {
             return t.clone();
         }
         self.filter_map(t, |member| {
-            let is_unsure = member.is_any() || member.is_unknown() || member.is_var();
+            let is_unsure = member.is_any() || member.is_var();
             if is_unsure || self.is_sub(other, member) {
                 return Some(other.clone());
             }
@@ -165,13 +171,13 @@ impl Checker {
     fn refine_parent(&self, node: NodeId, parent: &Type, key: &Type, t: &Type) {
         let members = self.members(parent);
         let Some(place) = self.place(node).filter(|_| members.len() > 1) else { return };
-        let lacks_field = |t: &Type| !t.is_any() && !t.is_unknown() && self.member(t, key).is_none();
+        let lacks_field = |t: &Type| !t.is_any() && self.member(t, key).is_none();
         if members.iter().all(lacks_field) {
             // The field is a mistake that is reported, so its value says nothing about the table.
             return;
         }
         let kept = self.filter(parent, |member| match self.member(member, key) {
-            None => self.has_nil(t) || member.is_any() || member.is_unknown(),
+            None => self.has_nil(t) || member.is_any(),
             Some((field, is_indexed)) => self.overlap(&self.optional_if(field, is_indexed), t),
         });
         if kept != *parent {
@@ -344,7 +350,7 @@ impl Checker {
             let of_kind = |kind: &Type| {
                 let mut held = held.clone();
                 held[slot] = self.by_kind(value, kind.string_literal()?, true);
-                // No type names the values of kind `cdata`, so nothing is learned about those.
+                // No type names the values of kind `cdata` in an `any`, so nothing is learned about those.
                 (!held[slot].is_never() && !held[slot].is_any()).then(|| (kind.clone(), held))
             };
             kinds.iter().filter_map(of_kind).collect()
@@ -519,7 +525,7 @@ impl Checker {
     }
 
     pub(super) fn may_be_nil(&self, t: &Type) -> bool {
-        self.has_nil(t) || t.is_any() || t.is_unknown()
+        self.has_nil(t) || t.is_any()
     }
 
     /// `value > 0`, or another test that says as much.

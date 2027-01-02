@@ -132,7 +132,7 @@ impl Checker {
     fn protected(&self, node: NodeId, target: NodeId, arguments: &[NodeId]) -> Vec<Pack> {
         let callee = self.expr(target, None);
         let before = self.copy_state();
-        let function = self.non_nil(&callee);
+        let function = self.need(target, &self.non_nil(&callee), "call");
         let given = self.arguments(arguments);
         let site = Site { node, callee: target, is_method: false, is_only: false };
         let results = self.invoke(site, &function, given, None);
@@ -286,6 +286,7 @@ impl Checker {
         };
         for member in self.members(t) {
             match &member.kind {
+                Table => add(self.unknown(), self.unknown()),
                 Map(key, val) => add(key.clone(), val.clone()),
                 Array(item) => add(self.integer(), item.clone()),
                 Tuple(_) => add(self.integer(), self.item_type(&member).unwrap_or_else(|| self.any())),
@@ -308,7 +309,7 @@ impl Checker {
                     }
                 }
                 kind => {
-                    if !matches!(kind, Any | Table | Never | Namespace(_) | Var { .. }) {
+                    if !matches!(kind, Any | Never | Namespace(_) | Var { .. }) {
                         self.report(target, Code::ParamTypeMismatch, || {
                             format!("expected `table` but found `{}`", self.show(&member))
                         });

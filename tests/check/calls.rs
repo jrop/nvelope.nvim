@@ -402,14 +402,14 @@ local Plain = {}
 --- @overload fun(): string?
 local Each = setmetatable({}, { __call = function() return nil end })
 
---- @param t table
---- @param f function
+--- @param t table -- expect: bare-type
+--- @param f function -- expect: bare-type
 --- @param n integer
 return function(t, f, n)
-  t()
-  for item in t do print(item) end -- expect: implicit-any
+  t() -- expect: call-non-callable
+  for item in t do print(item) end -- expect: call-non-callable
   f()
-  for item in f do print(item) end -- expect: implicit-any
+  for item in f do print(item.name) end -- expect: need-check-unknown
   Each()
   for item in Each do print(item:upper()) end
   Plain() -- expect: call-non-callable

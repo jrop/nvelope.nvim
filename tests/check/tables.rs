@@ -45,6 +45,87 @@ return M
 }
 
 #[test]
+fn separate_writes_give_an_empty_table_its_shape() {
+    expects(
+        r#"
+local t = {}
+t.name = 'x'
+t.size = 1
+print(t.name:upper(), t.size + 1)
+print(t.size:upper()) -- expect: undefined-field
+print(t.other) -- expect: undefined-field
+local fits = t --- @type { name: string, size: integer }
+local wrong = t --- @type { name: string, size: string } -- expect: assign-type-mismatch
+return { fits, wrong }
+"#,
+    );
+}
+
+#[test]
+fn a_field_holds_each_type_that_code_writes_and_right_after_a_write_only_that_one() {
+    expects(
+        r#"
+local t = {}
+t.id = 'x'
+print(t.id:upper())
+t.id = 1
+print(t.id + 1)
+print(t.id:upper()) -- expect: undefined-field
+local lacks_text = t --- @type { id: integer } -- expect: assign-type-mismatch
+local lacks_integer = t --- @type { id: string } -- expect: assign-type-mismatch
+return { lacks_text, lacks_integer }
+"#,
+    );
+}
+
+#[test]
+fn computed_keys_give_an_empty_table_the_types_of_a_map() {
+    expects(
+        r#"
+--- @param words string[]
+return function(words)
+  local lengths = {}
+  for _, word in ipairs(words) do lengths[word] = #word end
+  for word, length in pairs(lengths) do
+    print(word:upper(), length + 1)
+    print(length:upper()) -- expect: undefined-field
+  end
+end
+"#,
+    );
+}
+
+#[test]
+fn a_later_write_counts_where_code_used_the_table_before() {
+    expects(
+        r#"
+--- @param names string[]
+local function show(names) print(names[1]) end
+local t = {}
+show(t) -- expect: param-type-mismatch
+t[1] = 5
+local good = {}
+show(good)
+good[1] = 'x'
+"#,
+    );
+}
+
+#[test]
+fn an_annotation_of_an_empty_table_puts_the_error_at_the_wrong_write() {
+    expects(
+        r#"
+--- @param names string[]
+local function show(names) print(names[1]) end
+local names = {} --- @type string[]
+show(names)
+names[1] = 'x'
+names[2] = 5 -- expect: assign-type-mismatch
+"#,
+    );
+}
+
+#[test]
 fn knows_the_field_that_a_key_with_one_value_names() {
     expects(
         r#"
@@ -103,7 +184,7 @@ return { Counter, Plain }
 fn lets_a_returned_table_keep_private_fields_for_its_methods() {
     expects(
         r#"
---- @return { add: fun(self: table), size?: integer }
+--- @return { add: fun(self: { _count: integer }), size?: integer }
 local function new()
   return { _count = 0, add = function(self) self._count = self._count + 1 end }
 end

@@ -518,7 +518,10 @@ Each finding is `<file>:<line>:<column>: <severity>: <code>: <message>`, and
 finds an error, and with `--fail-on-warnings` for a warning too. Clear the
 warnings as well: many go away with `--fix`. For `explicit-any`
 and `implicit-any`, write the real type, or write `unknown` and test the value
-before you use it. The `lint` script of a new project runs `nvl check`.
+before you use it. For `bare-type`, write what the `table` holds or what the `function` takes,
+such as `table<string, integer>` or `fun(name: string): integer`. A field of a bare `table` and
+the result of a bare `function` are `unknown`, and only the limit in `@generic T: table` can be
+bare. The `lint` script of a new project runs `nvl check`.
 
 `diagnostics` in `nvelope.json` maps a code to `"error"`, `"warning"`, or `"off"` for the whole
 project. It is the user's choice: do not add a code there to make the check pass. Correct the code,

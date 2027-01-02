@@ -317,7 +317,7 @@ fn takes_any_callback_where_nothing_says_what_it_gets() {
 fn reads_the_comment_above_a_line_for_the_first_function_on_it() {
     expects(
         r#"
-    --- @param fn function
+    --- @param fn function -- expect: bare-type
     --- @param ... unknown
     local function run(fn, ...) fn(...) end
 

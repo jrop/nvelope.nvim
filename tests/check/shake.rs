@@ -489,8 +489,7 @@ return Dog
 
 #[test]
 fn keeps_every_method_when_code_reads_any_field_of_an_unknown_value() {
-    leaves(
-        r#"
+    let util = r#"
 --- @class demo.Dog
 local Dog = {}
 Dog.__index = Dog
@@ -500,24 +499,19 @@ function Dog:speak() return self:sound() end
 function Dog:sound() return 'woof' end
 function Dog:_sleep() end
 return Dog
-"#,
-        r#"
-local Dog = require 'demo.util'
-print(Dog.new():speak())
-return { get = function(value, key) return value[key] end }
-"#,
-        r#"
---- @class demo.Dog
-local Dog = {}
-Dog.__index = Dog
---- @return demo.Dog
-function Dog.new() return setmetatable({}, Dog) end
-function Dog:speak() return self:sound() end
-function Dog:sound() return 'woof' end
-function Dog:_sleep() end
-return Dog
-"#,
-    );
+"#;
+    let get = "function(value, key) return value[key] end";
+    let get_of_table = "function(value, key) return type(value) == 'table' and value[key] end";
+    for get in [
+        get.to_string(),
+        get_of_table.to_string(),
+        format!("--- @param value table\n{get}"),
+        format!("--- @param value table<string, unknown>\n{get}"),
+        format!("--- @param value unknown\n{get_of_table}"),
+    ] {
+        let entry = format!("local Dog = require 'demo.util'\nprint(Dog.new():speak())\nreturn {{ get =\n{get}\n}}\n");
+        leaves(util, &entry, util);
+    }
 }
 
 #[test]

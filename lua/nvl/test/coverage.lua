@@ -59,24 +59,23 @@ end
 
 --- The lines of a chunk that some instruction belongs to. Only the LuaJIT that runs the code
 --- knows them: versions differ in where they put an instruction.
---- @param chunk function
+--- @param chunk fun()
 --- @return integer[]
 local function code_lines(chunk)
-  --- @type { funcbc: function, funcinfo: function, funck: function }
+  --- @type { funcbc: (fun(fn: unknown, pc: integer): integer?), funcinfo: (fun(fn: unknown, pc: integer): { currentline?: integer }), funck: (fun(fn: unknown, at: integer): unknown) }
   local util = require 'jit.util'
   local seen = {} --- @type table<integer, true>
-  --- @param fn function
+  --- @param fn unknown  a function, or the prototype of one inside another
   local function walk(fn)
     local pc = 1
     while util.funcbc(fn, pc) do
-      --- @type integer?
       local line = util.funcinfo(fn, pc).currentline
       if line then seen[line] = true end
       pc = pc + 1
     end
     -- The constants below 0 hold the functions inside this one.
     local at = -1
-    local constant = util.funck(fn, at) --- @type unknown
+    local constant = util.funck(fn, at)
     while constant ~= nil do
       if type(constant) == 'proto' then walk(constant) end
       at = at - 1

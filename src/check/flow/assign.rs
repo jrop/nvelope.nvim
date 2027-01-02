@@ -70,7 +70,8 @@ impl Checker {
         if got.is_any() || got.is_unknown() {
             return declared.clone();
         }
-        let is_known = !got.is_plain_table() && got.shape().is_none() && !holds_any(got);
+        let is_bare = got.is_plain_table() || got.is_plain_function();
+        let is_known = !is_bare && got.shape().is_none() && !holds_any(got);
         if is_known && self.is_sub(got, declared) {
             let writable = self.filter(declared, |member| member.writable.is_none());
             return if self.is_sub(got, &writable) { got.clone() } else { self.readonly(got) };
@@ -190,7 +191,7 @@ impl Checker {
         let base = if op.is_guarded() { self.non_nil(&base) } else { self.need(left, &base, "index") };
         self.see(left, &base);
         let is_computed = !op.names_field() && constant(tree, right).is_none();
-        let key = if is_computed { self.need(right, &self.expr(right, None), "index with") } else { self.key_of(node) };
+        let key = if is_computed { self.need_key(right) } else { self.key_of(node) };
         self.check_object(node, &base, &key);
         self.check_access(node, &base, &key);
         let place = self.place(node);

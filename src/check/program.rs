@@ -525,6 +525,14 @@ impl Checker {
         (list, vars)
     }
 
+    /// `vars` for what the source of another project says about its values. Nobody can correct a
+    /// bare `table` there, so the code that gets one trusts it as it trusts an `any`.
+    fn trusting(&self, vars: &Vars) -> Vars {
+        let mut vars = (**vars).clone();
+        vars.entry("table".into()).or_insert_with(|| self.basic().any_table.clone());
+        Rc::new(vars)
+    }
+
     fn builtin(&self, name: &str) -> Option<Type> {
         let basic = self.basic();
         let found = match name {
@@ -536,7 +544,8 @@ impl Checker {
             "number" => &basic.number,
             "integer" | "int" => &basic.integer,
             "string" => &basic.string,
-            "table" | "metatable" => &basic.table,
+            "table" => &basic.table,
+            "metatable" => &basic.any_table,
             "function" => &basic.function,
             "thread" => &basic.thread,
             "userdata" => &basic.userdata,
@@ -570,7 +579,7 @@ impl Checker {
     }
 
     fn named(&self, name: &str, args: &[syntax::Type], vars: &Vars) -> Type {
-        if let Some(var) = vars.get(name) {
+        if let Some(var) = vars.get(name).filter(|_| args.is_empty()) {
             return var.clone();
         }
         let args: Vec<Type> = args.iter().map(|arg| self.resolve(arg, vars)).collect();
@@ -717,11 +726,18 @@ impl Checker {
                 *body.borrow_mut() = Some(read.clone());
                 read
             });
+            if decl.params.is_empty() {
+                decl.expanded.borrow_mut().insert(key, body.clone());
+                return body;
+            }
             let given = |i: usize| args.get(i).cloned().unwrap_or_else(|| self.any());
             let map: Subst = decl.params.iter().enumerate().map(|(i, param)| (param.clone(), given(i))).collect();
             let known = decl.expanded.borrow().get(&key).cloned();
             known.unwrap_or_else(|| {
+                // An alias that names itself stays closed inside the copy.
+                let was_pending = decl.pending.replace(true);
                 let made = self.subst(&body, &map);
+                decl.pending.set(was_pending);
                 decl.expanded.borrow_mut().insert(key.clone(), made.clone());
                 made
             })
@@ -777,8 +793,10 @@ impl Checker {
 
     fn declare_class(&self, path: &str, doc: &DocClass, is_last: bool, found: &Declared, signal: &Rc<Signal>) {
         let known = found.class.borrow().clone();
+        let is_own = self.get_truth(Query::IsOwn, path) || self.is_definition(path);
         let class = known.unwrap_or_else(|| {
             let (params, vars) = self.type_vars(&doc.params, None);
+            let vars = if is_own { vars } else { self.trusting(&vars) };
             let class = Rc::new(ClassDecl {
                 id: self.new_id(),
                 name: doc.name.clone(),
@@ -1135,14 +1153,15 @@ impl Checker {
         vars: &Vars,
         this: Option<Type>,
     ) -> Type {
+        let vars = if file.is_own { vars.clone() } else { self.trusting(vars) };
         let (tparams, inner) = match doc.filter(|doc| !doc.generics.is_empty()) {
-            None => (Vec::new(), vars.clone()),
+            None => (Vec::new(), vars),
             Some(doc) => {
                 // Each time a function is evaluated, its type parameters are the same ones.
                 let key = std::ptr::from_ref(doc) as usize;
                 let known = file.learned.doc_vars.borrow().get(&key).cloned();
                 known.unwrap_or_else(|| {
-                    let made = self.type_vars(&doc.generics, Some(vars));
+                    let made = self.type_vars(&doc.generics, Some(&vars));
                     file.learned.doc_vars.borrow_mut().insert(key, made.clone());
                     made
                 })

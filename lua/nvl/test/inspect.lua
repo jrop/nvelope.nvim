@@ -53,7 +53,7 @@ end
 --- @class nvl.test.inspect.Writer
 --- @field out string[]
 --- @field level integer
---- @field seen table<table<unknown, unknown>, integer>  how often each table occurs
+--- @field seen table<unknown, integer>  how often each table occurs
 --- @field ids table<unknown, integer>  the number of each value that has one
 --- @field last table<string, integer>  the last number that a type gave
 local Writer = {}
@@ -64,7 +64,8 @@ function Writer:put(text) self.out[#self.out + 1] = text end
 
 function Writer:line() self:put('\n' .. ('  '):rep(self.level)) end
 
---- @param value table|function|thread|userdata
+--- @generic T: table|function|thread|userdata
+--- @param value T
 --- @return integer
 function Writer:id(value)
   local known = self.ids[value]
@@ -78,10 +79,9 @@ end
 --- @param value unknown
 function Writer:count(value)
   if type(value) ~= 'table' then return end
-  local fields = value --- @type table<unknown, unknown>
-  self.seen[fields] = (self.seen[fields] or 0) + 1
-  if self.seen[fields] > 1 then return end
-  for key, field in pairs(fields) do
+  self.seen[value] = (self.seen[value] or 0) + 1
+  if self.seen[value] > 1 then return end
+  for key, field in pairs(value) do
     self:count(key)
     self:count(field)
   end

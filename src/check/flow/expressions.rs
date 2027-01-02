@@ -55,8 +55,9 @@ impl Checker {
             || self.reads_fit(to, from)
             || self.reads_fit(&self.non_nil(from), to)
             || self.reads_fit(&self.non_nil(to), from)
-            // Later code may still fill in a table whose type nothing states.
-            || from.open_shape().is_some() && self.overlap(from, to)
+            || to.is_var() && self.is_untested(from)
+            // Nothing states what such a table holds.
+            || (from.open_shape().is_some() || from.is_plain_table()) && self.overlap(from, to)
     }
 
     pub(super) fn cast_mismatch(&self, from: &Type, to: &Type) -> String {
@@ -378,8 +379,11 @@ pub(super) fn has_function(line: &[u8]) -> bool {
 impl Checker {
     /// `t` without nil, which it reports. `what` is what the code does with the value.
     pub(super) fn need(&self, node: NodeId, t: &Type, what: &str) -> Type {
-        if t.is_unknown() {
-            self.report(node, Code::NeedCheckUnknown, || format!("cannot {what} a value of type `unknown`"));
+        if t.is_cdata() {
+            return self.any();
+        }
+        if self.is_untested(t) {
+            self.report(node, Code::NeedCheckUnknown, || format!("cannot {what} a value of type `{}`", self.show(t)));
             self.forgive(node);
             return self.any();
         }
@@ -392,6 +396,12 @@ impl Checker {
             self.know(place, rest.clone());
         }
         if rest.is_never() { self.any() } else { rest }
+    }
+
+    /// The type of `node` as the key of a field that code writes. Lua takes every key but nil.
+    pub(super) fn need_key(&self, node: NodeId) -> Type {
+        let t = self.expr(node, None);
+        if self.has_nil(&t) { self.need(node, &t, "index with") } else { t }
     }
 
     /// Reports an untyped variable once, not at each use.
@@ -955,7 +965,6 @@ impl Checker {
             Op::And if first.is_any() => self.union(vec![self.nil(), self.basic().no.clone(), second]),
             Op::And => self.union(vec![self.falsy(&first), second]),
             Op::Coalesce => self.union(vec![self.non_nil(&first), second]),
-            _ if first.is_unknown() => first,
             _ => self.union(vec![self.truthy(&first), second]),
         };
         (t, branches)

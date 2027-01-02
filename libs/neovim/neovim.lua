@@ -1,7 +1,7 @@
 --- What the sources of Neovim do not say about its own library. A function
 --- with only tags such as `@runs_code` here gets its type from Neovim, and does
 --- not exist when Neovim does not have it.
---- @diagnostic disable: assign-type-mismatch, missing-return, unused-function, unused-local, explicit-any -- no function here has a body
+--- @diagnostic disable: assign-type-mismatch, missing-return, unused-function, unused-local, explicit-any, bare-type -- no function here has a body
 
 --- Neovim says `any`, but nothing is known about a decoded value until code tests it.
 --- @param str string
@@ -200,6 +200,12 @@ function vim.list_extend(dst, src, start, finish) end
 --- @return [integer, integer, vim.api.keyset.extmark_details?]|[]
 function vim.api.nvim_buf_get_extmark_by_id(buf, ns_id, id, opts) end
 
+--- Neovim says `any`, but this returns its arguments.
+--- @generic T
+--- @param ... T...
+--- @return T...
+function vim.print(...) end
+
 --- Neovim leaves out that this returns something.
 --- @return boolean
 function vim.in_fast_event() end
@@ -245,6 +251,266 @@ function vim.lsp.buf_request_sync(...) end
 function vim.uv.run(mode) end
 --- @runs_code
 function vim.wait(...) end
+
+--- The help of Neovim says what these functions return, but their types say `any` or `table`.
+--- @return { version: { major: integer, minor: integer, patch: integer, prerelease: boolean, api_level: integer, api_compatible: integer, api_prerelease: boolean }, functions: table<string, unknown>[], ui_events: table<string, unknown>[], ui_options: string[], types: table<string, { id: integer, prefix: string }>, error_types: table<string, { id: integer }> }
+function vim.fn.api_info() end
+--- @param blob any
+--- @return integer[]
+function vim.fn.blob2list(blob) end
+--- @overload fun(list: integer[]): 0|-1
+--- @param lnum integer|string
+--- @param col? integer
+--- @param off? integer
+--- @return 0|-1
+function vim.fn.cursor(lnum, col, off) end
+--- @param buf integer|string
+--- @param first integer|string
+--- @param last? integer|string
+--- @return 0|1
+function vim.fn.deletebufline(buf, first, last) end
+--- @param lnum integer|string
+--- @param col integer
+--- @return integer
+function vim.fn.diff_hlID(lnum, col) end
+--- @return table<string, string>
+function vim.fn.environ() end
+--- @return 0|1
+function vim.fn.eventhandler() end
+--- @param expr number
+--- @return number
+function vim.fn.exp(expr) end
+--- @param string string
+--- @param options? table
+--- @return string
+function vim.fn.expandcmd(string, options) end
+--- @param expr number
+--- @return integer
+function vim.fn.float2nr(expr) end
+--- @param expr number
+--- @return number
+function vim.fn.floor(expr) end
+--- @param expr1 number
+--- @param expr2 number
+--- @return number
+function vim.fn.fmod(expr1, expr2) end
+--- @return [integer, integer, integer][]
+function vim.fn.getcellwidths() end
+--- @param buf? integer|string
+--- @return [{ col: integer, coladd: integer, lnum: integer }[], integer]|[]
+function vim.fn.getchangelist(buf) end
+--- @param winid? integer
+--- @return [integer, integer, integer, integer, integer]
+function vim.fn.getcursorcharpos(winid) end
+--- @param regname? string
+--- @return { regcontents?: string[], regtype?: string, isunnamed?: boolean, points_to?: string }
+function vim.fn.getreginfo(regname) end
+--- @param tabnr? integer
+--- @return { tabnr: integer, variables: table<string, unknown>, windows: integer[] }[]
+function vim.fn.gettabinfo(tabnr) end
+--- @param timeout? integer
+--- @return [integer, integer]
+function vim.fn.getwinpos(timeout) end
+--- @param textlist string[]
+--- @return integer
+function vim.fn.inputlist(textlist) end
+--- @return integer
+function vim.fn.last_buffer_nr() end
+--- @param name string
+--- @param mode? string
+--- @param abbr? boolean
+--- @return string
+function vim.fn.mapcheck(name, mode, abbr) end
+--- @param id integer
+--- @param win? integer
+--- @return 0|-1
+function vim.fn.matchdelete(id, win) end
+--- @param expr? any
+--- @return string
+function vim.fn.mode(expr) end
+--- @param buf integer|string
+--- @return string
+function vim.fn.prompt_getinput(buf) end
+--- @param buf integer|string
+--- @return string
+function vim.fn.prompt_getprompt(buf) end
+--- @return integer
+function vim.fn.pumvisible() end
+--- @param expr? number
+--- @return integer
+function vim.fn.rand(expr) end
+--- @param expr integer
+--- @param max? integer
+--- @param stride? integer
+--- @return integer[]
+function vim.fn.range(expr, max, stride) end
+--- @param fname string
+--- @param offset? integer
+--- @param size? integer
+--- @return string
+function vim.fn.readblob(fname, offset, size) end
+--- @param directory string
+--- @param expr? integer|string|fun(name: string): integer
+--- @return string[]
+function vim.fn.readdir(directory, expr) end
+--- @return string
+function vim.fn.reg_executing() end
+--- @return string
+function vim.fn.reg_recorded() end
+--- @return string
+function vim.fn.reg_recording() end
+--- @param name string
+--- @param global? boolean
+--- @param thisblock? boolean
+--- @return integer
+function vim.fn.searchdecl(name, global, thisblock) end
+--- @param pos integer
+--- @return 0|1
+function vim.fn.setcmdpos(pos) end
+--- @overload fun(list: integer[]): 0|-1
+--- @param lnum integer|string
+--- @param col? integer
+--- @param off? integer
+--- @return 0|-1
+function vim.fn.setcursorcharpos(lnum, col, off) end
+--- @param fname string
+--- @param mode string
+--- @return integer
+function vim.fn.setfperm(fname, mode) end
+--- @param nr integer
+--- @param list vim.quickfix.entry[]
+--- @param action? string
+--- @param what? vim.fn.setqflist.what
+--- @return 0|-1
+function vim.fn.setloclist(nr, list, action, what) end
+--- @param list vim.fn.getmatches.ret.item[]
+--- @param win? integer
+--- @return 0|-1
+function vim.fn.setmatches(list, win) end
+--- @param expr string
+--- @param list integer[]
+--- @return 0|-1
+function vim.fn.setpos(expr, list) end
+--- @param regname string
+--- @param value any
+--- @param options? string
+--- @return integer
+function vim.fn.setreg(regname, value, options) end
+--- @param nr integer
+--- @param dict any
+--- @param action? string
+--- @return 0|-1
+function vim.fn.settagstack(nr, dict, action) end
+--- @param expr number
+--- @return number
+function vim.fn.sinh(expr) end
+--- @param mode string
+--- @param address string
+--- @param opts? table
+--- @return integer
+function vim.fn.sockconnect(mode, address, opts) end
+--- @param sentence? string
+--- @return [string, string]
+function vim.fn.spellbadword(sentence) end
+--- @param expr number
+--- @return number
+function vim.fn.sqrt(expr) end
+--- @param what? string
+--- @return string
+function vim.fn.state(what) end
+--- @param opts table
+--- @return integer
+function vim.fn.stdioopen(opts) end
+--- @param string string
+--- @param quoted? boolean
+--- @return number
+function vim.fn.str2float(string, quoted) end
+--- @param string string
+--- @param utf8? boolean
+--- @return integer[]
+function vim.fn.str2list(string, utf8) end
+--- @param string string
+--- @param base? integer
+--- @return integer
+function vim.fn.str2nr(string, base) end
+--- @param time number
+--- @param callback string|fun(timer: integer)
+--- @param options? table
+--- @return integer
+function vim.fn.timer_start(time, callback, options) end
+--- @return integer
+function vim.fn.wildmenumode() end
+--- @param id integer
+--- @param command string
+--- @param silent? boolean
+--- @return string
+function vim.fn.win_execute(id, command, silent) end
+--- @param expr integer
+--- @return [integer, integer]
+function vim.fn.win_id2tabwin(expr) end
+--- @param nr integer
+--- @param offset integer
+--- @return 0|1
+function vim.fn.win_move_separator(nr, offset) end
+--- @param nr integer
+--- @param offset integer
+--- @return 0|1
+function vim.fn.win_move_statusline(nr, offset) end
+--- @param nr integer
+--- @return [integer, integer]
+function vim.fn.win_screenpos(nr) end
+--- @param nr integer
+--- @param target integer
+--- @param options? table
+--- @return integer
+function vim.fn.win_splitmove(nr, target, options) end
+--- @return table<string, integer>
+function vim.fn.wordcount() end
+--- @param data string[]
+--- @param fname string
+--- @param flags? string
+--- @return 0|-1
+function vim.fn.writefile(data, fname, flags) end
+--- @param expr string
+--- @param nosuf? boolean|0|1
+--- @param list? false|0
+--- @param alllinks? boolean|0|1
+--- @return string
+--- @overload fun(expr: string, nosuf: boolean|0|1, list: true|1, alllinks?: boolean|0|1): string[]
+--- @overload fun(expr: string, nosuf: boolean, list: boolean, alllinks?: boolean): string|string[]
+function vim.fn.glob(expr, nosuf, list, alllinks) end
+--- @param path string
+--- @param expr string
+--- @param nosuf? boolean|0|1
+--- @param list? false|0
+--- @param allinks? boolean|0|1
+--- @return string
+--- @overload fun(path: string, expr: string, nosuf: boolean|0|1, list: true|1, allinks?: boolean|0|1): string[]
+--- @overload fun(path: string, expr: string, nosuf: boolean, list: boolean, allinks?: boolean): string|string[]
+function vim.fn.globpath(path, expr, nosuf, list, allinks) end
+--- @generic T
+--- @param list T[]
+--- @param str string
+--- @param dict? table
+--- @return T[]
+function vim.fn.matchfuzzy(list, str, dict) end
+--- @generic T
+--- @param list T[]
+--- @param str string
+--- @param dict? table
+--- @return [T[], integer[][], integer[]]
+function vim.fn.matchfuzzypos(list, str, dict) end
+--- @param expr string
+--- @param pat string
+--- @param start? integer
+--- @param count? integer
+--- @return [string, integer, integer]
+--- @overload fun(expr: string[], pat: string, start?: integer, count?: integer): [string, integer, integer, integer]
+function vim.fn.matchstrpos(expr, pat, start, count) end
+--- @param arg integer
+--- @return integer[]|0
+--- @overload fun(): integer[]
+function vim.fn.tabpagebuflist(arg) end
 
 --- Neovim says that `func` returns a `vim.async.Closable?`, but it ignores each result that
 --- it cannot close. An example is `await(2, vim.uv.fs_stat, path)` in its documentation.

@@ -797,7 +797,7 @@ impl Checker {
         let (mut rets, mut called) = (Vec::new(), Vec::new());
         for member in self.members(&iterator) {
             let Some(function) = self.called(iterated, &member, "iterate with") else {
-                rets.push(Pack::repeating(self.any()));
+                rets.push(self.result_of_undescribed(&member));
                 continue;
             };
             // Of a function that only a type describes, nothing says what else it does.

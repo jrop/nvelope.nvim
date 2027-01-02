@@ -144,7 +144,7 @@ vim.cmd(1) -- expect: param-type-mismatch
 fn knows_the_modules_that_have_no_source() {
     expects(
         r#"
-local ffi = require 'ffi' -- expect: implicit-any
+local ffi = require 'ffi'
 print(ffi.C, require('luv').hrtime() + 1, require('bit').band(1, 2) + 1, require('string').rep('a', 2))
 print(require('string').nope) -- expect: undefined-field
 print(require 'ffi2') -- expect: unresolved-require
@@ -454,8 +454,8 @@ fn setmetatable_needs_tables() {
         r#"
 --- @param n integer
 --- @param list? string[]
---- @param object table
---- @param meta? table
+--- @param object table -- expect: bare-type
+--- @param meta? table -- expect: bare-type
 return function(n, list, object, meta)
   setmetatable(n, {}) -- expect: param-type-mismatch
   setmetatable(list, {}) -- expect: param-type-mismatch
@@ -877,6 +877,29 @@ if vim.fn.has 'nvim-0.5' == 0 then vim.missing() end
 if vim.fn.has 'nvim-0.5' == 1 then vim.missing() end -- expect: undefined-field
 if vim.fn.has 'mac' == 1 then vim.missing() end -- expect: undefined-field
 if vim.fn.has 'nvim-0.5.1' == 1 then vim.missing() end -- expect: undefined-field
+"#,
+    );
+}
+
+#[test]
+fn knows_what_the_help_of_neovim_says_about_a_result() {
+    expects(
+        r#"
+local fn = vim.fn
+--- @param list boolean
+return function(list)
+  print(fn.mode():upper(), fn.glob('*.lua'):upper(), fn.getreginfo('a').regtype, fn.environ().HOME)
+  for _, path in ipairs(fn.glob('*.lua', true, true)) do print(path:upper()) end
+  for _, name in ipairs(fn.readdir('.')) do print(name:upper()) end
+  for _, name in ipairs(fn.matchfuzzy({ 'a' }, 'a')) do print(name:upper()) end
+  for _, buf in ipairs(fn.tabpagebuflist()) do print(buf + 1) end
+  local found = fn.glob('*.lua', true, list)
+  local text = found --- @type string -- expect: assign-type-mismatch
+  print(vim.print(text, 1):upper())
+  print(fn.api_info().version.major + 1, fn.matchstrpos('ab', 'b')[2] + 1)
+  print(fn.cursor({ 1, 1 }) == 2) -- expect: never-equal
+  fn.writefile('text', 'path') -- expect: param-type-mismatch
+end
 "#,
     );
 }

@@ -688,7 +688,7 @@ local function mount(component, props)
   component(props)
   return props
 end
-local views = {} --- @type { view: function }[]
+local views = {} --- @type { view: function }[] -- expect: bare-type
 for _, config in ipairs(views) do mount(config.view, { items = { 1 }, on_close = || -> print 'bye' }) end
 "#,
     );
@@ -1054,6 +1054,69 @@ return function(names, sizes)
   for _, size in step, sizes do print(size and size + 1) end
   for _, size in step, sizes do print(size and size:upper()) end -- expect: undefined-field
   for i in step, 5 do print(i) end -- expect: param-type-mismatch
+end
+"#,
+    );
+}
+
+#[test]
+fn an_alias_can_name_itself_inside_a_map() {
+    expects(
+        r#"
+--- @alias demo.Spec table<string, string|string[]|demo.Spec>
+--- @alias demo.Tree { [string]: integer|demo.Tree }
+--- @alias demo.Nested<T> table<string, T|demo.Nested<T>>
+
+--- @param spec demo.Spec
+--- @param tree demo.Tree
+--- @param nested demo.Nested<integer>
+return function(spec, tree, nested)
+  local child = spec.child
+  if type(child) == 'string' then print(child:upper()) end
+  spec.child = { ['--name'] = 'string', add = { ['--tags'] = { 'string' } } }
+  spec.child = 1 -- expect: assign-type-mismatch
+  tree.a = { b = { c = 1 } }
+  nested.a = { b = 2 }
+  nested.a = 'b' -- expect: assign-type-mismatch
+end
+"#,
+    );
+}
+
+#[test]
+fn a_function_that_only_reads_says_what_a_readonly_type_parameter_is() {
+    expects(
+        r#"
+--- @class demo.Item
+--- @field name string
+
+--- @class demo.View<T>
+--- @field matches fun(item: Readonly<T>): boolean
+
+--- @generic T
+--- @param view demo.View<T>
+--- @return fun(items: T[])
+local function make(view)
+  return function(items)
+    for _, item in ipairs(items) do print(view.matches(item)) end
+  end
+end
+
+local show = make {
+  --- @param item demo.Item
+  matches = function(item) return item.name == '' end,
+}
+make {
+  --- @param item demo.Item
+  matches = function(item) -- expect: assign-type-mismatch
+    item.name = ''
+    return true
+  end,
+}
+--- @param items demo.Item[]
+return function(items)
+  show(items)
+  show({ 1 }) -- expect: assign-type-mismatch
 end
 "#,
     );

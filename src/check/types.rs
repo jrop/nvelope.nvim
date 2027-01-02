@@ -356,6 +356,8 @@ pub enum Kind {
     Thread(Option<Type>),
     Userdata,
     Lightuserdata,
+    /// What `ffi` makes. Only `unknown` holds it, because the types of `ffi` say `any`.
+    Cdata,
     Literal(Key),
     /// A type parameter.
     Var { name: String, bound: RefCell<Option<Type>>, variadic: Cell<bool>, limits: RefCell<Option<Limits>> },
@@ -456,6 +458,7 @@ impl Type {
         is_nil => Kind::Nil,
         is_string => Kind::String,
         is_number => Kind::Number,
+        is_cdata => Kind::Cdata,
         is_plain_table => Kind::Table,
         is_plain_function => Kind::Function,
         is_union => Kind::Union(_),
@@ -619,6 +622,16 @@ impl Type {
         self.alias().is_some_and(|alias| alias.pending.get())
     }
 
+    /// Whether it is an alias that is not opened, or has one as an alternative. Such an alias can
+    /// contain itself.
+    fn names_alias(&self) -> bool {
+        match &self.kind {
+            Kind::Ref(..) => true,
+            Kind::Union(members) => members.iter().any(|member| matches!(member.kind, Kind::Ref(..))),
+            _ => false,
+        }
+    }
+
     /// Whether it has every kind of table under it.
     fn is_table_kind(&self) -> bool {
         use Kind::*;
@@ -654,11 +667,18 @@ pub struct Basic {
     pub number: Type,
     pub integer: Type,
     pub string: Type,
+    /// A table that nothing else is known about, which code reads as a `table<unknown, unknown>`.
     pub table: Type,
     pub function: Type,
     pub thread: Type,
     pub userdata: Type,
     pub lightuserdata: Type,
+    /// Every kind of value, which together are `unknown`. No part holds another one.
+    pub parts: Vec<Type>,
+    /// What an `any` is after a test for a table, which stays as unchecked as the `any`.
+    pub any_table: Type,
+    /// The same after a test for a function.
+    pub any_function: Type,
     /// What a failed `pcall` gives in place of a result.
     pub failure: Type,
     pub yes: Type,
@@ -692,9 +712,17 @@ impl Pool {
         let new = |kind| make(&next_id, kind, None);
         let (any, unknown, never, nil) = (new(Kind::Any), new(Kind::Unknown), new(Kind::Never), new(Kind::Nil));
         let (boolean, number, integer) = (new(Kind::Boolean), new(Kind::Number), new(Kind::Integer));
-        let (string, table, function) = (new(Kind::String), new(Kind::Table), new(Kind::Function));
+        let (string, function) = (new(Kind::String), new(Kind::Function));
+        let fields = new(Kind::Map(unknown.clone(), unknown.clone()));
+        let table = make(&next_id, Kind::Table, Some(fields.clone()));
+        let any_table = new(Kind::Map(any.clone(), any.clone()));
+        let rets = Some(Rc::new(vec![Pack::repeating(any.clone())]));
+        let function_of_any = Function { vararg: Some(any.clone()), rets, ..Function::default() };
+        let any_function = new(Kind::Fn(Rc::new(RefCell::new(function_of_any))));
         let (thread, userdata) = (new(Kind::Thread(None)), new(Kind::Userdata));
         let (lightuserdata, failure) = (new(Kind::Lightuserdata), new(Kind::Any));
+        let parts = [&nil, &boolean, &number, &string, &table, &function, &thread, &userdata, &new(Kind::Cdata)];
+        let parts = parts.map(Type::clone).to_vec();
         let (yes, no) = (new(Kind::Literal(Key::Boolean(true))), new(Kind::Literal(Key::Boolean(false))));
         let this = new(Kind::Var {
             name: "self".into(),
@@ -705,16 +733,20 @@ impl Pool {
         let no_fields = new(Kind::Shape(Rc::default()));
         let text_members = vec![number.clone(), string.clone()];
         let text = new(Kind::Union(text_members));
-        let identity = Identity::Union(vec![number.id, string.id]);
+        let known = [
+            (Identity::Union(vec![number.id, string.id]), &text),
+            (Identity::Map(unknown.id, unknown.id), &fields),
+            (Identity::Map(any.id, any.id), &any_table),
+        ];
         let literals = [(Key::Boolean(true), yes.clone()), (Key::Boolean(false), no.clone())];
         Pool {
-            known: RefCell::new(HashMap::from([(identity, Rc::downgrade(&text.0))])),
+            known: RefCell::new(HashMap::from(known.map(|(identity, t)| (identity, Rc::downgrade(&t.0))))),
             limit: Cell::new(1 << 16),
             literals: RefCell::new(BTreeMap::from(literals)),
             next_id,
             basic: Basic {
                 any, unknown, never, nil, boolean, number, integer, string, table, function, thread, userdata,
-                lightuserdata, failure, yes, no, this, no_fields, text,
+                lightuserdata, parts, any_table, any_function, failure, yes, no, this, no_fields, text,
             },
         }
     }
@@ -822,7 +854,7 @@ impl Checker {
 
     /// A table never holds nil, so reading a missing key is what gives nil.
     pub fn map(&self, key: Type, val: Type) -> Type {
-        let val = if matches!(val.kind, Kind::Ref(..)) { val } else { self.non_nil(&val) };
+        let val = if matches!(val.kind, Kind::Ref(..) | Kind::Unknown) { val } else { self.non_nil(&val) };
         self.intern(Identity::Map(key.id, val.id), || (Kind::Map(key, val), None))
     }
 
@@ -869,7 +901,7 @@ impl Checker {
             t = self.expand(decl, args);
         }
         match &t.writable {
-            Some(writable) if t.is_readonly_mark() && matches!(writable.kind, Kind::Ref(..)) => {
+            Some(writable) if t.is_readonly_mark() && writable.names_alias() => {
                 self.readonly(&self.force(writable))
             }
             _ => t,
@@ -904,9 +936,8 @@ impl Checker {
             _ if !t.is_table_kind() => return t,
             _ => {}
         }
-        let mark = |inner: &Type| match inner.kind {
-            Kind::Ref(..) => self.readonly_mark(inner),
-            _ => self.mark_readonly(inner, keeps_vars),
+        let mark = |inner: &Type| {
+            if inner.names_alias() { self.readonly_mark(inner) } else { self.mark_readonly(inner, keeps_vars) }
         };
         let kind = match &t.kind {
             Kind::Array(item) => Kind::Array(mark(item)),
@@ -967,6 +998,7 @@ impl Checker {
         for t in &list {
             self.flatten(t, &mut flat, &mut seen);
         }
+        let both = seen.contains(&basic.yes.id) && seen.contains(&basic.no.id);
         let has = |is: fn(&Kind) -> bool| flat.iter().any(|t| is(&t.kind));
         if has(|kind| matches!(kind, Kind::Any)) {
             // `any` hides every other type, except that a value may be missing.
@@ -976,14 +1008,14 @@ impl Checker {
             let members = vec![basic.any.clone(), basic.nil.clone()];
             return self.intern(Identity::Union(ids(&members)), || (Kind::Union(members), None));
         }
-        if has(|kind| matches!(kind, Kind::Unknown)) {
+        let is_part = |part: &Type| seen.contains(&part.id) || part == &basic.boolean && both;
+        if has(|kind| matches!(kind, Kind::Unknown)) || basic.parts.iter().all(is_part) {
             return basic.unknown.clone();
         }
         let has_number = has(|kind| matches!(kind, Kind::Number));
         let has_integer = has(|kind| matches!(kind, Kind::Integer));
         let has_string = has(|kind| matches!(kind, Kind::String));
         let has_boolean = has(|kind| matches!(kind, Kind::Boolean));
-        let both = seen.contains(&basic.yes.id) && seen.contains(&basic.no.id);
         flat.retain(|t| match &t.kind {
             Kind::Literal(Key::String(_)) => !has_string,
             Kind::Literal(Key::Number(value)) => !(has_number || has_integer && whole(*value)),
@@ -1021,11 +1053,12 @@ impl Checker {
         if is_optional { self.optional(&t) } else { t }
     }
 
-    /// The alternatives of `t`, which is its own only one unless it is a union.
+    /// The alternatives of `t`, which is its own only one unless it is a union, as `unknown` is.
     pub fn members(&self, t: &Type) -> Vec<Type> {
         let t = self.force(t);
         match &t.kind {
             Kind::Never => Vec::new(),
+            Kind::Unknown => self.basic().parts.clone(),
             Kind::Union(members) => {
                 let can_open = |member: &Type| member.alias().is_some_and(|alias| !alias.pending.get());
                 if members.iter().any(can_open) {
@@ -1044,6 +1077,12 @@ impl Checker {
 
     pub fn filter(&self, t: &Type, mut keep: impl FnMut(&Type) -> bool) -> Type {
         self.filter_map(t, |member| keep(member).then(|| member.clone()))
+    }
+
+    /// Whether `t` is `unknown`, or what tests have left of it, so that it still can be a `cdata`.
+    pub fn is_untested(&self, t: &Type) -> bool {
+        let members = self.members(t);
+        members.len() > 1 && members.iter().any(Type::is_cdata)
     }
 
     pub fn has_nil(&self, t: &Type) -> bool {
@@ -1066,7 +1105,7 @@ impl Checker {
     pub fn falsy(&self, t: &Type) -> Type {
         let no = &self.basic().no;
         self.filter_map(t, |member| match member.kind {
-            Kind::Nil | Kind::Any | Kind::Unknown => Some(member.clone()),
+            Kind::Nil | Kind::Any => Some(member.clone()),
             Kind::Var { .. } => {
                 let may_be = member.bound().is_none_or(|bound| !self.falsy(&bound).is_never());
                 may_be.then(|| member.clone())
@@ -1146,6 +1185,21 @@ impl Checker {
         format!("{name}<{}>", self.show_pack(&Pack::of(args.to_vec()), depth))
     }
 
+    /// What is left of `unknown`, by what tests ruled out, which is shorter than what they left.
+    fn show_untested(&self, t: &Type) -> Option<String> {
+        if !self.is_untested(t) {
+            return None;
+        }
+        let Basic { boolean, yes, no, parts, .. } = self.basic();
+        let kinds = parts.iter().filter(|part| *part != boolean).chain([no, yes]);
+        let (left, out): (Vec<&Type>, Vec<&Type>) = kinds.partition(|kind| self.is_sub(kind, t));
+        if out.len() > left.len() || !self.is_sub(t, &self.union(left.into_iter().cloned().collect())) {
+            return None;
+        }
+        let out = self.members(&self.union(out.into_iter().cloned().collect()));
+        Some(format!("unknown except {}", out.iter().map(|kind| self.show(kind)).collect::<Vec<_>>().join("|")))
+    }
+
     fn show_union(&self, members: &[Type], depth: u32) -> String {
         let (nils, others): (Vec<&Type>, Vec<&Type>) = members.iter().partition(|member| member.is_nil());
         let mut out: Vec<String> = Vec::new();
@@ -1213,7 +1267,7 @@ impl Checker {
         if depth > 4 {
             return "...".into();
         }
-        if let Some(writable) = &t.writable {
+        if let Some(writable) = t.writable.as_ref().filter(|_| !t.is_plain_table()) {
             return format!("Readonly<{}>", self.show_at(writable, depth - 1));
         }
         let wrapped = |inner: &Type| {
@@ -1235,6 +1289,7 @@ impl Checker {
             Kind::Thread(_) => "thread".into(),
             Kind::Userdata => "userdata".into(),
             Kind::Lightuserdata => "lightuserdata".into(),
+            Kind::Cdata => "cdata".into(),
             Kind::Template(_) => "template".into(),
             Kind::Keyof(_) => "keyof".into(),
             Kind::Access(..) => "access".into(),
@@ -1250,7 +1305,7 @@ impl Checker {
             Kind::Ref(decl, args) => self.show_named(&decl.name, args, depth),
             Kind::Var { name, variadic, .. } => format!("{name}{}", if variadic.get() { "..." } else { "" }),
             Kind::Namespace(path) => path.clone(),
-            Kind::Union(members) => self.show_union(members, depth),
+            Kind::Union(members) => self.show_untested(t).unwrap_or_else(|| self.show_union(members, depth)),
             Kind::Intersection(members) => members.iter().map(wrapped).collect::<Vec<_>>().join(" & "),
             Kind::Shape(shape) => self.show_shape(shape, depth),
             Kind::Fn(function) => {

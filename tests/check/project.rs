@@ -131,7 +131,7 @@ end
 return Box
 ";
     let user = "\
---- @param t { box: { get: function } }
+--- @param t { box: { get: fun(box: demo.Box): number|string } }
 local function takes(t) return t.box.get end
 
 --- @param box demo.Box

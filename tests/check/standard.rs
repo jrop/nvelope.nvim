@@ -54,3 +54,20 @@ print(function() return _G.count + 1 end) -- expect: need-check-nil
 "#,
     );
 }
+
+#[test]
+fn knows_the_functions_of_ffi_and_trusts_what_it_makes() {
+    expects(
+        r#"
+local ffi = require 'ffi'
+ffi.cdef 'int puts(const char *text);'
+ffi.cdef(1) -- expect: param-type-mismatch
+local bytes = ffi.new('uint8_t[?]', 4) --- @type { [integer]: integer }
+bytes[0] = 1
+local lib = ffi.load 'z' --- @type { crc32: fun(seed: integer): integer }
+print(lib.crc32(1) + 1, ffi.string(bytes, 4):upper(), ffi.os == 'Linux', ffi.C.puts 'a')
+print(ffi.nope) -- expect: undefined-field
+return ffi.sizeof('int') + 1
+"#,
+    );
+}

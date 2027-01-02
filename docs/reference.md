@@ -192,7 +192,8 @@ The type rules are stricter than those of `emmylua_check`:
   after `n == 'auto'` it can be that text too. This type counts only when the body has no
   error with it. If it has one, the parameter is `any`. The finding names the type, and an editor
   offers to write it as a `--- @param` line.
-- A value of type `unknown` needs a test before use (`need-check-unknown`).
+- A value of type `unknown` needs a test before use (`need-check-unknown`), see
+  [Values of type `unknown`](#values-of-type-unknown).
   `vim.json.decode` gives such a value, although Neovim's own annotation says
   `any`. So does a loop over the fields of an object, as in `for name, value in pairs(opts)`,
   because the object can have fields that its class does not declare. A class with a
@@ -468,7 +469,8 @@ end
 1. `must(name)` returns only when `name` is not nil, so `#name` is fine after it.
 2. A true result of `is_text(size)` proves that `size` is a string. A false one proves that it
    is not, so `size + 1` is fine at the end.
-3. A false result says nothing about an `unknown` value, because no type means "not a string".
+3. When `value` is `unknown`, a false result leaves each other kind of value. See
+   [Values of type `unknown`](#values-of-type-unknown).
 
 A function also proves what it tested about the variables around it, and about their fields:
 
@@ -688,6 +690,8 @@ These rules need no types. They report:
 - a function with code in a [definition file](#definition-files), which nothing checks
   (`definition-body`)
 - each `any` in a LuaCATS annotation (`explicit-any`), see [Values of type `any`](#values-of-type-any)
+- each bare `table` or `function` in a LuaCATS annotation (`bare-type`), see
+  [Bare types](#bare-types)
 - each variable that is `any` although no annotation says so (`implicit-any`), see
   below
 - a `@param` or `@writes` whose name the function does not have
@@ -844,6 +848,69 @@ has the file. A path is relative to the root of the project.
 The rule reads only what the project's annotations write. It does not report a
 value that is `any` because a library says so.
 
+A test for a table or a function does not end the trust in an `any`. After
+`type(value) == 'table'`, code can still read each field of it. `unchecked-cast` reports a
+cast of it to a type with fields.
+
+#### Values of type `unknown`
+
+`unknown` is the union of each kind of value that `type` can name: `nil`, `boolean`, `number`,
+`string`, `table`, `function`, `thread`, `userdata`, and the `cdata` of FFI. A test takes
+kinds away, as it does for each other union:
+
+```lua check
+--- @param value unknown
+--- @return string
+const function describe(value)
+  if value == nil then return 'nothing' end
+  if type(value) == 'table' then return 'a table' end
+  print(value + 1) -- expect: need-check-unknown (it can still be a string)
+  return type(value) == 'string' ? value : 'something else'
+end
+```
+
+A message names what the tests took away, such as `unknown except nil|table`. Nothing checks a
+value of the kind `cdata`, because the library says `any` for what FFI makes.
+
+#### Bare types
+
+A bare `table` or `function` names a kind of value, and nothing more:
+
+- A field of a `table` is `unknown`. Code cannot write to the table, and it does not fit a
+  `demo.User`, a `string[]`, or a `table<string, integer>`. So a `table` is a
+  `Readonly<table<unknown, unknown>>`.
+- A call of a `function` gives `unknown` values, and nothing checks its arguments.
+
+`bare-type` reports each one in an annotation. Write what the value holds or takes:
+
+| Bare | Precise |
+| ---- | ------- |
+| `table` with known fields | `{ name: string, size?: integer }`, or a class |
+| `table` as a list or a map | `string[]`, `table<string, integer>` |
+| `table` that code only passes on | `unknown`, or a type parameter |
+| `table` with values of each type | `table<string, unknown>` |
+| `function` | `fun(name: string): integer` |
+| `function` that takes anything | `fun(...: unknown): unknown` |
+
+The limit of a type parameter can be bare, because the parameter keeps the type of the argument:
+
+```lua check
+--- @generic T: table
+--- @param object T
+--- @return T
+const function freeze(object) return object end
+
+print(freeze({ size = 1 }).size + 1)
+```
+
+You cannot correct the annotations of a library or of vendored code. So when one of those says
+that a function returns a `table`, or that a field holds one, code can read each field of that
+value, as it can for an `any`. nvelope also has better types for many functions of `vim.fn`, such
+as `vim.fn.readdir`, where the help of Neovim says more than its annotations.
+
+A table whose type only a test gives, as in `if type(value) == 'table'`, is a bare one too.
+To get its fields, test each one, use [`types.check`](#types), or cast the table.
+
 #### Names that copies share
 
 Each plugin that vendors a library loads its own copy, and all the copies run
@@ -904,7 +971,7 @@ comment is there. A comment inside a string or a `--[[ ]]` comment has no effect
 
 The codes are those of `emmylua_check` where both report the same mistake, so
 one `--- @diagnostic disable-next-line: need-check-nil` comment serves both.
-`definition-body`, `duplicate-type`, `explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
+`bare-type`, `definition-body`, `duplicate-type`, `explicit-any`, `implicit-any`, `missing-async`, `missing-param-type`, `need-check-unknown`,
 `never-equal`, `never-true`, `not-yieldable`, `operand-type-mismatch`, `override-type-mismatch`,
 `require-cycle`, `unmet-expect`, `use-before-assign`, `zero-step`, `gave-up`, `lost-variable`, and the codes of the rules about how the code is written exist only here. Of those rules, `duplicate-index`,
 `duplicate-doc-param`, `redefined-local`, and `unreachable-code` have the names that emmylua
@@ -971,7 +1038,7 @@ but needs a cleanup. These codes are warnings, and all others are errors:
 - `unused-local`, `unused-function`, `unused-disable`, `redefined-local`, and
   `unreachable-code`
 - `access-invisible`, `deprecated`, `discard-returns`, and `never-true`
-- `explicit-any`, `implicit-any`, `redundant-cast`, and `missing-async`
+- `bare-type`, `explicit-any`, `implicit-any`, `redundant-cast`, and `missing-async`
 - `duplicate-type` and `definition-body`
 
 `unchecked-cast` is off.

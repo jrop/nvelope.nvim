@@ -165,3 +165,59 @@ fn the_definition_that_gives_the_type_says_who_may_use_it() {
     ]);
     assert_eq!(lines(&folder.0), ["lua/demo/init.lua:2 access-invisible", "lua/demo/init.lua:3 deprecated"]);
 }
+
+#[test]
+fn trusts_a_library_that_says_only_that_a_value_is_a_table() {
+    let engine = "
+--- @class game.Event
+--- @field data table
+
+game = {}
+--- @return table[]
+function game.levels() end
+--- @return table<string, integer>
+function game.sizes() end
+--- @param options table
+--- @return game.Event
+function game.wait(options) end
+--- @param callback fun(event: table)
+function game.on(callback) end
+--- @param message string
+--- @param options? table
+function game.notify(message, options) end
+";
+    let vendored = "
+local M = {}
+--- @return table
+function M.read() return {} end
+return M
+";
+    let source = "
+local dep = require 'demo.vendor.dep'
+--- @type { name: string }[]
+local levels = game.levels()
+local count = dep.read() --- @type { size: integer }
+local data = game.wait(count).data --- @type { code: integer }
+data.code = 1
+for _, level in ipairs(game.levels()) do print(level.name) end
+local size = game.sizes() --- @type table<string, string>
+print(levels, size, game.wait({ 1 }), game.wait(_G), game.wait(1))
+--- @param event { code: integer }
+game.on(function(event) print(event.code + 1) end)
+local notify = game.notify --- @type fun(message: string, options?: { level: integer })
+game.notify = notify
+--- @return string
+return function() return count.size end
+";
+    let folder = project(&[
+        ("nvelope.json", USES_GAME),
+        ("types/game/game.lua", engine),
+        ("lua/demo/vendor/dep.lua", vendored),
+        ("lua/demo/init.lua", source),
+    ]);
+    assert_eq!(lines(&folder.0), [
+        "lua/demo/init.lua:8 assign-type-mismatch",
+        "lua/demo/init.lua:9 param-type-mismatch",
+        "lua/demo/init.lua:15 return-type-mismatch",
+    ]);
+}

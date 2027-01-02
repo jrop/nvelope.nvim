@@ -188,8 +188,8 @@ fn knows_the_ways_to_give_a_class_the_methods_of_its_parent() {
 local Panel = {}
 Panel.__index = Panel
 function Panel:show() print(self) end
---- @param child table
---- @param parent table
+--- @param child table -- expect: bare-type
+--- @param parent table -- expect: bare-type
 local function extend(child, parent) return setmetatable(child, { __index = parent }) end
 
 --- @class demo.A: demo.Panel

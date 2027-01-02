@@ -43,6 +43,8 @@ impl Checker {
         let mut options = want.map(|want| self.members(want)).unwrap_or_default();
         options.retain(|member| match &member.kind {
             TypeKind::Shape(shape) => !shape.open,
+            // It says nothing about the fields, so the constructor says more.
+            TypeKind::Map(..) if self.writable(member) == self.basic().any_table => false,
             TypeKind::Array(_) | TypeKind::Map(..) | TypeKind::Tuple(_) | TypeKind::Class(..) => true,
             kind => matches!(kind, TypeKind::Intersection(_)),
         });
@@ -180,8 +182,7 @@ impl Checker {
             match known {
                 Some(known) => self.add_field(&shape, &known, &t, true, stated, Some(key)),
                 None => {
-                    let key_type = self.need(key, &self.expr(key, None), "index with");
-                    self.add_entry(&shape, &self.widen(&key_type), &self.widen(&t));
+                    self.add_entry(&shape, &self.widen(&self.need_key(key)), &self.widen(&t));
                 }
             }
         }
@@ -235,10 +236,7 @@ impl Checker {
             let (name, value) = field_parts(tree, field);
             let read = match (&key, name) {
                 (Some(key), _) => self.literal(key.clone()),
-                (None, FieldName::Computed(at) | FieldName::Named(at)) => {
-                    let t = self.expr(at, None);
-                    if self.has_nil(&t) { self.need(at, &t, "index with") } else { t }
-                }
+                (None, FieldName::Computed(at) | FieldName::Named(at)) => self.need_key(at),
                 (None, FieldName::Positional) => unreachable!("an item has a position"),
             };
             let wanted = self.member(target, &read);

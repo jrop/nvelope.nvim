@@ -395,33 +395,19 @@ impl Checker {
             let Some(argument) = list.get(i) else {
                 return arguments.rest.is_some() || self.has_nil(&want) || want.is_any();
             };
-            let literal = tree.strip(argument.node);
-            let got = match &argument.ty {
-                Some(t) => self.writable(t),
-                None if matches!(tree.kind(literal), Kind::Table { .. }) => basic.table.clone(),
-                None => basic.function.clone(),
+            let Some(t) = &argument.ty else {
+                // Only the place of a table or a function says what is in it.
+                let is_table = matches!(tree.kind(tree.strip(argument.node)), Kind::Table { .. });
+                self.constrain(&basic.any, &want);
+                return self.overlap(if is_table { &basic.table } else { &basic.function }, &self.so_far(&want));
             };
+            let got = self.writable(t);
             let fits = self.constrain(&got, &want);
             want = self.so_far(&want);
-            if self.has_vars(&want) {
-                if !want.is_var() && !got.is_any() && !self.overlap(&got, &want) {
-                    return false;
-                }
-            } else if !fits {
-                let is_table = got.is_plain_table() && self.is_sub(&basic.table, &self.non_nil(&want));
-                if !is_table {
-                    return false;
-                }
+            if !self.has_vars(&want) {
+                return fits;
             }
-            if !got.is_plain_table() || argument.ty.is_some() {
-                return true;
-            }
-            let (target, has_several) = self.wanted_table(literal, Some(&want));
-            target.is_some()
-                || has_several
-                || want.is_any()
-                || want.is_plain_table()
-                || self.is_sub(&basic.table, &want)
+            want.is_var() || got.is_any() || self.overlap(&got, &want)
         })
     }
 
@@ -720,7 +706,7 @@ impl Checker {
         }
         // Lua's own functions can tell a missing argument from a nil.
         let is_needed = |t: &Type| {
-            if t.is_any() { function.is_library } else { !self.has_nil(t) && !t.is_unknown() }
+            if t.is_any() { function.is_library } else { !self.has_nil(t) }
         };
         let missing = function.params.iter().skip(given);
         let missing = missing.filter(|param| !param.optional).find(|param| param.ty.as_ref().is_some_and(is_needed));
@@ -732,6 +718,11 @@ impl Checker {
 
 /// Calls
 impl Checker {
+    /// What a call of `t` gives when `called` finds no function.
+    pub(super) fn result_of_undescribed(&self, t: &Type) -> Pack {
+        Pack::repeating(if t.is_plain_function() { self.unknown() } else { self.any() })
+    }
+
     /// The function that runs when code calls `t`, or None when nothing says which. It reports a
     /// value that Lua cannot call. `what` is what the code does with the value.
     pub(super) fn called(&self, node: NodeId, t: &Type, what: &str) -> Option<Type> {
@@ -743,7 +734,7 @@ impl Checker {
         let function = self.call_of(t).filter(|_| t.class().is_none_or(defines_call));
         let function = function.map(|function| self.passed_on(function));
         let may_be_called =
-            matches!(t.kind, TypeKind::Any | TypeKind::Function | TypeKind::Never | TypeKind::Table);
+            matches!(t.kind, TypeKind::Any | TypeKind::Function | TypeKind::Never);
         if function.is_none() && !may_be_called {
             self.report(node, Code::CallNonCallable, || format!("cannot {what} a value of type `{}`", self.show(t)));
         }
@@ -906,7 +897,7 @@ impl Checker {
                 for argument in arguments.list.iter_mut().filter(|argument| argument.ty.is_none()) {
                     argument.ty = Some(self.expr(argument.node, Some(&self.any())));
                 }
-                results.push(Pack::repeating(self.any()));
+                results.push(self.result_of_undescribed(option));
                 self.after_call(None, &arguments.list, false, &BTreeMap::new());
                 continue;
             };

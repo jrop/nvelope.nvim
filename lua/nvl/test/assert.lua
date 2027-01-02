@@ -13,23 +13,22 @@ local M = {}
 --- two: a table that contains itself is equal to one that does so in the same place.
 --- @param a unknown
 --- @param b unknown
---- @param within table<table<unknown, unknown>, unknown>
+--- @param within table<unknown, unknown>
 --- @return boolean
 local function is_deep_equal(a, b, within)
   if a == b then return true end
   if type(a) ~= 'table' or type(b) ~= 'table' then return false end
-  local left, right = a, b --- @type table<unknown, unknown>, table<unknown, unknown>
-  local outer = within[left]
-  if outer == right then return true end
-  within[left] = right
+  local outer = within[a]
+  if outer == b then return true end
+  within[a] = b
   local is_equal = true
-  for key, value in pairs(left) do
-    is_equal = is_equal and is_deep_equal(value, right[key], within)
+  for key, value in pairs(a) do
+    is_equal = is_equal and is_deep_equal(value, b[key], within)
   end
-  for key in pairs(right) do
-    is_equal = is_equal and left[key] ~= nil
+  for key in pairs(b) do
+    is_equal = is_equal and a[key] ~= nil
   end
-  within[left] = outer
+  within[a] = outer
   return is_equal
 end
 
@@ -60,10 +59,9 @@ end
 --- @return string[]?
 local function string_list(value)
   if type(value) ~= 'table' then return nil end
-  local items = value --- @type table<unknown, unknown>
   local strings = {} --- @type string[]
-  for _ in pairs(items) do
-    local item = items[#strings + 1]
+  for _ in pairs(value) do
+    local item = value[#strings + 1]
     if type(item) ~= 'string' then return nil end
     strings[#strings + 1] = item
   end
@@ -267,7 +265,7 @@ end
 --- Check that `fn` raises, and return the error. When `expected` is given, the
 --- error (inspected first when it is not a string) must hold it as a plain
 --- substring.
---- @param fn function
+--- @param fn fun()
 --- @param expected? string
 --- @param msg? string
 --- @return unknown err

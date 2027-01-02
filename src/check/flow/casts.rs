@@ -1,6 +1,6 @@
 //! Casts that claim more than the code proves.
 use crate::builtin;
-use crate::check::types::{Intrinsic, Kind as TypeKind, Type};
+use crate::check::types::{Basic, Intrinsic, Kind as TypeKind, Type};
 use crate::check::{Checker, Code, Level};
 use crate::parser::{Edit, Kind, NodeId, Span};
 use crate::types::docs::{DocCast, InlineCast};
@@ -15,10 +15,12 @@ struct TypesModule {
 impl Checker {
     /// Whether a cast says something about its value that the code does not prove.
     fn claims(&self, from: &Type, to: &Type) -> bool {
-        let is_table = |t: &Type| matches!(t.kind, TypeKind::Table);
-        // The checker lets an `any` and a plain `table` pass for a type with more in it.
-        let passes = |member: &Type| member.is_any() || is_table(member) && !self.members(to).iter().any(is_table);
         let is_silent = to.is_any() || to.is_unknown();
+        let Basic { any, any_table, any_function, table, .. } = self.basic();
+        // An `any` passes for each type, and a test for a table or a function proves only that.
+        let passes = |member: &Type| {
+            member == any || member == any_function || member == any_table && !self.members(to).contains(table)
+        };
         !is_silent && (!self.reads_fit(from, to) || self.members(from).iter().any(passes))
     }
 

@@ -383,7 +383,7 @@ impl Checker {
         }
         let number = &self.basic().number;
         match &t.kind {
-            Kind::Any | Kind::Table | Kind::Userdata => Some((self.any(), false)),
+            Kind::Any | Kind::Userdata | Kind::Cdata => Some((self.any(), false)),
             // Lua raises an error for these alternatives, and the reader is told so elsewhere.
             Kind::Union(_) => {
                 let members = self.members(&t);
@@ -815,7 +815,11 @@ impl Checker {
                 || b.shape().is_some() && self.fields_fit(a, b, constrains);
         }
         if a.is_readonly_mark() {
-            let bound = a.writable.as_ref().and_then(|inner| inner.bound());
+            let inner = a.writable.as_ref().expect("the mark is on a type");
+            if constrains && inner.is_unsolved() && self.readonly(b) == *b {
+                return self.relate(inner, &self.writable(b), constrains);
+            }
+            let bound = inner.bound();
             return bound.is_some_and(|bound| self.relate(&self.readonly(&bound), b, constrains));
         }
         if let (Kind::Readonly, Some(writable)) = (&b.kind, &b.writable) {
@@ -857,17 +861,15 @@ impl Checker {
             (Kind::Fn(_), _) => return false,
             _ => {}
         }
+        if b.is_plain_table() || self.writable(b) == basic.any_table {
+            return holds_tables(a);
+        }
         if a.writable.is_some() && b.writable.is_none() && !constrains {
             return false;
         }
-        if b.is_plain_table() {
-            return holds_tables(a);
-        }
         if a.is_plain_table() {
-            if constrains {
-                self.constrain_to_any(b);
-            }
-            return holds_tables(b);
+            let fields = a.writable.as_ref().expect("a plain table has the type of its fields");
+            return self.relate(&self.readonly(fields), b, constrains);
         }
         // A table without a declared type becomes wider, with all that it holds. That of a type
         // parameter is not known yet.
@@ -1088,7 +1090,7 @@ impl Checker {
     /// Whether some value could be of both types.
     pub(super) fn overlap(&self, a: &Type, b: &Type) -> bool {
         let rights = self.members(b);
-        let is_unsure = |t: &Type| matches!(t.kind, Kind::Unknown | Kind::Var { .. } | Kind::Readonly);
+        let is_unsure = |t: &Type| matches!(t.kind, Kind::Var { .. } | Kind::Readonly);
         self.members(a).iter().any(|left| {
             rights.iter().any(|right| {
                 is_unsure(left)

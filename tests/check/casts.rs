@@ -131,7 +131,7 @@ return function(value, node, raw)
   local count = 5
   --- @cast count string -- expect: cast-type-mismatch
   print(count)
-  --- @cast value table -- expect: cast-type-mismatch
+  --- @cast value table -- expect: cast-type-mismatch, bare-type
   print(value)
   local more = 'x'
   --- @cast more +integer
@@ -238,6 +238,32 @@ function M.is_text(raw)
   return true -- expect: unchecked-cast
 end
 return M
+"#,
+    );
+}
+
+#[test]
+fn a_test_for_a_table_does_not_prove_what_is_in_it() {
+    expects_unchecked(
+        r#"
+--- @param raw any -- expect: explicit-any
+--- @param value unknown
+--- @param bare table -- expect: bare-type
+return function(raw, value, bare)
+  if type(raw) == 'table' then
+    print(raw --[[@as demo.Node]]) -- expect: unchecked-cast
+    print(raw --[[@as { name?: string }]]) -- expect: unchecked-cast
+    print(raw --[[@as table]], raw --[[@as table?]]) -- expect: bare-type, bare-type
+  end
+  if type(raw) == 'function' then
+    print(raw --[[@as fun(): string]]) -- expect: unchecked-cast
+  end
+  if type(value) == 'table' then
+    print(value --[[@as demo.Node]]) -- expect: unchecked-cast
+  end
+  print(bare --[[@as { name?: string }]]) -- expect: unchecked-cast
+  print(bare --[[@as table?]]) -- expect: bare-type
+end
 "#,
     );
 }

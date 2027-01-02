@@ -142,7 +142,7 @@ local function traceback()
 end
 
 --- Calls code of the project. An error comes back with its traceback.
---- @param fn function
+--- @param fn fun()
 --- @return boolean ok, string? err
 function M.protect(fn)
   return xpcall(

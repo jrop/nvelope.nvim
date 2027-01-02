@@ -136,6 +136,8 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
 - An author sees each place where `any` turns the check off, whether an annotation
   writes it or a value brings it in
   (owner: jrop, 2026-12-23, consumer: nvelope).
+- An author sees each annotation that says only "a table" or "a function" (owner: jrop,
+  2027-01-01, consumer: the sibling plugins, which had about 125 of them).
 - The check repairs the findings that need no judgment (consumer: jrop).
 - An author finds each cast that claims more than the code proves, and turns those to plain
   types into tests that run with the program. A project has to ask for this (owner: jrop,
@@ -269,6 +271,12 @@ Neovim plugins, such as morph.nvim, canvas.nvim, and guard.nvim.
   2026-12-28, two of them gave tuis.nvim 792 errors on one computer and none on another).
 - The check asks for proof where a value can be nil or unknown, and does not
   guess in favor of the code (owner's choice: strict over lenient).
+- An unknown value is the union of each kind of Lua value, so a test that fails says something
+  about it too (owner: jrop, 2027-01-01. The check learned nothing from `if value == nil then
+  return end`).
+- Nothing is taken on trust about a table without described fields, or about what a function
+  without a described type returns (owner: jrop, 2027-01-01. About 180 uses in the sibling plugins
+  passed the check for this reason).
 - A type without nil is a promise: a variable, and each required field of a new object, has
   a value before code reads it (owner: jrop. On 2026-12-26, a constructor in tuis.nvim left
   a field unset on one path, and nothing said so).
